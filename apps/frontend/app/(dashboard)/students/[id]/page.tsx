@@ -13,6 +13,9 @@ import { supabase } from '@/lib/supabase';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Loading } from '@/components/ui/loading';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
+import { LoadingState, ErrorState } from '@/components/ui/state-patterns';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -92,7 +95,14 @@ export default function StudentProfilePage() {
     }
   };
 
-  if (isLoading) return <Loading variant="page" text="Loading student profile..." />;
+  if (isLoading) return (
+    <div className="p-6 max-w-7xl mx-auto">
+      <div className="flex justify-between items-center mb-6">
+        <LoadingState type="list" count={1} className="w-1/3" />
+      </div>
+      <LoadingState type="card" count={3} />
+    </div>
+  );
   if (!student) return <div className="p-8 text-red-500">Student not found</div>;
 
   return (

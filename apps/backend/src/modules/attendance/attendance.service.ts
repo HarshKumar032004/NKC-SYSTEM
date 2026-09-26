@@ -130,6 +130,16 @@ export class AttendanceService {
     return rollup;
   }
 
+  async getRollupsBatch(branchId: string, batchIds: string[], date: string) {
+    const promises = batchIds.map(id => this.getBatchRollup(branchId, id, date));
+    const results = await Promise.all(promises);
+    const map: Record<string, any> = {};
+    batchIds.forEach((id, index) => {
+      map[id] = results[index];
+    });
+    return map;
+  }
+
   private async calculateRollup(branchId: string, batchId: string, dateObj: Date) {
     const stats = await this.prisma.attendanceRecord.groupBy({
       by: ['status'],

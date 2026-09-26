@@ -26,33 +26,30 @@ export function NotificationBell() {
       return;
     }
 
-    // Memoize socket creation to avoid recreating on token refresh
-    if (!socketRef.current) {
-      socketRef.current = io(wsUrl, {
-        auth: { token },
-        transports: ['websocket'],
-        reconnection: false, // Prevent endless reconnection storms if server is down
-      });
+    // Connect socket
+    socketRef.current = io(wsUrl, {
+      auth: { token },
+      transports: ['websocket'],
+      reconnection: false, // Prevent endless reconnection storms if server is down
+    });
 
-      socketRef.current.on('notification.received', (payload) => {
+    // Guard handler-triggered state updates with a mounted check via the effect closure
+    let isMounted = true;
+    socketRef.current.on('notification.received', (payload) => {
+      if (isMounted) {
         setNotifications(prev => [payload, ...prev]);
         setUnreadCount(prev => prev + 1);
-      });
-    } else {
-      // Update the token without disconnecting
-      socketRef.current.auth = { token };
-    }
-  }, [token]);
+      }
+    });
 
-  useEffect(() => {
-    // Cleanup guard to prevent dangling connections
     return () => {
+      isMounted = false;
       if (socketRef.current) {
         socketRef.current.disconnect();
         socketRef.current = null;
       }
     };
-  }, []);
+  }, [token]);
 
   const markAllAsRead = () => {
     setUnreadCount(0);

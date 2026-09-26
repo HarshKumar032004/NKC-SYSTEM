@@ -11,17 +11,17 @@ import { useAuthStore } from '@/store/auth-store';
 import { Button } from '@/components/ui/button';
 import { SessionModal } from './components/session-modal';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Loading } from '@/components/ui/loading';
+import { LoadingState, ErrorState } from '@/components/ui/state-patterns';
 import { toast } from 'sonner';
 
 export default function TimetablePage() {
   const queryClient = useQueryClient();
   const activeBranchId = useAuthStore(s => s.activeBranchId);
   const calendarRef = useRef<FullCalendar>(null);
-  
+
   const [filterType, setFilterType] = useState('ALL');
   const [filterValue, setFilterValue] = useState('');
-  
+
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedEvent, setSelectedEvent] = useState<any>(null);
 
@@ -48,7 +48,7 @@ export default function TimetablePage() {
         const daysMap: Record<string, number> = {
           SUNDAY: 0, MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6
         };
-        
+
         return {
           id: s.id,
           title: `${s.batch.name} - ${s.teacher.name || 'Unknown'} (${s.room.name})`,
@@ -78,7 +78,7 @@ export default function TimetablePage() {
   const handleEventDrop = (info: any) => {
     const { event } = info;
     const daysMapRev = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
-    
+
     // Calculate new times
     const startStr = event.start.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' });
     const endStr = event.end.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' });
@@ -97,13 +97,20 @@ export default function TimetablePage() {
     setIsModalOpen(true);
   };
 
-  if (sessionsLoading) return <Loading variant="page" text="Loading Schedule..." />;
+  if (sessionsLoading) return (
+    <div className="p-6 h-[calc(100vh-80px)]">
+      <div className="flex justify-between items-center mb-6">
+        <LoadingState type="list" count={1} className="w-1/4" />
+      </div>
+      <LoadingState type="card" count={1} className="h-full" />
+    </div>
+  );
 
   return (
     <div className="flex flex-col gap-4 h-[calc(100vh-80px)] p-6">
       <div className="flex items-center justify-between shrink-0">
         <h1 className="text-2xl font-bold tracking-tight">Timetable</h1>
-        
+
         <div className="flex gap-4">
           <Select value={filterType} onValueChange={setFilterType}>
             <SelectTrigger className="w-[150px]">
@@ -118,7 +125,7 @@ export default function TimetablePage() {
           </Select>
 
           {/* If a filter is selected, we could show another Select for the specific item. Skipping for brevity. */}
-          
+
           <Button onClick={() => { setSelectedEvent(null); setIsModalOpen(true); }}>
             Create Session
           </Button>
@@ -149,7 +156,7 @@ export default function TimetablePage() {
         />
       </div>
 
-      <SessionModal 
+      <SessionModal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
         session={selectedEvent}

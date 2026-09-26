@@ -1,0 +1,505 @@
+> Last verified against codebase: 2026-09-13
+> Update this file when: any Prisma migration runs, a column is added/changed/removed, or a new enum value is introduced.
+
+# NKC IMS — Database Schema Reference
+
+**Engine:** PostgreSQL 16  
+**ORM:** Prisma (schema at `apps/backend/prisma/schema.prisma`)  
+**Connection:** Via PgBouncer on port **6432** (transaction mode). Direct port 5432 used only for migrations.  
+**Money:** All monetary values are **integer paise/cents** (Int column type). Never float.  
+**Timestamps:** All datetime columns use `@db.Timestamptz` (timezone-aware).  
+**Soft delete:** `deleted_at Timestamptz?` on `students`, `enrollments`, `fee_invoices`. All queries on these tables must filter `deletedAt: null`.
+
+---
+
+## Enums
+
+| Enum | Values |
+|---|---|
+| `Gender` | `MALE` `FEMALE` `OTHER` |
+| `BloodGroup` | `A_POS` `A_NEG` `B_POS` `B_NEG` `AB_POS` `AB_NEG` `O_POS` `O_NEG` |
+| `StudentStatus` | `ENROLLED` `SUSPENDED` `ALUMNI` `WITHDRAWN` |
+| `EnrollmentStatus` | `ACTIVE` `DROPPED` `COMPLETED` `TRANSFERRED` |
+| `AttendanceStatus` | `PRESENT` `ABSENT` `LATE` `EXCUSED` |
+| `FeeStatus` | `PENDING` `PAID` `OVERDUE` `WAIVED` |
+| `AuditAction` | `CREATE` `UPDATE` `DELETE` `LOGIN` `LOGOUT` `PASSWORD_CHANGE` `EXPORT` |
+| `LeadStatus` | `NEW` `CONTACTED` `DEMO_SCHEDULED` `COUNSELED` `ADMISSION_PENDING` `CONVERTED` `LOST` |
+| `InstallmentStatus` | `PENDING` `PARTIALLY_PAID` `PAID` `OVERDUE` |
+| `PaymentMethod` | `CASH` `UPI` `CHEQUE` `ONLINE` |
+| `PaymentStatus` | `SUCCESS` `FAILED` `PENDING` |
+| `PaymentType` | `LUMP_SUM` `INSTALLMENT` |
+| `DayOfWeek` | `MONDAY` `TUESDAY` `WEDNESDAY` `THURSDAY` `FRIDAY` `SATURDAY` `SUNDAY` |
+| `ExamStatus` | `SCHEDULED` `MARKING` `PUBLISHED` |
+| `NotificationRecipientType` | `STUDENT` `GUARDIAN` `STAFF` |
+| `NotificationChannel` | `IN_APP` `WHATSAPP` `SMS` `EMAIL` |
+| `NotificationStatus` | `QUEUED` `SENT` `DELIVERED` `FAILED` |
+| `PayrollStatus` | `PENDING` `PROCESSED` `PAID` |
+| `InventoryCategory` | `BOOK` `UNIFORM` `MERCH` |
+| `StockTransactionType` | `IN` `OUT` |
+| `ExpenseCategory` | `ELECTRONICS` `FURNITURE` `MAINTENANCE` `STATIONERY` `UTILITIES` `OTHER` |
+| `ExpenseStatus` | `PENDING` `RESOLVED` |
+
+---
+
+## Tables
+
+### `branches` (`@@map("branches")`)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `name` | VarChar(150) | |
+| `code` | VarChar(20) | UNIQUE |
+| `address` | Text | |
+| `contact_phone` | VarChar(20) | |
+| `email` | VarChar(255)? | |
+| `city`, `state`, `zip_code` | VarChar | |
+| `manager_name` | VarChar(150)? | |
+| `hostel_fee` | Decimal(10,2) | Default 0 — informational only, NOT auto-added to installments |
+| `mess_fee` | Decimal(10,2) | Default 0 — informational only |
+| `settings` | Json | Default `{}` |
+| `is_active` | Boolean | Default true |
+| `created_at`, `updated_at` | Timestamptz | |
+
+### `roles`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `name` | VarChar(50) | UNIQUE — known values: `SUPER_ADMIN`, `BRANCH_ADMIN`, `FACULTY` |
+| `description` | Text? | |
+| `is_system` | Boolean | System roles cannot be deleted |
+
+### `permissions`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `resource` | VarChar(100) | Plural lowercase (e.g. `students`, `fees`, `audit_logs`) |
+| `action` | VarChar(50) | `create`, `read`, `update`, `delete`, `manage` |
+| Unique | | `(resource, action)` |
+
+### `role_permissions` (join table)
+- PK: `(role_id, permission_id)` — both FK with Cascade delete
+
+### `users`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `email` | VarChar(255) | UNIQUE |
+| `password_hash` | Text | argon2id |
+| `role_id` | UUID FK → `roles` | |
+| `branch_id` | UUID FK → `branches` | |
+| `is_active` | Boolean | Default true |
+| `mfa_secret` | Text? | Active TOTP secret |
+| `mfa_pending_secret` | Text? | Unconfirmed secret (pre-verification) |
+| `reset_token_hash` | Text? | ⚠️ **UNUSED** — tokens stored in Redis, not here |
+| `reset_token_expires` | Timestamptz? | ⚠️ **UNUSED** — see above |
+| `last_login_at` | Timestamptz? | ⚠️ **NEVER POPULATED** — column exists but auth code never writes it |
+| `created_at`, `updated_at` | Timestamptz | |
+- **Indexes:** `(branch_id, created_at)`, `(branch_id, is_active)`
+
+### `students`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `enrollment_number` | VarChar(30) | UNIQUE — format: `NKC-<prefix>-<year>-<seq4>` |
+| `first_name`, `last_name` | VarChar(100) | |
+| `dob` | Date | |
+| `gender` | Gender enum | |
+| `blood_group` | BloodGroup? | |
+| `branch_id` | UUID FK → `branches` | |
+| `status` | StudentStatus | Default `ENROLLED` |
+| `photo_url` | Text? | |
+| `address` | Text? | |
+| `email`, `phone` | VarChar? | |
+| `aadhar_number` | VarChar(20)? | UNIQUE |
+| `admission_date` | Date | Default now() |
+| `previous_school` | VarChar(255)? | |
+| `is_hosteler` | Boolean | Default false |
+| `discount_percent` | Decimal(5,2) | Default 0 |
+| `payment_type` | PaymentType | Default `LUMP_SUM` |
+| `created_at`, `updated_at` | Timestamptz | |
+| `deleted_at` | Timestamptz? | **Soft delete** — always filter `deletedAt: null` |
+- **Indexes:** `(branch_id, created_at)`, `(branch_id, status)`
+
+### `documents`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `student_id` | UUID FK → `students` | Cascade delete |
+| `file_name` | VarChar | |
+| `file_key` | VarChar | UNIQUE — Supabase storage path (NOT a full URL) |
+| `mime_type` | VarChar | |
+| `size_bytes` | Int | |
+| `created_at` | Timestamptz | |
+- **Index:** `(student_id)`
+
+### `guardians`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `student_id` | UUID FK → `students` | Cascade delete |
+| `name` | VarChar | |
+| `relationship` | VarChar | |
+| `phone` | VarChar? | Used for SMS fee reminders |
+| `email` | VarChar? | |
+| `occupation` | VarChar? | |
+| `is_primary` | Boolean | Designates primary guardian |
+
+### `courses`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK → `branches` | |
+| `name` | VarChar | |
+| `code` | VarChar(20) | Unique per branch |
+| `semester` | Int | |
+| `base_fee` | Decimal(10,2) | Informational — not used in installment calc directly |
+- **Unique:** `(branch_id, code)`
+
+### `batches`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `course_id` | UUID FK → `courses` | |
+| `branch_id` | UUID FK → `branches` | |
+| `name` | VarChar | Standard names: `7th` `8th` `9th` `10th` `11th` `12th` `NEET` `JEE` |
+| `capacity` | Int | Default 60 |
+| `start_date`, `end_date` | Date | |
+
+### `enrollments`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `student_id` | UUID FK → `students` | |
+| `batch_id` | UUID FK → `batches` | |
+| `status` | EnrollmentStatus | Default `ACTIVE` |
+| `created_at` | Timestamptz | |
+| `deleted_at` | Timestamptz? | **Soft delete** |
+- **Unique:** `(student_id, batch_id)` — one enrolment per student-batch pair
+- **Index:** `(batch_id, status)`
+
+### `attendance_records`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `student_id` | UUID FK | |
+| `batch_id` | UUID FK | |
+| `branch_id` | UUID FK | |
+| `date` | Date | |
+| `status` | AttendanceStatus | |
+| `remarks` | Text? | |
+- **Unique:** `(student_id, date, batch_id)`
+- **Indexes:** `(batch_id, date)`, `(branch_id, date)`
+
+### `exams`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK | |
+| `batch_id` | UUID FK | |
+| `name` | VarChar | |
+| `exam_date` | Date | |
+| `total_marks` | Int | |
+| `status` | ExamStatus | Default `SCHEDULED` |
+| `invigilator_id` | UUID FK → `teacher_profiles`? | Nullable |
+
+### `exam_subjects`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `exam_id` | UUID FK → `exams` | Cascade delete |
+| `name` | VarChar | |
+| `max_marks` | Int | |
+| `passing_marks` | Int | |
+
+### `exam_results`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `exam_id` | UUID FK → `exams` | Cascade delete |
+| `student_id` | UUID FK → `students` | Cascade delete |
+| `subject_id` | UUID FK → `exam_subjects` | Cascade delete |
+| `marks_obtained` | Int | |
+| `remarks` | Text? | |
+- **Unique:** `(student_id, subject_id)` — ⚠️ **GLOBAL, not per-exam** — see [known-issues.md](known-issues.md)
+
+### `grade_scales`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK | |
+| `grade` | VarChar(5) | e.g. `A+`, `B` |
+| `min_percentage`, `max_percentage` | Float | |
+
+### `fee_invoices` (legacy)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `student_id` | UUID FK | |
+| `amount` | Decimal | |
+| `status` | FeeStatus | |
+| `due_date` | Date | |
+| `paid_date` | Date? | |
+| `deleted_at` | Timestamptz? | Soft delete |
+- Used in dashboard KPI revenue query (`status = PAID AND paid_date >= start of month`). Not the primary fee tracking model (that is `fee_installments`).
+
+### `fee_structures`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK | |
+| `name` | VarChar | |
+| `total_amount` | Int | **Paise/cents** |
+| `is_archived` | Boolean | Default false — filter `isArchived: false` in queries |
+
+### `fee_installments`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `student_id` | UUID FK → `students` | |
+| `fee_structure_id` | UUID FK → `fee_structures` | |
+| `amount_due` | Int | **Paise/cents** |
+| `amount_paid` | Int | **Paise/cents** — starts at 0 |
+| `status` | InstallmentStatus | Default `PENDING` |
+| `due_date` | Date | |
+
+### `payment_transactions`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `student_id` | UUID FK | |
+| `branch_id` | UUID FK | |
+| `amount` | Int | **Paise/cents** |
+| `payment_method` | PaymentMethod | |
+| `reference_number` | Text? | For UPI/cheque/online |
+| `status` | PaymentStatus | Always `SUCCESS` at creation time |
+| `created_at` | Timestamptz | |
+- Has one-to-one `receipt`
+
+### `receipts`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `transaction_id` | UUID FK → `payment_transactions` | UNIQUE |
+| `receipt_number` | VarChar | UNIQUE — format: `REC/<CODE>/<YEAR>/<SEQ4>` |
+| `document_url` | Text? | R2 **object key** (not a full URL); presigned URL generated on demand |
+| `created_at` | Timestamptz | |
+
+### `rooms`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK | |
+| `name` | VarChar | |
+| `capacity` | Int | |
+| `is_archived` | Boolean | Soft-archive via `DELETE /rooms/:id` |
+
+### `timetable_sessions`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK | |
+| `batch_id` | UUID FK | |
+| `teacher_id` | UUID FK → `teacher_profiles` | |
+| `room_id` | UUID FK → `rooms` | |
+| `subject_id` | UUID FK → `subjects`? | |
+| `day_of_week` | DayOfWeek | |
+| `start_time`, `end_time` | VarChar(5) | HH:mm string — **not a time type** |
+- **Indexes:** `(branch_id, day_of_week)`, `(teacher_id, day_of_week)`, `(room_id, day_of_week)`, `(batch_id, day_of_week)`
+- Conflict detection compares `start_time`/`end_time` as strings — works correctly only for HH:mm format
+
+### `notices`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `created_by_id` | UUID FK → `users` | |
+| `title`, `body` | Text | |
+| `audience` | VarChar(20) | `ALL \| STUDENTS \| FACULTY \| STAFF` |
+| `published_at` | Timestamptz | |
+| `expires_at` | Timestamptz? | |
+- ⚠️ **No `branch_id` column** — notices are currently global across all branches (known issue; dashboard KPI query doesn't filter by branch)
+
+### `audit_logs` (append-only)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `user_id` | UUID FK → `users` | SetNull on delete |
+| `action` | AuditAction | |
+| `entity` | VarChar | e.g. `Student`, `PaymentTransaction` |
+| `entity_id` | VarChar | |
+| `old_data` | Json? | |
+| `new_data` | Json? | |
+| `ip_address` | VarChar(45) | IPv6-safe |
+| `user_agent` | Text? | |
+| `created_at` | Timestamptz | |
+- **No `updated_at`** — strictly immutable, never UPDATE/DELETE
+- **Indexes:** `(user_id, created_at)`, `(entity, entity_id)`, `(created_at)`
+
+### `leads`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK | |
+| `assigned_counselor_id` | UUID FK → `users`? | Nullable |
+| `name` | VarChar | |
+| `phone` | VarChar | |
+| `email` | VarChar? | |
+| `source` | VarChar(50)? | e.g. `WALK_IN`, `REFERRAL`, `ONLINE` |
+| `status` | LeadStatus | Default `NEW` |
+| `created_at`, `updated_at` | Timestamptz | |
+
+### `lead_follow_ups`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `lead_id` | UUID FK → `leads` | Cascade delete |
+| `performed_by_id` | UUID FK → `users` | |
+| `notes` | Text | |
+| `contact_method` | VarChar(50) | e.g. `PHONE`, `EMAIL`, `IN_PERSON` |
+| `outcome` | VarChar? | |
+| `next_follow_up_date` | Date? | |
+| `created_at` | Timestamptz | |
+
+### `subjects`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK | |
+| `name` | VarChar | |
+- **Unique:** `(branch_id, name)`
+
+### `teacher_profiles`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `user_id` | UUID FK → `users`? | **Nullable** — teachers can exist without login accounts |
+| `branch_id` | UUID FK | |
+| `name` | VarChar | |
+| `phone`, `address`, `specialization` | VarChar? | |
+| `base_salary` | Int | **Paise** — monthly flat pay |
+| `hourly_rate` | Int | **Paise** — per-hour rate (overrides base_salary in payroll if > 0) |
+| `joining_date` | Date | |
+
+### `teacher_subjects` (join)
+- PK: `(teacher_id, subject_id)` — both FK
+
+### `payroll_records`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `teacher_id` | UUID FK → `teacher_profiles` | |
+| `branch_id` | UUID FK | |
+| `month` | SmallInt | 1–12 |
+| `year` | SmallInt | e.g. 2026 |
+| `amount_paid` | Int | **Paise** — calculated by system |
+| `bonus`, `deductions` | Int | **Paise** — manually adjusted |
+| `status` | PayrollStatus | Default `PENDING` |
+| `payment_date` | Timestamptz? | Set when status → `PAID` |
+- **Unique:** `(teacher_id, month, year)`
+
+### `inventory_items`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK | |
+| `name` | VarChar | |
+| `category` | InventoryCategory | |
+| `sku` | VarChar | |
+| `price` | Int | **Paise** |
+| `stock_quantity` | Int | |
+| `min_stock_threshold` | Int | Low-stock alert threshold |
+- **Unique:** `(branch_id, sku)`
+
+### `stock_transactions`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `item_id` | UUID FK → `inventory_items` | Cascade delete |
+| `branch_id` | UUID FK | |
+| `type` | StockTransactionType | `IN` or `OUT` |
+| `quantity` | Int | |
+| `remarks` | Text? | |
+| `created_at` | Timestamptz | |
+
+### `material_issues`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `item_id` | UUID FK → `inventory_items` | Cascade delete |
+| `student_id` | UUID FK → `students` | |
+| `issued_by_id` | UUID FK → `users` | |
+| `branch_id` | UUID FK | |
+| `quantity` | Int | |
+| `remarks` | Text? | |
+| `issued_at` | Timestamptz | |
+
+### `maintenance_expenses`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK | |
+| `title` | VarChar | |
+| `category` | ExpenseCategory | |
+| `amount` | Int | **Paise** |
+| `payment_mode` | PaymentMethod | |
+| `explanation` | Text? | |
+| `status` | ExpenseStatus | Default `PENDING` |
+| `resolved_at` | Timestamptz? | |
+| `resolved_by_id` | UUID FK → `users`? | |
+
+### `notifications`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK | |
+| `recipient_id` | UUID | **Polymorphic — no FK enforced** (can be user, student, or guardian ID) |
+| `recipient_type` | NotificationRecipientType | |
+| `channel` | NotificationChannel | |
+| `status` | NotificationStatus | |
+| `title` | VarChar | |
+| `body` | Text | |
+| `metadata` | JsonB? | |
+
+### `notification_templates`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK | |
+| `code` | VarChar | Template identifier |
+| `channel` | NotificationChannel | |
+| `body_template` | Text | Mustache-style `{{variable}}` |
+- **Unique:** `(branch_id, code, channel)`
+
+---
+
+## Materialized Views
+
+> ⚠️ These are NOT created by Prisma migrations. Run `prisma/migrations/materialized_views.sql` manually via psql.
+
+| View Name | Source Table | Group By | Output Columns |
+|---|---|---|---|
+| `mv_branch_financial_summary` | `payment_transactions` WHERE status=SUCCESS | `(branch_id, DATE_TRUNC('month', created_at))` | `total_transactions`, `total_collected` |
+| `mv_academic_funnel` | `leads` | `(branch_id, source, status)` | `lead_count` |
+| `mv_attendance_trends` | `attendance_records` | `(branch_id, batch_id, DATE_TRUNC('week', date))` | `total_records`, `present_count`, `absent_count` |
+
+Each view has a **UNIQUE index** required for `REFRESH MATERIALIZED VIEW CONCURRENTLY`. The refresh cron (`EVERY_HOUR`) in `ReportsService` checks existence before refreshing and silently skips if views haven't been created yet.
+
+---
+
+## Migration History
+
+| Migration | Notes |
+|---|---|
+| `prisma/migrations/0_init/` | Full initial schema — all tables |
+| `prisma/migrations/202409031932_enable_rls/` | Row Level Security policies on PostgreSQL |
+| `prisma/migrations/materialized_views.sql` | **Manual SQL** — not a Prisma migration; must be run separately |
+
+---
+
+## Unused / Inconsistent Columns (Flagged)
+
+| Column | Table | Issue |
+|---|---|---|
+| `reset_token_hash` | `users` | Never written — reset tokens live in Redis |
+| `reset_token_expires` | `users` | Never written — see above |
+| `last_login_at` | `users` | Never written — `generateTokens()` doesn't update it |
+| `hostel_fee`, `mess_fee` | `branches` | Stored but not automatically added to fee installments |

@@ -8,6 +8,7 @@ import fastifyCookie from '@fastify/cookie';
 import { AppModule } from './app.module';
 import type { EnvVars } from './config/env.schema';
 import { TenantInterceptor } from './common/tenant/tenant.interceptor';
+import { SanitizeUserInterceptor } from './common/interceptors/sanitize-user.interceptor';
 
 // Prisma returns BigInt for raw queries which breaks Fastify JSON serialization
 (BigInt.prototype as any).toJSON = function () {
@@ -26,7 +27,10 @@ async function bootstrap(): Promise<void> {
   const corsOrigin = config.get('CORS_ORIGIN', { infer: true });
 
   app.setGlobalPrefix(prefix);
-  app.useGlobalInterceptors(new TenantInterceptor());
+  app.useGlobalInterceptors(
+    new TenantInterceptor(),
+    new SanitizeUserInterceptor()
+  );
 
   // Register cookie plugin WITHOUT a secret — JWT tokens are cryptographically
   // self-validating (signed by JWT_REFRESH_SECRET), so double-signing is redundant

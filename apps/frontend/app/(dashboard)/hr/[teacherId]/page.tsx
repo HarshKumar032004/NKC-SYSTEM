@@ -5,7 +5,6 @@ import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '@/lib/api/client';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Loading } from '@/components/ui/loading';
 import { Button } from '@/components/ui/button';
 import { Calendar, Clock, DollarSign, FileText } from 'lucide-react';
 import { format } from 'date-fns';
@@ -60,7 +59,7 @@ export default function TeacherProfilePage({ params }: { params: Promise<{ teach
     enabled: !!teacherId,
   });
 
-  if (isLoading) return <Loading variant="page" text="Loading profile..." />;
+  if (isLoading) return <div>Loading profile...</div>;
   if (!teacher) return <div className="p-8 text-center text-red-500">Teacher not found.</div>;
 
   return (
@@ -174,7 +173,9 @@ export default function TeacherProfilePage({ params }: { params: Promise<{ teach
                   )}
                 </div>
               ) : (
-                <div className="text-center p-8 text-muted-foreground">Loading workload data...</div>
+                <div className="h-64 flex items-center justify-center">
+                  <span className="text-slate-500">Loading workload data...</span>
+                </div>
               )}
             </CardContent>
           </Card>

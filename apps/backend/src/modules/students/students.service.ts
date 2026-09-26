@@ -221,8 +221,22 @@ export class StudentsService {
       take: query.take ? Number(query.take) : 100,
       ...(query.cursor ? { skip: 1, cursor: { id: query.cursor } } : {}),
       orderBy: { createdAt: 'desc' },
-      include: {
-        enrollments: { include: { batch: true } },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+        enrollmentNumber: true,
+        phone: true,
+        status: true,
+        createdAt: true,
+        enrollments: { 
+          select: { 
+            id: true, 
+            status: true,
+            batch: { select: { id: true, name: true } } 
+          } 
+        },
       },
     });
 
@@ -249,10 +263,40 @@ export class StudentsService {
       where: { entity: 'Student', entityId: id },
       orderBy: { createdAt: 'desc' },
       take: 20,
-      include: { user: { select: { email: true } } },
+      select: {
+        id: true,
+        action: true,
+        createdAt: true,
+        user: { select: { email: true } }
+      },
     });
 
-    return { ...student, auditHistory: audits };
+    const shapedStudent = {
+      ...student,
+      guardians: student.guardians.map(g => ({
+        id: g.id,
+        name: g.name,
+        relationship: g.relationship,
+        phone: g.phone
+      })),
+      documents: student.documents.map(doc => ({
+        id: doc.id,
+        fileName: doc.fileName,
+        originalName: doc.originalName,
+        createdAt: doc.createdAt,
+        sizeBytes: doc.sizeBytes
+      })),
+      examResults: student.examResults.map(result => ({
+        id: result.id,
+        marksObtained: result.marksObtained,
+        examId: result.examId,
+        exam: { name: result.exam.name, examDate: result.exam.examDate },
+        subject: { name: result.subject.name, maxMarks: result.subject.maxMarks }
+      })),
+      auditHistory: audits
+    };
+
+    return shapedStudent;
   }
 
   async update(id: string, dto: UpdateStudentDto, user: User, auditContext?: { ip?: string; userAgent?: string }) {

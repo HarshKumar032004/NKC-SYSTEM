@@ -26,13 +26,9 @@ const processQueue = (error: unknown, token: string | null = null) => {
   failedQueue = [];
 };
 
-// Request Interceptor: Attach Access Token
+// Request Interceptor
 apiClient.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
-    const accessToken = useAuthStore.getState().accessToken;
-    if (accessToken && config.headers) {
-      config.headers.Authorization = `Bearer ${accessToken}`;
-    }
     return config;
   },
   (error) => Promise.reject(error)
@@ -46,22 +42,20 @@ apiClient.interceptors.response.use(
 
     // If 401, not a retry, and not trying to hit the refresh or login endpoint itself
     if (
-      error.response?.status === 401 && 
-      originalRequest && 
-      !originalRequest._retry && 
+      error.response?.status === 401 &&
+      originalRequest &&
+      !originalRequest._retry &&
       originalRequest.url !== '/auth/refresh' &&
       originalRequest.url !== '/auth/login'
     ) {
-      
+
       if (isRefreshing) {
         // If already refreshing, queue this request
         return new Promise((resolve, reject) => {
           failedQueue.push({ resolve, reject });
         })
-          .then((token) => {
-            if (originalRequest.headers) {
-              originalRequest.headers.Authorization = `Bearer ${token}`;
-            }
+          .then(() => {
+            originalRequest._retry = true;
             return apiClient(originalRequest);
           })
           .catch((err) => Promise.reject(err));
@@ -71,33 +65,26 @@ apiClient.interceptors.response.use(
       isRefreshing = true;
 
       try {
-        const { data } = await axios.post<{ accessToken: string, user: any }>('/api/v1/auth/refresh', {}, {
+        const { data } = await axios.post<{ user: any }>('/api/v1/auth/refresh', {}, {
           withCredentials: true,
         });
-        
-        const newAccessToken = data.accessToken;
-        
-        // Update the Zustand store with the new access token and user profile
+
+        // Update the Zustand store with the user profile
         if (data.user) {
-          useAuthStore.getState().setAuth(data.user, newAccessToken);
-        } else {
-          useAuthStore.getState().setAccessToken(newAccessToken);
+          useAuthStore.getState().setAuth(data.user);
         }
-        
-        // Process queued requests with the new token
-        processQueue(null, newAccessToken);
-        
+
+        // Process queued requests
+        processQueue(null, null);
+
         // Retry the original request
-        if (originalRequest.headers) {
-          originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
-        }
         return apiClient(originalRequest);
-        
+
       } catch (refreshError) {
         // If refresh fails, process queue with error and clear auth state
         processQueue(refreshError, null);
         useAuthStore.getState().logout();
-        
+
         // Redirect to login (handled smoothly in client-side router or via window)
         if (typeof window !== 'undefined') {
           window.location.href = '/login';

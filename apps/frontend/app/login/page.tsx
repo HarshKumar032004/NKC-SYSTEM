@@ -27,8 +27,8 @@ export default function LoginPage() {
       setError('');
       const response = await apiClient.post('/auth/login', { email, password });
       
-      if (response.data.accessToken && response.data.user) {
-        useAuthStore.getState().setAuth(response.data.user, response.data.accessToken);
+      if (response.data.user) {
+        useAuthStore.getState().setAuth(response.data.user);
         router.push('/');
         router.refresh();
       } else if (response.data.mfa_required) {

@@ -14,7 +14,7 @@ import { DataTableFilter } from '@/components/ui/data-table-filter';
 import { Card, CardContent } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { useRouter } from 'next/navigation';
-import { Loading } from '@/components/ui/loading';
+import { LoadingState, ErrorState } from '@/components/ui/state-patterns';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
@@ -149,7 +149,16 @@ export default function AdmissionsCRMPage() {
 
   const getLeadsByStatus = (status: string) => leads.filter((l: any) => l.status === status);
 
-  if (isLoading) return <Loading variant="page" text="Loading CRM..." />;
+  if (isLoading) return (
+    <div className="p-6 h-[calc(100vh-80px)]">
+      <div className="flex justify-between items-center mb-6">
+        <LoadingState type="list" count={1} className="w-1/4" />
+      </div>
+      <div className="flex gap-4">
+        <LoadingState type="card" count={5} />
+      </div>
+    </div>
+  );
 
   return (
     <div className="flex flex-col gap-4 h-[calc(100vh-80px)]">

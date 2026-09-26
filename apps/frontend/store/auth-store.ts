@@ -10,34 +10,34 @@ export interface UserProfile {
 
 interface AuthState {
   user: UserProfile | null;
-  accessToken: string | null;
   activeBranchId: string | null;
   
   // Actions
-  setAuth: (user: UserProfile, accessToken: string) => void;
-  setAccessToken: (accessToken: string) => void;
+  setAuth: (user: UserProfile) => void;
   setBranchId: (branchId: string) => void;
   logout: () => Promise<void>;
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
   user: null,
-  accessToken: null,
   activeBranchId: null,
 
-  setAuth: (user, accessToken) => set({ user, accessToken, activeBranchId: user.branchId }),
-  setAccessToken: (accessToken) => set({ accessToken }),
-  setBranchId: (branchId) => set({ activeBranchId: branchId }),
+  setAuth: (user) => {
+    document.cookie = `activeBranchId=${user.branchId}; path=/; max-age=604800; SameSite=Lax`;
+    set({ user, activeBranchId: user.branchId });
+  },
+  setBranchId: (branchId) => {
+    document.cookie = `activeBranchId=${branchId}; path=/; max-age=604800; SameSite=Lax`;
+    set({ activeBranchId: branchId });
+  },
   logout: async () => {
     try {
-      // Call backend to invalidate refresh token in Redis and clear cookie
       await apiClient.post('/auth/logout');
     } catch (error) {
-      // Ignore errors - we still want to clear local state
       console.warn('Logout API call failed:', error);
     } finally {
-      // Always clear local state
-      set({ user: null, accessToken: null, activeBranchId: null });
+      document.cookie = 'activeBranchId=; path=/; max-age=0;';
+      set({ user: null, activeBranchId: null });
     }
   },
 }));

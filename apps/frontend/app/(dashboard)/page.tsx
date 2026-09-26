@@ -1,15 +1,11 @@
-'use client';
-
-import { useQuery } from '@tanstack/react-query';
-import { apiClient } from '@/lib/api/client';
-import { useAuthStore } from '@/store/auth-store';
+import { serverFetch } from '@/lib/api/server';
+import { cookies } from 'next/headers';
 import {
   Users, IndianRupee, Bell, AlertTriangle, Calendar,
   GraduationCap, Clock, ArrowUpRight, ClipboardList,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { Badge, StatusBadge } from '@/components/ui/badge';
-import { KpiCardSkeleton, Skeleton } from '@/components/ui/skeleton';
+import { Badge } from '@/components/ui/badge';
 import { KpiCard } from '@/components/ui/kpi-card';
 import Link from 'next/link';
 import { cn } from '@/lib/utils';
@@ -31,52 +27,24 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
 }
 
 // ── Main Dashboard ─────────────────────────────────────────────────────────
-export default function DashboardPage() {
-  const activeBranchId = useAuthStore(s => s.activeBranchId);
-
-  const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['dashboard-kpis', activeBranchId],
-    queryFn: async () => {
-      const res = await apiClient.get('/reports/kpis', {
-        params: { branchId: activeBranchId }
-      });
-      return res.data;
-    },
-    enabled: !!activeBranchId,
-  });
+export default async function DashboardPage() {
+  const cookieStore = await cookies();
+  const activeBranchId = cookieStore.get('activeBranchId')?.value;
 
   const today = new Date().toLocaleDateString('en-IN', {
     weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
   });
 
-  if (isLoading) {
-    return (
-      <div className="flex flex-col gap-6">
-        {/* Header skeleton */}
-        <div className="flex items-center justify-between">
-          <div className="space-y-1">
-            <Skeleton className="h-6 w-44" />
-            <Skeleton className="h-3.5 w-56" />
-          </div>
-        </div>
-        <KpiCardSkeleton count={4} />
-        <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-7">
-          <div className="lg:col-span-4 space-y-2">
-            {Array.from({ length: 5 }).map((_, i) => (
-              <Skeleton key={i} className="h-16 rounded-lg" />
-            ))}
-          </div>
-          <div className="lg:col-span-3 space-y-4">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <Skeleton key={i} className="h-20 rounded-lg" />
-            ))}
-          </div>
-        </div>
-      </div>
-    );
+  if (!activeBranchId) {
+    return <div className="p-8 text-center text-slate-500">Please select a branch to view the dashboard.</div>;
   }
 
-  if (isError) {
+  let data;
+  try {
+    data = await serverFetch(`/reports/kpis?branchId=${activeBranchId}`, {
+      next: { tags: ['dashboard-kpis', activeBranchId], revalidate: 60 }
+    });
+  } catch (err) {
     return (
       <div className="flex flex-col items-center justify-center py-20 text-center">
         <div className="h-12 w-12 rounded-xl bg-red-50 flex items-center justify-center mb-4">
@@ -84,12 +52,6 @@ export default function DashboardPage() {
         </div>
         <h3 className="text-sm font-semibold text-slate-900 mb-1">Failed to load dashboard</h3>
         <p className="text-sm text-slate-500 mb-4">There was an error fetching the data.</p>
-        <button
-          onClick={() => refetch()}
-          className="text-sm text-indigo-600 hover:underline font-medium"
-        >
-          Try again
-        </button>
       </div>
     );
   }

@@ -80,11 +80,19 @@ const SidebarProvider = React.forwardRef<
     // We use openProp and setOpenProp for control from outside the component.
     const [_open, _setOpen] = React.useState(defaultOpen)
     const open = openProp ?? _open
+    const openRef = React.useRef(open)
+    const setOpenPropRef = React.useRef(setOpenProp)
+
+    React.useEffect(() => {
+      openRef.current = open
+      setOpenPropRef.current = setOpenProp
+    }, [open, setOpenProp])
+
     const setOpen = React.useCallback(
       (value: boolean | ((value: boolean) => boolean)) => {
-        const openState = typeof value === "function" ? value(open) : value
-        if (setOpenProp) {
-          setOpenProp(openState)
+        const openState = typeof value === "function" ? value(openRef.current) : value
+        if (setOpenPropRef.current) {
+          setOpenPropRef.current(openState)
         } else {
           _setOpen(openState)
         }
@@ -92,7 +100,7 @@ const SidebarProvider = React.forwardRef<
         // This sets the cookie to keep the sidebar state.
         document.cookie = `${SIDEBAR_COOKIE_NAME}=${openState}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`
       },
-      [setOpenProp, open]
+      []
     )
 
     // Helper to toggle the sidebar.

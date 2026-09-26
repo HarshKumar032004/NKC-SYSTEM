@@ -27,9 +27,9 @@ export default function AttendanceDashboardPage() {
   const { data: schedule = [], isLoading: scheduleLoading, isFetching } = useQuery({
     queryKey: ['attendance-schedule', date],
     queryFn: async ({ signal }) => {
-      const res = await apiClient.get('/attendance/schedule', { 
+      const res = await apiClient.get('/attendance/schedule', {
         params: { date },
-        signal 
+        signal
       });
       return res.data;
     },
@@ -40,11 +40,11 @@ export default function AttendanceDashboardPage() {
   // Connect WebSocket - only on mount, not on date change
   useEffect(() => {
     isMountedRef.current = true;
-    
+
     if (!token || !activeBranchId) return;
 
     const wsUrl = process.env.NEXT_PUBLIC_WS_URL || 'http://localhost:3001';
-    
+
     // Prevent duplicate connections
     if (socketRef.current?.connected) {
       socketRef.current.emit('joinBranch', activeBranchId);
@@ -67,9 +67,15 @@ export default function AttendanceDashboardPage() {
 
     newSocket.on('attendance.updated', (payload) => {
       if (isMountedRef.current && payload.date === date) {
-        queryClient.setQueryData(
-          ['attendance-rollup', activeBranchId, payload.batchId, date],
-          payload
+        queryClient.setQueriesData(
+          { queryKey: ['attendance-rollups-batch', activeBranchId] },
+          (old: any) => {
+            if (!old) return old;
+            return {
+              ...old,
+              [payload.batchId]: payload
+            };
+          }
         );
       }
     });
@@ -93,6 +99,21 @@ export default function AttendanceDashboardPage() {
     };
   }, [token, activeBranchId, queryClient]); // Removed date from deps
 
+  const batchIds = [...new Set(schedule.map((s: any) => s.batchId))].join(',');
+
+  const { data: rollups = {} } = useQuery({
+    queryKey: ['attendance-rollups-batch', activeBranchId, batchIds, date],
+    queryFn: async ({ signal }) => {
+      if (!batchIds) return {};
+      const res = await apiClient.get('/attendance/rollups-batch', {
+        params: { batchIds, date, branchId: activeBranchId },
+        signal
+      });
+      return res.data;
+    },
+    enabled: !!activeBranchId && !!batchIds,
+  });
+
   // Handle date change - just update the query key, don't reconnect socket
   useEffect(() => {
     if (socketRef.current?.connected) {
@@ -109,15 +130,15 @@ export default function AttendanceDashboardPage() {
           <h1 className="text-2xl font-bold tracking-tight">Live Attendance Dashboard</h1>
           {isFetching && !scheduleLoading && <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />}
         </div>
-        <input 
-          type="date" 
-          value={date} 
-          onChange={(e) => setDate(e.target.value)} 
-          className="border rounded p-2" 
+        <input
+          type="date"
+          value={date}
+          onChange={(e) => setDate(e.target.value)}
+          className="border rounded p-2"
         />
       </div>
 
-      <DataTableFilter 
+      <DataTableFilter
         searchPlaceholder="Search schedule by class or room..."
         onFilterChange={setFilters}
       />
@@ -136,11 +157,12 @@ export default function AttendanceDashboardPage() {
             }
             return true;
           }).map((session: any) => (
-            <SessionAttendanceCard 
-              key={session.id} 
-              session={session} 
-              date={date} 
-              branchId={activeBranchId!} 
+            <SessionAttendanceCard
+              key={session.id}
+              session={session}
+              date={date}
+              branchId={activeBranchId!}
+              rollup={rollups[session.batchId]}
             />
           ))
         )}
@@ -149,7 +171,7 @@ export default function AttendanceDashboardPage() {
   );
 }
 
-function SessionAttendanceCard({ session, date, branchId }: { session: any, date: string, branchId: string }) {
+function SessionAttendanceCard({ session, date, branchId, rollup }: { session: any, date: string, branchId: string, rollup: any }) {
   const user = useAuthStore(s => s.user);
   const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'BRANCH_ADMIN';
   const [isLocked, setIsLocked] = useState(!isAdmin);
@@ -157,21 +179,9 @@ function SessionAttendanceCard({ session, date, branchId }: { session: any, date
   const intervalRef = useRef<NodeJS.Timeout | null>(null);
   const isMountedRef = useRef(true);
 
-  const { data: rollup, isLoading } = useQuery({
-    queryKey: ['attendance-rollup', branchId, session.batchId, date],
-    queryFn: async ({ signal }) => {
-      const res = await apiClient.get('/attendance/rollup', {
-        params: { batchId: session.batchId, date, branchId },
-        signal
-      });
-      return res.data;
-    },
-    enabled: !!branchId && !!session.batchId,
-  });
-
   const checkLock = useCallback(() => {
     if (!isMountedRef.current) return;
-    
+
     if (isAdmin) {
       setIsLocked(false);
       setLockReason('Admin Override Active');
@@ -180,7 +190,7 @@ function SessionAttendanceCard({ session, date, branchId }: { session: any, date
 
     const today = new Date();
     const targetDate = new Date(date);
-    
+
     if (today.toDateString() !== targetDate.toDateString()) {
       setIsLocked(true);
       setLockReason('Can only mark attendance for today.');
@@ -203,7 +213,7 @@ function SessionAttendanceCard({ session, date, branchId }: { session: any, date
       setLockReason(`Unlocks at ${session.startTime}`);
     } else if (today > endWindow) {
       setIsLocked(true);
-      setLockReason(`Locked. Window ended at ${endWindow.toTimeString().substring(0,5)}`);
+      setLockReason(`Locked. Window ended at ${endWindow.toTimeString().substring(0, 5)}`);
     } else {
       setIsLocked(false);
       setLockReason('Register Unlocked');
@@ -213,9 +223,9 @@ function SessionAttendanceCard({ session, date, branchId }: { session: any, date
   useEffect(() => {
     isMountedRef.current = true;
     checkLock();
-    
+
     intervalRef.current = setInterval(checkLock, 60000);
-    
+
     return () => {
       isMountedRef.current = false;
       if (intervalRef.current) {
@@ -238,7 +248,7 @@ function SessionAttendanceCard({ session, date, branchId }: { session: any, date
         </div>
       </CardHeader>
       <CardContent>
-        {isLoading ? (
+        {!rollup ? (
           <div className="py-12"><Loading variant="card" text="Loading attendance rollup..." /></div>
         ) : (
           <div className="flex flex-col gap-3">
@@ -256,7 +266,7 @@ function SessionAttendanceCard({ session, date, branchId }: { session: any, date
                 Total: <strong>{rollup?.TOTAL || 0}</strong>
               </div>
             </div>
-            
+
             <div className="pt-2">
               <Link href={isLocked ? '#' : `/attendance/${session.batchId}?date=${date}`} passHref>
                 <Button className="w-full" variant={isLocked ? 'secondary' : 'default'} disabled={isLocked}>

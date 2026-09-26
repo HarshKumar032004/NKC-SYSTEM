@@ -32,8 +32,16 @@ export class AuthController {
       path: '/', // Changed from /api/v1/auth to / so that entire frontend and backend see it consistently during logout
     });
 
+    // Set HTTP-only cookie for access token
+    ;(res as any).setCookie('accessToken', (result as any).accessToken, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      maxAge: 15 * 60 * 1000, // 15 minutes
+      path: '/',
+    });
+
     return {
-      accessToken: (result as any).accessToken,
       user: (result as any).user,
     };
   }
@@ -80,8 +88,16 @@ export class AuthController {
       path: '/',
     });
 
+    // Set HTTP-only cookie for access token
+    ;(res as any).setCookie('accessToken', tokens.accessToken, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      maxAge: 15 * 60 * 1000, // 15 minutes
+      path: '/',
+    });
+
     return {
-      accessToken: tokens.accessToken,
       user: (tokens as any).user,
     };
   }
@@ -104,6 +120,7 @@ export class AuthController {
     }
     
     ;(res as any).clearCookie('refreshToken', { path: '/' });
+    ;(res as any).clearCookie('accessToken', { path: '/' });
     return { success: true };
   }
 
@@ -131,8 +148,17 @@ export class AuthController {
       path: '/',
     });
 
+    // Set HTTP-only cookie for access token
+    ;(res as any).setCookie('accessToken', tokens.accessToken, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      maxAge: 15 * 60 * 1000, // 15 minutes
+      path: '/',
+    });
+
     return {
-      accessToken: tokens.accessToken,
+      success: true,
     };
   }
 

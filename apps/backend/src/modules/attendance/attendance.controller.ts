@@ -26,6 +26,17 @@ export class AttendanceController {
     return this.attendanceService.getBatchRollup(req.user.branchId, batchId, date);
   }
 
+  @Get('rollups-batch')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'AttendanceRecord'))
+  getRollupsBatch(
+    @Query('batchIds') batchIds: string,
+    @Query('date') date: string,
+    @Req() req: any
+  ) {
+    const ids = batchIds ? batchIds.split(',') : [];
+    return this.attendanceService.getRollupsBatch(req.user.branchId, ids, date);
+  }
+
   @Get('records')
   @CheckPolicies((ability) => ability.can(Action.Read, 'AttendanceRecord'))
   async getAttendanceRecords(
