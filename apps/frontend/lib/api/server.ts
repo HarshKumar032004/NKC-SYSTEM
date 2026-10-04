@@ -1,6 +1,7 @@
 import { cookies } from 'next/headers';
 
-const BACKEND_URL = process.env.BACKEND_URL || 'http://localhost:3001/api/v1';
+const BACKEND_URL = process.env.BACKEND_URL || 'http://localhost:3001';
+const BACKEND_API_URL = `${BACKEND_URL.replace(/\/$/, '')}/api/v1`;
 
 export async function serverFetch(endpoint: string, options: RequestInit = {}) {
   const cookieStore = await cookies();
@@ -18,7 +19,7 @@ export async function serverFetch(endpoint: string, options: RequestInit = {}) {
     headers.set('Cookie', allCookies);
   }
 
-  const response = await fetch(`${BACKEND_URL}${endpoint}`, {
+  const response = await fetch(`${BACKEND_API_URL}${endpoint}`, {
     ...options,
     headers,
   });

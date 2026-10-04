@@ -1,413 +1,977 @@
 'use client';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useParams } from 'next/navigation';
+import { isAxiosError } from 'axios';
+import {
+  Activity,
+  ArrowLeft,
+  BarChart3,
+  CalendarDays,
+  Download,
+  FileText,
+  History,
+  Mail,
+  MapPin,
+  Pencil,
+  Phone,
+  Upload,
+  UserCircle,
+} from 'lucide-react';
 import Link from 'next/link';
-import { apiClient } from '@/lib/api/client';
-import { useAuthStore } from '@/store/auth-store';
-import { Download, FileText, UserCircle, Activity, History, Upload, BarChart } from 'lucide-react';
-import { useRef, useState } from 'react';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { supabase } from '@/lib/supabase';
-
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Loading } from '@/components/ui/loading';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
-import { LoadingState, ErrorState } from '@/components/ui/state-patterns';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { useParams } from 'next/navigation';
+import { useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { toast } from 'sonner';
+
+
+import { apiClient } from '@/lib/api/client';
+import { formatDecimal } from '@/lib/formatters/decimal';
+import { formatSensitiveIdentifier } from '@/lib/formatters/sensitive';
+
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
+import { Badge, StatusBadge } from '@/components/ui/badge';
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from '@/components/ui/breadcrumb';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { ErrorState } from '@/components/ui/state-patterns';
+import { PageHeader } from '@/components/ui/page-header';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+
+interface StudentGuardian {
+  id: string;
+  name: string;
+  relationship: string;
+  phone: string;
+}
+
+interface StudentEnrollment {
+  id: string;
+  status: string;
+  enrolledAt: string;
+  batch?: {
+    id: string;
+    name: string;
+    course?: {
+      id: string;
+      name: string;
+      code?: string;
+    } | null;
+  } | null;
+}
+
+interface StudentDocument {
+  id: string;
+  fileName: string;
+  uploadedAt: string;
+  sizeBytes: number;
+}
+
+interface StudentExamResult {
+  id: string;
+  marksObtained: number;
+  examId: string;
+  exam: {
+    name: string;
+    examDate: string;
+  };
+  subject: {
+    name: string;
+    maxMarks: number;
+  };
+}
+
+interface StudentAuditEntry {
+  id: string;
+  action: string;
+  createdAt: string;
+  user?: { email?: string | null } | null;
+}
+
+interface StudentProfile {
+  id: string;
+  firstName: string;
+  lastName: string;
+  enrollmentNumber: string;
+  status: string;
+  dob: string;
+  gender: string;
+  bloodGroup?: string | null;
+  photoUrl?: string | null;
+  address?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  aadharNumber?: string | null;
+  admissionDate?: string | null;
+  previousSchool?: string | null;
+  isHosteler: boolean;
+  discountPercent: unknown;
+  paymentType: string;
+  guardians: StudentGuardian[];
+  enrollments: StudentEnrollment[];
+  documents: StudentDocument[];
+  examResults: StudentExamResult[];
+  auditHistory: StudentAuditEntry[];
+}
+
+function formatDate(value?: string | null) {
+  if (!value) return 'Not provided';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Not provided';
+  return new Intl.DateTimeFormat(undefined, {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(date);
+}
+
+function formatDateTime(value?: string | null) {
+  if (!value) return 'Not provided';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Not provided';
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(date);
+}
+
+function formatEnumLabel(value?: string | null) {
+  if (!value) return 'Not provided';
+  return value
+    .toLowerCase()
+    .split('_')
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+function formatFileSize(value: number) {
+  if (!Number.isFinite(value) || value < 0) return 'Unknown size';
+  if (value < 1024) return `${value} B`;
+  return `${(value / 1024).toFixed(1)} KB`;
+}
+
+function getActiveEnrollment(enrollments: StudentEnrollment[]) {
+  return enrollments.find((enrollment) => enrollment.status === 'ACTIVE');
+}
+
+function DetailItem({
+  label,
+  children,
+  className = '',
+}: {
+  label: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={`min-w-0 ${className}`}>
+      <dt className="text-xs font-medium uppercase tracking-wide text-content-subtle">{label}</dt>
+      <dd className="mt-1 break-words text-sm text-foreground">{children}</dd>
+    </div>
+  );
+}
+
+function ProfileSectionTitle({ children }: { children: ReactNode }) {
+  return (
+    <h2 className="text-lg font-semibold leading-none tracking-tight text-foreground">
+      {children}
+    </h2>
+  );
+}
+
+function ContactValue({
+  type,
+  value,
+  studentName,
+}: {
+  type: 'email' | 'phone';
+  value: string;
+  studentName: string;
+}) {
+  const href = type === 'email' ? `mailto:${value}` : `tel:${value}`;
+  const Icon = type === 'email' ? Mail : Phone;
+
+  return (
+    <a
+      href={href}
+      aria-label={`${type === 'email' ? 'Email' : 'Call'} ${studentName}`}
+      className="inline-flex max-w-full items-start gap-2 break-words text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
+    >
+      <Icon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      <span className="break-words">{value}</span>
+    </a>
+  );
+}
+
+function ProfileSkeleton() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+      className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-4 sm:px-6 lg:px-8"
+    >
+      <div className="space-y-3">
+        <Skeleton className="h-4 w-28" />
+        <Skeleton className="h-8 w-64" />
+        <Skeleton className="h-4 w-80 max-w-full" />
+      </div>
+      <Card aria-hidden="true">
+        <CardContent className="flex flex-col gap-5 p-5 sm:flex-row sm:items-center">
+          <Skeleton className="h-20 w-20 shrink-0 rounded-full" />
+          <div className="min-w-0 flex-1 space-y-3">
+            <div className="flex gap-2">
+              <Skeleton className="h-5 w-20" />
+              <Skeleton className="h-5 w-24" />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Skeleton className="h-9 w-full" />
+              <Skeleton className="h-9 w-full" />
+              <Skeleton className="h-9 w-full" />
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+      <Skeleton className="h-11 w-full" />
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.3fr)_minmax(18rem,0.7fr)]">
+        <Card aria-hidden="true" className="h-72" />
+        <Card aria-hidden="true" className="h-72" />
+      </div>
+    </div>
+  );
+}
+
+function StudentSummary({ student }: { student: StudentProfile }) {
+  const studentName = `${student.firstName} ${student.lastName}`;
+  const activeEnrollment = getActiveEnrollment(student.enrollments);
+  const activeBatch = activeEnrollment?.batch?.name;
+  const hasUsablePhoto = Boolean(student.photoUrl && !student.photoUrl.includes('MASKED'));
+
+  return (
+    <section
+      aria-label="Student summary"
+      className="rounded-lg border border-border bg-surface shadow-sm"
+    >
+      <div className="flex flex-col gap-5 p-5 sm:flex-row sm:items-center sm:p-6">
+        <Avatar className="h-20 w-20 shrink-0 rounded-xl border border-border sm:h-24 sm:w-24">
+          {hasUsablePhoto ? (
+            <AvatarImage src={student.photoUrl ?? undefined} alt={`${studentName} profile`} />
+          ) : null}
+          <AvatarFallback className="rounded-xl bg-primary-subtle text-primary">
+            <UserCircle className="h-10 w-10" aria-hidden="true" />
+          </AvatarFallback>
+        </Avatar>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge status={student.status} />
+            <Badge variant="outline">{formatEnumLabel(student.gender)}</Badge>
+          </div>
+
+          <dl className="mt-4 grid gap-4 sm:grid-cols-3">
+            <DetailItem label="Enrollment number">
+              <span className="font-medium">{student.enrollmentNumber}</span>
+            </DetailItem>
+            <DetailItem label="Active batch">
+              {activeBatch ? (
+                <Badge variant="outline">{activeBatch}</Badge>
+              ) : (
+                <span className="text-content-muted">No active batch</span>
+              )}
+            </DetailItem>
+            <DetailItem label="Admission date">
+              <time dateTime={student.admissionDate ?? undefined}>
+                {formatDate(student.admissionDate)}
+              </time>
+            </DetailItem>
+          </dl>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function OverviewTab({ student }: { student: StudentProfile }) {
+  const studentName = `${student.firstName} ${student.lastName}`;
+  const activeEnrollment = getActiveEnrollment(student.enrollments);
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(18rem,0.75fr)]">
+      <div className="space-y-4">
+        <Card>
+          <CardHeader>
+            <ProfileSectionTitle>Personal information</ProfileSectionTitle>
+            <CardDescription>Core identity details recorded for this student.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
+              <DetailItem label="Date of birth">
+                <time dateTime={student.dob}>{formatDate(student.dob)}</time>
+              </DetailItem>
+              <DetailItem label="Gender">{formatEnumLabel(student.gender)}</DetailItem>
+              <DetailItem label="Blood group">{formatEnumLabel(student.bloodGroup)}</DetailItem>
+              <DetailItem label="Previous school">
+                {student.previousSchool || 'Not provided'}
+              </DetailItem>
+              <DetailItem label="Address" className="sm:col-span-2">
+                <span className="inline-flex items-start gap-2 whitespace-pre-line">
+                  <MapPin
+                    className="mt-0.5 h-4 w-4 shrink-0 text-content-subtle"
+                    aria-hidden="true"
+                  />
+                  {student.address || 'Not provided'}
+                </span>
+              </DetailItem>
+              <DetailItem label="Aadhaar number" className="sm:col-span-2">
+                <span className="font-medium tracking-wide">
+                  {formatSensitiveIdentifier(student.aadharNumber)}
+                </span>
+              </DetailItem>
+            </dl>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <ProfileSectionTitle>Contact information</ProfileSectionTitle>
+            <CardDescription>Use these details to contact {studentName}.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
+              <DetailItem label="Email">
+                {student.email ? (
+                  <ContactValue type="email" value={student.email} studentName={studentName} />
+                ) : (
+                  'Not provided'
+                )}
+              </DetailItem>
+              <DetailItem label="Phone">
+                {student.phone ? (
+                  <ContactValue type="phone" value={student.phone} studentName={studentName} />
+                ) : (
+                  'Not provided'
+                )}
+              </DetailItem>
+            </dl>
+          </CardContent>
+        </Card>
+      </div>
+
+      <div className="space-y-4">
+        <Card>
+          <CardHeader>
+            <ProfileSectionTitle>Enrollment</ProfileSectionTitle>
+            <CardDescription>Current academic placement and admission context.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <dl className="grid gap-y-5">
+              <DetailItem label="Active enrollment status">
+                {activeEnrollment ? (
+                  <StatusBadge status={activeEnrollment.status} />
+                ) : (
+                  'No active enrollment'
+                )}
+              </DetailItem>
+              <DetailItem label="Active batch">
+                {activeEnrollment?.batch?.name || 'No active batch'}
+              </DetailItem>
+              <DetailItem label="Payment type">{formatEnumLabel(student.paymentType)}</DetailItem>
+            </dl>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <ProfileSectionTitle>Finance & hostel</ProfileSectionTitle>
+          </CardHeader>
+          <CardContent>
+            <dl className="grid gap-y-5 sm:grid-cols-2 lg:grid-cols-1">
+              <DetailItem label="Fee discount">
+                {formatDecimal(student.discountPercent)}%
+              </DetailItem>
+              <DetailItem label="Hosteler">{student.isHosteler ? 'Yes' : 'No'}</DetailItem>
+            </dl>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <ProfileSectionTitle>Guardians</ProfileSectionTitle>
+            <CardDescription>Guardian contacts recorded during admission.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {student.guardians.length > 0 ? (
+              <ul className="space-y-3">
+                {student.guardians.map((guardian) => (
+                  <li
+                    key={guardian.id}
+                    className="rounded-md border border-border bg-surface-muted p-3"
+                  >
+                    <p className="break-words font-medium text-foreground">
+                      {guardian.name}
+                      <span className="font-normal text-content-muted">
+                        {' '}
+                        · {guardian.relationship}
+                      </span>
+                    </p>
+                    <a
+                      href={`tel:${guardian.phone}`}
+                      aria-label={`Call guardian ${guardian.name}`}
+                      className="mt-1 inline-flex items-center gap-2 text-sm text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
+                    >
+                      <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                      {guardian.phone}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <EmptyState
+                type="generic"
+                title="No guardian information"
+                description="Guardian details were not provided."
+                className="py-6"
+              />
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function EnrollmentsTab({ student }: { student: StudentProfile }) {
+  return (
+    <Card>
+      <CardHeader>
+        <ProfileSectionTitle>Batch allocations</ProfileSectionTitle>
+        <CardDescription>
+          Current and past enrollments returned by the student profile.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {student.enrollments.length > 0 ? (
+          <ul className="divide-y divide-border">
+            {student.enrollments.map((enrollment) => (
+              <li
+                key={enrollment.id}
+                className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between"
+              >
+                <div className="min-w-0">
+                  <p className="break-words font-medium text-foreground">
+                    {enrollment.batch?.name || 'No batch assigned'}
+                  </p>
+                  <p className="mt-1 break-words text-sm text-content-muted">
+                    {enrollment.batch?.course?.name || 'Course not provided'}
+                    {enrollment.batch?.course?.code ? ` · ${enrollment.batch.course.code}` : ''}
+                  </p>
+                  <p className="mt-2 inline-flex items-center gap-2 text-xs text-content-subtle">
+                    <CalendarDays className="h-3.5 w-3.5" aria-hidden="true" />
+                    Enrolled {formatDate(enrollment.enrolledAt)}
+                  </p>
+                </div>
+                <StatusBadge status={enrollment.status} />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <EmptyState
+            type="generic"
+            title="No enrollments"
+            description="Enrollment history is not available for this student."
+            className="py-8"
+          />
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function getExamChartData(results: StudentExamResult[]) {
+  const grouped = results.reduce<
+    Record<string, { name: string; totalObtained: number; totalMax: number }>
+  >((acc, result) => {
+    const current = acc[result.examId] ?? { name: result.exam.name, totalObtained: 0, totalMax: 0 };
+    current.totalObtained += result.marksObtained;
+    current.totalMax += result.subject.maxMarks;
+    acc[result.examId] = current;
+    return acc;
+  }, {});
+
+  return Object.values(grouped).map((exam) => ({
+    name: exam.name,
+    percentage: exam.totalMax > 0 ? (exam.totalObtained / exam.totalMax) * 100 : 0,
+  }));
+}
+
+function ExamsTab({ student }: { student: StudentProfile }) {
+  if (student.examResults.length === 0) {
+    return (
+      <Card>
+        <CardContent>
+          <EmptyState
+            type="exams"
+            title="No exam results"
+            description="Exam performance will appear here once results are recorded."
+            className="py-8"
+          />
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader>
+          <ProfileSectionTitle>Exam performance</ProfileSectionTitle>
+          <CardDescription>Percentage score across recorded exams.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="h-64 min-w-0 w-full sm:h-72">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart
+                data={getExamChartData(student.examResults)}
+                margin={{ left: 0, right: 12, top: 8, bottom: 8 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                <XAxis dataKey="name" tick={{ fontSize: 11 }} tickLine={false} />
+                <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} tickLine={false} width={32} />
+                <Tooltip
+                  formatter={(value: unknown) => [`${Number(value ?? 0).toFixed(2)}%`, 'Score']}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="percentage"
+                  stroke="hsl(var(--primary))"
+                  strokeWidth={2}
+                  activeDot={{ r: 6 }}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <ProfileSectionTitle>All exam results</ProfileSectionTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="hidden overflow-x-auto sm:block">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Exam</TableHead>
+                  <TableHead>Subject</TableHead>
+                  <TableHead>Marks</TableHead>
+                  <TableHead>Max marks</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {student.examResults.map((result) => (
+                  <TableRow key={result.id}>
+                    <TableCell className="font-medium">{result.exam.name}</TableCell>
+                    <TableCell>{result.subject.name}</TableCell>
+                    <TableCell>{result.marksObtained}</TableCell>
+                    <TableCell>{result.subject.maxMarks}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+          <ul className="space-y-2 sm:hidden">
+            {student.examResults.map((result) => (
+              <li key={result.id} className="rounded-md border border-border bg-surface-muted p-3">
+                <p className="break-words font-medium text-foreground">{result.exam.name}</p>
+                <p className="mt-1 break-words text-sm text-content-muted">{result.subject.name}</p>
+                <p className="mt-2 text-xs text-content-subtle">
+                  Score: {result.marksObtained} / {result.subject.maxMarks}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function DocumentsTab({
+  student,
+  uploadDocType,
+  setUploadDocType,
+  fileInputRef,
+  isUploading,
+  onUpload,
+  onDownload,
+}: {
+  student: StudentProfile;
+  uploadDocType: string;
+  setUploadDocType: (value: string) => void;
+  fileInputRef: React.RefObject<HTMLInputElement | null>;
+  isUploading: boolean;
+  onUpload: (event: ChangeEvent<HTMLInputElement>) => void;
+  onDownload: (documentId: string, fileName: string) => void;
+}) {
+  return (
+    <Card>
+      <CardHeader className="gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <ProfileSectionTitle>Secure document vault</ProfileSectionTitle>
+          <CardDescription>
+            Identity and academic records already attached to this profile.
+          </CardDescription>
+        </div>
+        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+          <Select value={uploadDocType} onValueChange={setUploadDocType}>
+            <SelectTrigger aria-label="Document type" className="w-full sm:w-[190px]">
+              <SelectValue placeholder="Select type" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="Aadhar Card">Aadhar Card</SelectItem>
+              <SelectItem value="10th Marksheet">10th Marksheet</SelectItem>
+              <SelectItem value="12th Marksheet">12th Marksheet</SelectItem>
+              <SelectItem value="Transfer Certificate">Transfer Certificate (TC)</SelectItem>
+              <SelectItem value="Migration Certificate">Migration Certificate</SelectItem>
+              <SelectItem value="Character Certificate">Character Certificate</SelectItem>
+              <SelectItem value="Other">Other</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button
+            onClick={() => fileInputRef.current?.click()}
+            disabled={isUploading}
+            className="w-full sm:w-auto"
+          >
+            <Upload className="h-4 w-4" aria-hidden="true" />
+            {isUploading ? 'Uploading…' : 'Upload document'}
+          </Button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            className="hidden"
+            onChange={onUpload}
+            accept="image/jpeg,image/png,image/webp,application/pdf"
+          />
+        </div>
+      </CardHeader>
+      <CardContent>
+        {student.documents.length > 0 ? (
+          <ul className="space-y-2">
+            {student.documents.map((document) => (
+              <li
+                key={document.id}
+                className="flex flex-col gap-3 rounded-md border border-border p-3 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="flex min-w-0 items-start gap-3">
+                  <FileText className="mt-0.5 h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="break-words text-sm font-medium text-foreground">
+                      {document.fileName}
+                    </p>
+                    <p className="mt-1 text-xs text-content-muted">
+                      {formatFileSize(document.sizeBytes)} · {formatDate(document.uploadedAt)}
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onDownload(document.id, document.fileName)}
+                  aria-label={`Download ${document.fileName}`}
+                  className="w-full shrink-0 sm:w-auto"
+                >
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  Download
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <EmptyState
+            type="documents"
+            title="No documents uploaded"
+            description="Documents attached to this student will appear here."
+            className="py-8"
+          />
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function AuditTab({ student }: { student: StudentProfile }) {
+  return (
+    <Card>
+      <CardHeader>
+        <ProfileSectionTitle>Audit trail</ProfileSectionTitle>
+        <CardDescription>Append-only activity recorded for this student profile.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        {student.auditHistory.length > 0 ? (
+          <ol className="space-y-4">
+            {student.auditHistory.map((audit) => (
+              <li key={audit.id} className="relative border-l-2 border-primary/30 pl-4">
+                <p className="break-words text-sm font-medium text-foreground">
+                  {formatEnumLabel(audit.action)}
+                  <span className="font-normal text-content-muted">
+                    {' '}
+                    by {audit.user?.email || 'System'}
+                  </span>
+                </p>
+                <time dateTime={audit.createdAt} className="mt-1 block text-xs text-content-muted">
+                  {formatDateTime(audit.createdAt)}
+                </time>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <EmptyState
+            type="generic"
+            title="No audit activity"
+            description="Profile activity will appear here when recorded."
+            className="py-8"
+          />
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
 export default function StudentProfilePage() {
   const params = useParams();
   const id = params.id as string;
-  const activeBranchId = useAuthStore(s => s.activeBranchId);
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadDocType, setUploadDocType] = useState('Aadhar Card');
 
-  const { data: student, isLoading } = useQuery({
+  const {
+    data: student,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery<StudentProfile>({
     queryKey: ['student', id],
     queryFn: async () => {
-      const res = await apiClient.get(`/students/${id}`);
-      return res.data;
+      const response = await apiClient.get<StudentProfile>(`/students/${id}`);
+      return response.data;
     },
-    enabled: !!id,
+    enabled: Boolean(id),
   });
 
   const handleDownload = async (documentId: string, fileName: string) => {
     try {
-      const res = await apiClient.get<{ downloadUrl: string }>(`/students/${id}/documents/${documentId}/download-url`);
-      
+      const response = await apiClient.get<{ downloadUrl: string }>(
+        `/students/${id}/documents/${documentId}/download-url`,
+      );
       const link = document.createElement('a');
-      link.href = res.data.downloadUrl;
+      link.href = response.data.downloadUrl;
       link.setAttribute('download', fileName);
       document.body.appendChild(link);
       link.click();
       link.remove();
-    } catch (error) {
-      console.error('Failed to download document', error);
+    } catch (downloadError) {
+      console.error('Failed to download document', downloadError);
+      toast.error('Unable to download this document. Please try again.');
     }
   };
 
-  const handleUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUpload = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
 
     try {
       setIsUploading(true);
-      const fileExt = file.name.split('.').pop();
-      const fileName = `${Date.now()}-${Math.random().toString(36).substring(7)}.${fileExt}`;
-      const filePath = `students/${id}/docs/${fileName}`;
-
-      const { error: uploadError } = await supabase.storage
-        .from('documents')
-        .upload(filePath, file);
-
-      if (uploadError) throw uploadError;
-
-      const { data: { publicUrl } } = supabase.storage
-        .from('documents')
-        .getPublicUrl(filePath);
-
-      await apiClient.post(`/students/${id}/documents`, {
-        fileName: `${uploadDocType} - ${file.name}`,
+      // Request upload intent
+      const intentRes = await apiClient.post<{ uploadUrl: string; fileKey: string }>(`/students/${id}/documents/upload-intent`, {
+        fileName: file.name,
         mimeType: file.type,
         sizeBytes: file.size,
-        fileUrl: publicUrl,
-        fileKey: filePath
+      });
+
+      const { uploadUrl, fileKey } = intentRes.data;
+
+      // Direct PUT to R2 securely
+      const uploadRes = await fetch(uploadUrl, {
+        method: 'PUT',
+        body: file,
+        headers: {
+          'Content-Type': file.type,
+        },
+      });
+
+      if (!uploadRes.ok) {
+        throw new Error('Failed to upload file to storage');
+      }
+
+      // Confirm upload with backend
+      await apiClient.post(`/students/${id}/documents/confirm`, {
+        fileKey,
+        documentType: uploadDocType,
       });
 
       await queryClient.invalidateQueries({ queryKey: ['student', id] });
-    } catch (error) {
-      console.error('Failed to upload document:', error);
+      toast.success('Document uploaded successfully.');
+    } catch (uploadError) {
+      console.error('Failed to upload document:', uploadError);
       toast.error('Failed to upload document. Please ensure it is a valid format and size.');
     } finally {
       setIsUploading(false);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
-  if (isLoading) return (
-    <div className="p-6 max-w-7xl mx-auto">
-      <div className="flex justify-between items-center mb-6">
-        <LoadingState type="list" count={1} className="w-1/3" />
+  if (isLoading) return <ProfileSkeleton />;
+
+  if (isError || !student) {
+    const status = isAxiosError(error) ? error.response?.status : undefined;
+    const title =
+      status === 404
+        ? 'Student not found'
+        : status === 400
+          ? 'Invalid student identifier'
+          : 'Failed to load student';
+    const description =
+      status === 404
+        ? 'The requested student does not exist in your branch.'
+        : status === 400
+          ? 'The student identifier is not valid.'
+          : 'There was an error loading this student profile.';
+
+    return (
+      <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-4 sm:px-6 lg:px-8">
+        <Link
+          href="/students"
+          className="inline-flex w-fit items-center gap-2 text-sm text-content-muted underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
+        >
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          Back to students
+        </Link>
+        <ErrorState title={title} description={description} onRetry={refetch} />
       </div>
-      <LoadingState type="card" count={3} />
-    </div>
-  );
-  if (!student) return <div className="p-8 text-red-500">Student not found</div>;
+    );
+  }
+
+  const studentName = `${student.firstName} ${student.lastName}`;
 
   return (
-    <div className="flex flex-col gap-6 max-w-6xl mx-auto py-6">
-      
-      {/* Header Summary */}
-      <div className="flex items-center gap-6 bg-white dark:bg-slate-900 p-6 rounded-lg border">
-        <div className="h-24 w-24 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center overflow-hidden border">
-          {student.photoUrl ? (
-            <img src={student.photoUrl} alt="Student" className="h-full w-full object-cover" />
-          ) : (
-            <UserCircle className="h-12 w-12 text-slate-400" />
-          )}
-        </div>
-        <div className="flex-1 flex justify-between items-center">
-          <div className="space-y-1">
-            <h1 className="text-3xl font-bold tracking-tight">{student.firstName} {student.lastName}</h1>
-            <p className="text-muted-foreground font-mono">{student.enrollmentNumber}</p>
-            <div className="flex gap-2 mt-2">
-              <Badge variant={student.status === 'ENROLLED' ? 'default' : 'secondary'}>{student.status}</Badge>
-              <Badge variant="outline">{student.gender}</Badge>
-            </div>
-          </div>
-          <Button asChild variant="outline">
-            <Link href={`/students/${student.id}/edit`}>
-              Edit Profile
-            </Link>
-          </Button>
-        </div>
-      </div>
+    <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-4 sm:px-6 lg:px-8">
+      <PageHeader
+        title={studentName}
+        description={`${student.enrollmentNumber} · ${formatEnumLabel(student.gender)}`}
+        breadcrumbs={
+          <Breadcrumb>
+            <BreadcrumbList>
+              <BreadcrumbItem>
+                <BreadcrumbLink asChild>
+                  <Link href="/students">Students</Link>
+                </BreadcrumbLink>
+              </BreadcrumbItem>
+              <BreadcrumbSeparator />
+              <BreadcrumbItem>
+                <BreadcrumbPage>{studentName}</BreadcrumbPage>
+              </BreadcrumbItem>
+            </BreadcrumbList>
+          </Breadcrumb>
+        }
+        actions={[
+          {
+            label: 'Edit student',
+            href: `/students/${student.id}/edit`,
+            variant: 'outline',
+            icon: <Pencil className="h-4 w-4" aria-hidden="true" />,
+          },
+        ]}
+      />
+
+      <StudentSummary student={student} />
 
       <Tabs defaultValue="overview" className="w-full">
-        <TabsList className="grid w-full grid-cols-5 lg:w-[750px]">
-          <TabsTrigger value="overview"><UserCircle className="w-4 h-4 mr-2"/> Overview</TabsTrigger>
-          <TabsTrigger value="enrollments"><Activity className="w-4 h-4 mr-2"/> Enrollments</TabsTrigger>
-          <TabsTrigger value="exams"><BarChart className="w-4 h-4 mr-2"/> Exams</TabsTrigger>
-          <TabsTrigger value="documents"><FileText className="w-4 h-4 mr-2"/> Documents</TabsTrigger>
-          <TabsTrigger value="audit"><History className="w-4 h-4 mr-2"/> Audit Log</TabsTrigger>
+        <TabsList
+          aria-label="Student profile sections"
+          className="grid h-auto w-full grid-cols-2 gap-1 p-1 sm:grid-cols-5"
+        >
+          <TabsTrigger value="overview" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
+            <UserCircle className="h-4 w-4" aria-hidden="true" />
+            Overview
+          </TabsTrigger>
+          <TabsTrigger value="enrollments" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
+            <Activity className="h-4 w-4" aria-hidden="true" />
+            Enrollments
+          </TabsTrigger>
+          <TabsTrigger value="exams" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
+            <BarChart3 className="h-4 w-4" aria-hidden="true" />
+            Exams
+          </TabsTrigger>
+          <TabsTrigger value="documents" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
+            <FileText className="h-4 w-4" aria-hidden="true" />
+            Documents
+          </TabsTrigger>
+          <TabsTrigger
+            value="audit"
+            className="col-span-2 gap-1.5 px-2 text-xs sm:col-span-1 sm:px-3 sm:text-sm"
+          >
+            <History className="h-4 w-4" aria-hidden="true" />
+            Audit log
+          </TabsTrigger>
         </TabsList>
-        
-        <TabsContent value="overview" className="mt-6 space-y-6">
-          <div className="grid md:grid-cols-2 gap-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>Personal Details</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                <div className="flex justify-between border-b pb-2">
-                  <span className="text-muted-foreground">DOB</span>
-                  <span className="font-medium">{new Date(student.dob).toLocaleDateString()}</span>
-                </div>
-                <div className="flex justify-between border-b pb-2">
-                  <span className="text-muted-foreground">Blood Group</span>
-                  <span className="font-medium">{student.bloodGroup || 'N/A'}</span>
-                </div>
-                <div className="flex justify-between border-b pb-2">
-                  <span className="text-muted-foreground">Address</span>
-                  <span className="font-medium text-right max-w-[250px]">{student.address || 'N/A'}</span>
-                </div>
-                <div className="flex justify-between border-b pb-2">
-                  <span className="text-muted-foreground">Email</span>
-                  <span className="font-medium text-right">{student.email || 'N/A'}</span>
-                </div>
-                <div className="flex justify-between border-b pb-2">
-                  <span className="text-muted-foreground">Phone</span>
-                  <span className="font-medium text-right">{student.phone || 'N/A'}</span>
-                </div>
-                <div className="flex justify-between border-b pb-2">
-                  <span className="text-muted-foreground">Aadhar Number</span>
-                  <span className="font-medium text-right">{student.aadharNumber || 'N/A'}</span>
-                </div>
-                <div className="flex justify-between border-b pb-2">
-                  <span className="text-muted-foreground">Admission Date</span>
-                  <span className="font-medium text-right">{student.admissionDate ? new Date(student.admissionDate).toLocaleDateString() : 'N/A'}</span>
-                </div>
-                <div className="flex justify-between pb-2">
-                  <span className="text-muted-foreground">Previous School</span>
-                  <span className="font-medium text-right">{student.previousSchool || 'N/A'}</span>
-                </div>
-              </CardContent>
-            </Card>
 
-            <div className="space-y-6">
-              <Card>
-                <CardHeader>
-                  <CardTitle>Finance & Hostel</CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-2">
-                  <div className="flex justify-between border-b pb-2">
-                    <span className="text-muted-foreground">Payment Type</span>
-                    <span className="font-medium text-right">{student.paymentType === 'LUMP_SUM' ? 'Lump Sum' : 'Installments'}</span>
-                  </div>
-                  <div className="flex justify-between border-b pb-2">
-                    <span className="text-muted-foreground">Discount</span>
-                    <span className="font-medium text-right">{student.discountPercent || 0}%</span>
-                  </div>
-                  <div className="flex justify-between pb-2">
-                    <span className="text-muted-foreground">Hosteler</span>
-                    <span className="font-medium text-right">{student.isHosteler ? 'Yes' : 'No'}</span>
-                  </div>
-                </CardContent>
-              </Card>
-
-              <Card>
-              <CardHeader>
-                <CardTitle>Primary Guardian</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                {student.guardians?.map((g: any) => (
-                  <div key={g.id} className="mb-4 last:mb-0">
-                    <div className="flex justify-between border-b pb-2">
-                      <span className="text-muted-foreground">Name</span>
-                      <span className="font-medium">{g.name} ({g.relationship})</span>
-                    </div>
-                    <div className="flex justify-between border-b pb-2">
-                      <span className="text-muted-foreground">Phone</span>
-                      <span className="font-medium">{g.phone}</span>
-                    </div>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-            </div>
-          </div>
+        <TabsContent value="overview" className="mt-4">
+          <OverviewTab student={student} />
         </TabsContent>
-        <TabsContent value="enrollments" className="mt-6">
-          <Card>
-            <CardHeader>
-              <CardTitle>Batch Allocations</CardTitle>
-              <CardDescription>Current and past enrollments</CardDescription>
-            </CardHeader>
-            <CardContent>
-              {student.enrollments?.map((e: any) => (
-                <div key={e.id} className="flex justify-between items-center p-4 border rounded-md mb-2">
-                  <div>
-                    <h4 className="font-medium">{e.batch?.name || 'Unknown Batch'}</h4>
-                    <p className="text-sm text-muted-foreground">Enrolled: {new Date(e.enrolledAt).toLocaleDateString()}</p>
-                  </div>
-                  <Badge variant={e.status === 'ACTIVE' ? 'default' : 'secondary'}>{e.status}</Badge>
-                </div>
-              ))}
-            </CardContent>
-          </Card>
+        <TabsContent value="enrollments" className="mt-4">
+          <EnrollmentsTab student={student} />
         </TabsContent>
-
-        <TabsContent value="exams" className="mt-6 space-y-6">
-          <Card>
-            <CardHeader>
-              <CardTitle>Exam Performance</CardTitle>
-              <CardDescription>Percentage score across all recorded exams</CardDescription>
-            </CardHeader>
-            <CardContent>
-              {student.examResults && student.examResults.length > 0 ? (
-                <div className="h-[300px] w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={
-                      // Group by exam to show one point per exam
-                      Object.values(student.examResults.reduce((acc: any, curr: any) => {
-                        if (!acc[curr.examId]) {
-                          acc[curr.examId] = {
-                            name: curr.exam.name,
-                            date: curr.exam.examDate,
-                            totalObtained: 0,
-                            totalMax: 0,
-                          };
-                        }
-                        acc[curr.examId].totalObtained += curr.marksObtained;
-                        acc[curr.examId].totalMax += curr.subject.maxMarks;
-                        return acc;
-                      }, {})).map((exam: any) => ({
-                        name: exam.name,
-                        percentage: (exam.totalObtained / exam.totalMax) * 100
-                      }))
-                    }>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="name" />
-                      <YAxis domain={[0, 100]} />
-                      <Tooltip formatter={(value: any) => [`${Number(value).toFixed(2)}%`, 'Score']} />
-                      <Line type="monotone" dataKey="percentage" stroke="#2563eb" strokeWidth={2} activeDot={{ r: 8 }} />
-                    </LineChart>
-                  </ResponsiveContainer>
-                </div>
-              ) : (
-                <p className="text-slate-500 text-center py-8">No exam performance data available.</p>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>All Exam Results</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Exam</TableHead>
-                    <TableHead>Subject</TableHead>
-                    <TableHead>Marks</TableHead>
-                    <TableHead>Max Marks</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {student.examResults?.map((result: any) => (
-                    <TableRow key={result.id}>
-                      <TableCell className="font-medium">{result.exam?.name}</TableCell>
-                      <TableCell>{result.subject?.name}</TableCell>
-                      <TableCell>{result.marksObtained}</TableCell>
-                      <TableCell>{result.subject?.maxMarks}</TableCell>
-                    </TableRow>
-                  ))}
-                  {(!student.examResults || student.examResults.length === 0) && (
-                    <TableRow>
-                      <TableCell colSpan={4} className="text-center p-8 text-slate-500">
-                        No exam results recorded.
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
+        <TabsContent value="exams" className="mt-4">
+          <ExamsTab student={student} />
         </TabsContent>
-
-        <TabsContent value="documents" className="mt-6">
-          <Card>
-            <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <CardTitle>Secure Document Vault</CardTitle>
-                <CardDescription>Identity and academic records synced with R2</CardDescription>
-              </div>
-              <div className="flex items-center gap-3">
-                <Select value={uploadDocType} onValueChange={setUploadDocType}>
-                  <SelectTrigger className="w-[180px] bg-white dark:bg-slate-950">
-                    <SelectValue placeholder="Select type" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="Aadhar Card">Aadhar Card</SelectItem>
-                    <SelectItem value="10th Marksheet">10th Marksheet</SelectItem>
-                    <SelectItem value="12th Marksheet">12th Marksheet</SelectItem>
-                    <SelectItem value="Transfer Certificate">Transfer Certificate (TC)</SelectItem>
-                    <SelectItem value="Migration Certificate">Migration Certificate</SelectItem>
-                    <SelectItem value="Character Certificate">Character Certificate</SelectItem>
-                    <SelectItem value="Other">Other</SelectItem>
-                  </SelectContent>
-                </Select>
-                <Button onClick={() => fileInputRef.current?.click()} disabled={isUploading}>
-                  <Upload className="h-4 w-4 mr-2" />
-                  {isUploading ? 'Uploading...' : 'Upload'}
-                </Button>
-                <input 
-                  type="file" 
-                  ref={fileInputRef} 
-                  className="hidden" 
-                  onChange={handleUpload} 
-                  accept="image/jpeg,image/png,image/webp,application/pdf"
-                />
-              </div>
-            </CardHeader>
-            <CardContent>
-              {student.documents?.length > 0 ? (
-                <div className="grid gap-3">
-                  {student.documents.map((doc: any) => (
-                    <div key={doc.id} className="flex justify-between items-center p-3 border rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                      <div className="flex items-center gap-3">
-                        <FileText className="h-8 w-8 text-blue-500" />
-                        <div>
-                          <p className="font-medium text-sm">{doc.fileName}</p>
-                          <p className="text-xs text-muted-foreground">{(doc.sizeBytes / 1024).toFixed(1)} KB • {new Date(doc.uploadedAt).toLocaleDateString()}</p>
-                        </div>
-                      </div>
-                      <Button variant="outline" size="sm" onClick={() => handleDownload(doc.id, doc.fileName)}>
-                        <Download className="h-4 w-4 mr-2" /> Download
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="text-center py-8 text-muted-foreground">
-                  No documents found in the vault.
-                </div>
-              )}
-            </CardContent>
-          </Card>
+        <TabsContent value="documents" className="mt-4">
+          <DocumentsTab
+            student={student}
+            uploadDocType={uploadDocType}
+            setUploadDocType={setUploadDocType}
+            fileInputRef={fileInputRef}
+            isUploading={isUploading}
+            onUpload={handleUpload}
+            onDownload={handleDownload}
+          />
         </TabsContent>
-
-        <TabsContent value="audit" className="mt-6">
-          <Card>
-            <CardHeader>
-              <CardTitle>Audit Trail</CardTitle>
-              <CardDescription>Append-only ledger of profile modifications</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-4">
-                {student.auditHistory?.map((audit: any) => (
-                  <div key={audit.id} className="text-sm border-l-2 border-primary pl-4 py-1">
-                    <p className="font-medium">{audit.action} <span className="text-muted-foreground font-normal">by {audit.user?.email || 'System'}</span></p>
-                    <p className="text-xs text-muted-foreground">{new Date(audit.createdAt).toLocaleString()}</p>
-                  </div>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
+        <TabsContent value="audit" className="mt-4">
+          <AuditTab student={student} />
         </TabsContent>
-
       </Tabs>
     </div>
   );

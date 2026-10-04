@@ -14,7 +14,8 @@ export class ReportsController {
   @Get('kpis')
   @CheckPolicies((ability: AppAbility) => ability.can(Action.Read, 'Branch')) // Only Admins usually have widespread Read on Branch or specific Report domain
   async getDashboardKpis(@Req() req: any, @Query('branchId') queryBranchId?: string) {
-    const branchId = queryBranchId || req.user.branchId;
+    const isSuperAdmin = req.user.role === 'SUPER_ADMIN';
+    const branchId = isSuperAdmin && queryBranchId ? queryBranchId : req.user.branchId;
     if (!branchId) throw new BadRequestException('Branch ID is required');
     return this.reportsService.getDashboardKpis(branchId);
   }

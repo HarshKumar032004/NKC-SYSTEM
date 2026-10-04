@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-09-13
+> Last verified against codebase: 2026-09-27
 > Update this file when: a new page is added, an endpoint is added/changed, or a business rule changes.
 
 # NKC IMS — Frontend & Backend Reference
@@ -12,6 +12,7 @@ For DB details referenced here, see [schema.md](schema.md). For non-negotiable c
 All authenticated pages live under `apps/frontend/app/(dashboard)/`. The shared layout (`layout.tsx`) provides the sidebar, header, branch-switcher, and notification bell. Public pages: `/login`, `/forgot-password`, `/reset-password`.
 
 **Global data flow pattern:**
+
 - API calls go through `lib/api/client.ts` (Axios) — always use this, not raw fetch.
 - Auth token automatically attached via request interceptor.
 - On 401: interceptor calls `POST /auth/refresh`, updates Zustand store, retries original request.
@@ -20,79 +21,110 @@ All authenticated pages live under `apps/frontend/app/(dashboard)/`. The shared 
 ---
 
 ### `/login`
+
 **File:** `app/login/page.tsx`  
 **Purpose:** Staff login.  
-**Calls:** `POST /auth/login` → on success stores `{ accessToken, user }` in Zustand, redirects to `/`.  
+**Calls:** `POST /auth/login` → on success the backend sets HttpOnly access/refresh cookies and the frontend stores only the returned user profile in Zustand, then redirects to `/`.
 **MFA gap:** If response contains `mfa_required: true`, the page shows an error message ("not yet implemented") and stops — the MFA token entry UI does not exist.  
 **Auth:** Public — middleware redirects to `/` if already authenticated.
 
 ### `/forgot-password`, `/reset-password`
+
 Standard email-submission / token-consumption pages. Call `POST /auth/forgot-password` and `POST /auth/reset-password` respectively.
 
 ---
 
 ### `/` — Dashboard Home
+
 **File:** `app/(dashboard)/page.tsx`  
-**Data:** Single query `GET /reports/kpis?branchId=<activeBranchId>` (key: `['dashboard-kpis', activeBranchId]`, `enabled: !!activeBranchId`).  
-**Cards rendered:** Total Students, Active Leads, Revenue This Month, Today's Classes (4 KPI cards); Today's Schedule; Upcoming Exams (next 3); Pending Fee Alerts (top 5 overdue by amount desc); Recent Admissions (last 5); Notice Board (last 3).  
-**Loading:** Full skeleton layout. **Error:** inline retry button with `refetch()`.  
-**Note:** "Notice Board" shows notices with no branch filter — all branches' notices appear. See [known-issues.md](known-issues.md).
+**Data:** Server-rendered `GET /reports/kpis?branchId=<activeBranchId>` with a 60-second Next.js revalidation tag scoped to the active branch.
+**Sections rendered:** Total Students, Active Leads, Revenue This Month, Today's Classes (4 KPI cards); Today's Schedule; Outstanding Fees (top 5 pending invoices by amount desc); Recent Admissions (last 5); Upcoming Exams (next 3); Notice Board (last 3).
+**Loading:** Suspense fallback with deterministic KPI and section skeletons. **Error:** shared dashboard error state. **Empty:** shared empty states for each data section and for missing branch context.
+**Notice Board:** Notices are filtered through their creating user's branch; SUPER_ADMIN branch selection is honored and non-SUPER_ADMIN requests remain restricted to the authenticated user's branch.
 
 ### `(dashboard)/layout.tsx` — Sidebar Shell
+
 **Branch switcher:** `GET /branches` on mount; sets first branch if `activeBranchId` is null. Changing branch calls `setBranchId()` → React Query refetches all branch-scoped queries.  
 **Sidebar nav groups:** Overview (Dashboard, Reports) / Academics (Admissions, Students, Attendance, Exams, Batches) / Finance (Fees) / Operations (Timetable, Rooms, Inventory, Branches) / Human Resources (Staff, HR, Maintenance) / System (Settings).  
 **Logout:** `POST /auth/logout` → clear Zustand → `window.location.href = '/login'`.
 
+### `/settings`
+
+Minimal compatibility route that redirects to `/settings/notifications`; it does not represent a complete settings product.
+
+### `/settings/notifications`
+
+Current notification-template screen remains an incomplete local placeholder and is not treated as a persisted settings workflow.
+
 ---
 
 ### `/admissions`
+
 **File:** `app/(dashboard)/admissions/page.tsx` (~21 KB)  
 **Data:** `GET /admissions/leads?search=&status=`  
 **Actions:** Create lead (POST), update status (PATCH — enforced by state machine server-side), log follow-up (POST), convert to student (POST).  
 **Sub-route:** `/admissions/performance` — lead source/funnel analytics.
 
 ### `/students`
+
 **Data:** `GET /students` with cursor pagination + filters (search, status, batchId, isHosteler, feeStatus).  
 **Actions:** Click row → `/students/[id]`; "Add Student" → `/students/new`.
+**Phase 5.3 status:** Stages 1–4 are implemented. The typed list architecture now uses URL-backed `search`, `status`, `batchId`, `isHosteler`, and `feeStatus` filters with debounced search, browser navigation support, invalid-value normalization, active-branch batch validation, a desktop/tablet table, and a semantic mobile list that uses the verified list response fields. Pagination remains a later implementation stage.
+**States:** A successful empty response keeps the existing "No results." state; request failures use the shared retryable error state.
+**Pagination:** The `GET /students` endpoint supports cursor pagination using deterministic sorting (`createdAt` DESC, `id` ASC) and returns a `{ data, meta: { hasMore, nextCursor } }` wrapper. The frontend correctly consumes this wrapper but does not yet render infinite scroll UX (Phase 7.3).
 
 ### `/students/new`
+
 Multi-step form → `POST /students` with personal info + guardians + batchId + feeStructureIds + discountPercent + paymentType.
 
 ### `/students/[id]`
+
 **Data:** `GET /students/:id` (includes guardians, enrollments, documents, exam results, last 20 audit logs).  
-**Actions:** Edit scalar fields (PATCH — guardians/enrollments cannot be edited via this endpoint, see known issues); upload doc to Supabase + register metadata; link to `/fees/[studentId]`.
+**Actions:** Edit scalar fields (PATCH — guardians/enrollments cannot be edited via this endpoint, see known issues); upload docs to secure R2 via intent/confirm flow; link to `/fees/[studentId]`.
+**Errors:** Malformed IDs are rejected as `400` by the route validation and valid but missing students return `404`; the profile renders separate controlled messages for each.
+**Decimal display:** The frontend formats the Prisma `discountPercent` Decimal representation with the shared lossless decimal formatter before rendering or editing it.
+**Phase 5.3 status:** Stage 5 is implemented. The profile preserves the existing overview, enrollments, exams, documents, and audit tabs while using the shared page-header, card, status, loading, error, and empty-state primitives with responsive contact, enrollment, guardian, document, and exam-result presentation.
 
 ### `/attendance` → `/attendance/[batchId]`
-Select batch → date → mark PRESENT/ABSENT/LATE/EXCUSED per student.  
-**Reads:** `GET /students/enrollments/batch/:batchId` + `GET /attendance/records?batchId=&date=`  
+
+Select batch → date → mark PRESENT/ABSENT/LATE/EXCUSED per student.
+**Reads:** `GET /students/enrollments/batch/:batchId` + `GET /attendance/records?batchId=&date=&branchId=`
 **Writes:** `POST /attendance/bulk`
+**Branch context:** Attendance schedule, rollup, and record reads accept an optional `branchId` for SUPER_ADMIN branch selection; branch administrators and other users remain scoped to `req.user.branchId`.
 
 ### `/exams`
+
 List, create, bulk mark, view rankings, download report card PDF.  
 **Endpoints used:** `GET /exams`, `POST /exams`, `POST /exams/:id/marks`, `GET /exams/:id/rankings`, `GET /exams/:id/report-card/:studentId`.
 
 ### `/fees` + `/fees/[studentId]`
+
 Branch-wide ledger. Per-student: installment history + payment action.  
 **Payment must include `Idempotency-Key` header** (UUID) — enforced by controller.
 
 ### `/timetable`
+
 Weekly grid. Create session with batch/teacher/room/day/time → server runs 3-axis conflict check.  
 **Endpoints:** `GET /timetable`, `POST /timetable`, `DELETE /timetable/:id`.
 
 ### `/hr` — Teacher Directory
+
 **File:** `app/(dashboard)/hr/page.tsx`  
 TanStack Table listing teachers. "Add Teacher" dialog: name/phone/address/specialization/salary fields; optional login account creation checkbox.  
 Salary entered as ₹ (float in form) → multiplied ×100 before POST (backend stores in paise).  
 **Endpoints:** `GET /hr/teachers`, `POST /hr/teachers`, `GET /hr/teachers/:id`, `GET /hr/teachers/:id/workload`.
 
 ### `/hr/payroll`
+
 Generate payroll for a month: `POST /hr/payroll/generate { month, year }`.  
 Adjust + mark paid: `PUT /hr/payroll/:id { bonus, deductions, status }`.
 
 ### `/operations/inventory`
+
 Inventory (books/uniforms/merch) CRUD, stock IN, material issue to students, room management, batch management, ID card PDF downloads.
 
 ### `/branches`, `/staff`, `/maintenance`, `/reports`, `/rooms`, `/batches`
+
 Standard CRUD / analytics pages. See Section 2 for API details.
 
 ---
@@ -106,9 +138,11 @@ Standard CRUD / analytics pages. See Section 2 for API details.
 ---
 
 ### Auth — `POST /auth/login`
+
 **Rate:** 5 req/min per IP  
 **Request:** `{ email, password }`  
 **Steps:**
+
 1. Redis lockout: `login_attempts:<email>:<ip>` ≥ 5 → 401 "Account temporarily locked" (TTL 900s)
 2. DB: `findUnique({ where: { email }, include: { role } })`
 3. If not found or inactive: increment counter (sets 15-min TTL on first write), run dummy argon2 verify (timing attack prevention), throw 401
@@ -117,49 +151,59 @@ Standard CRUD / analytics pages. See Section 2 for API details.
 6. SUPER_ADMIN: additional security alert email on every login
 7. If `user.mfaSecret` set → return `{ mfa_required: true, userId }` (no tokens issued)
 8. `generateTokens()` → set HttpOnly `refreshToken` cookie (7d, sameSite: lax, secure in prod)  
-**Response:** `{ accessToken, user: { id, email, role, branchId } }` OR `{ mfa_required: true, userId }`  
-**DB:** `users`, `roles`
+   **Response:** `{ accessToken, user: { id, email, role, branchId } }` OR `{ mfa_required: true, userId }`
+   **DB:** `users`, `roles`
 
 ### Auth — `POST /auth/refresh`
+
 **Rate:** 10 req/min per IP  
 **Request:** No body — reads `refreshToken` HttpOnly cookie  
 **Steps:**
+
 1. Base64-decode JWT payload to extract `sub` (userId) and `jti` — without full verification
 2. Redis `GET refresh_token:<userId>:<jti>` — if missing → 401 (replay/rotation protection)
 3. `argon2.verify(storedHash, refreshToken)` — if mismatch → 401
 4. Redis `DEL refresh_token:<userId>:<jti>` — invalidate old token
 5. `generateTokens()` → new pair, set new cookie  
-**Response:** `{ accessToken, user }`
+   **Response:** `{ accessToken, user }`
 
-### Auth — `POST /auth/logout` *(JwtAuthGuard)*
+### Auth — `POST /auth/logout` _(JwtAuthGuard)_
+
 DEL `refresh_token:<userId>:<jti>` from Redis. Clear cookie.  
 **Response:** `{ success: true }`
 
-### Auth — `POST /auth/mfa/setup` *(JwtAuthGuard)*
+### Auth — `POST /auth/mfa/setup` _(JwtAuthGuard)_
+
 Generate TOTP secret (otplib) → save to `user.mfaPendingSecret` → return `{ secret, qrCodeDataUrl }`.
 
 ### Auth — `POST /auth/mfa/verify`
+
 **Rate:** 5 req/min per IP. Redis counter `mfa_attempts:<userId>` — max 5 in 15 min → security alert.  
 Verify TOTP against `mfaPendingSecret || mfaSecret`. If pending → promote to `mfaSecret`.  
 Return full token pair.
 
 ### Auth — `POST /auth/forgot-password`
+
 **Rate:** 3 req/min. Always returns success (prevents email enumeration).  
 Token: `randomUUID() + randomUUID()`. Redis: `reset_token:<token> → userId`, TTL 900s.  
 Sends HTML email with reset link.
 
 ### Auth — `POST /auth/reset-password`
+
 Read `userId` from Redis token. HIBP check on new password. argon2 hash. Update DB. DEL Redis key.
 
-### Auth — `POST /auth/change-password` *(JwtAuthGuard)*
+### Auth — `POST /auth/change-password` _(JwtAuthGuard)_
+
 Verify current password. HIBP check. Update hash.
 
 ---
 
 ### Students — `POST /students`
+
 **Permission:** `Create` on `Student`  
 **Request:** `CreateStudentDto` — firstName, lastName, dob, gender, bloodGroup?, branchId? (SUPER_ADMIN only), photoUrl?, address?, email?, phone?, aadharNumber?, admissionDate?, previousSchool?, isHosteler, discountPercent, paymentType (LUMP_SUM|INSTALLMENT), batchId, feeStructureIds[], leadId?, guardians[]  
 **Logic:**
+
 1. Branch isolation: non-SUPER_ADMIN forces `branchId = user.branchId`
 2. Redis atomic incr `seq:student:<branchId>` → enrollment number `NKC-<branchPrefix4>-<year>-<seq4>`
 3. Fetch and validate batch; fetch branch
@@ -170,42 +214,50 @@ Verify current password. HIBP check. Update hash.
      - INSTALLMENT → 2 installments: `floor(discounted/2)` due +1 month; `discounted - floor(discounted/2)` due +4 months
    - If leadId → update lead status to `CONVERTED`
    - Create audit log  
-**Response:** Student with guardians + enrollments
+     **Response:** Student with guardians + enrollments
 
 ### Students — `GET /students`
+
 **Permission:** `Read` on `Student`  
 **Query params:** `search` (firstName/lastName/enrollmentNumber), `status`, `batchId`, `isHosteler`, `feeStatus` (OVERDUE|PENDING|PAID), `cursor`, `take` (default 100)  
 Always scoped to `branchId`; always `deletedAt: null`.
+**Response:** `{ data: Student[], meta: { hasMore: boolean, nextCursor: string | null } }`
 
 ### Students — `GET /students/:id`
+
 Includes guardians, enrollments+batch+course, documents, examResults+exam+subject, last 20 audit logs for entity.
 
 ### Students — `PATCH /students/:id`
-Updates scalar fields only. Guardians, enrollments, batchId, skills are **stripped from DTO before update** — these cannot be changed via this endpoint (known gap).
 
-### Students — `POST /students/:id/documents`
-**Request:** `{ fileName, mimeType, sizeBytes, fileUrl, fileKey }` — metadata only.  
-Actual file is uploaded client-side to Supabase Storage. `fileKey` = Supabase path.
+Updates scalar fields only. Guardians, enrollments, batchId, skills are **stripped from DTO before update** by the backend. The frontend explicitly disables relational edits on the Edit page to match this backend limitation.
 
-### Students — `GET /students/:id/documents/:documentId/download-url`
-Returns a public Supabase URL constructed as `<NEXT_PUBLIC_SUPABASE_URL>/storage/v1/object/public/documents/<fileKey>`.  
-⚠️ This reads `process.env.NEXT_PUBLIC_SUPABASE_URL` from backend — may be undefined if that env var isn't set in the backend process.
+### Students — Document Management
+
+- **`POST /students/:id/documents/upload-intent`**: Returns `{ uploadUrl, fileKey }` (secure R2 pre-signed PUT URL).
+- **`POST /students/:id/documents/confirm`**: Validates upload via `HeadObject` and persists metadata. 
+- **`POST /students/:id/photo/upload-intent`**: Returns `{ uploadUrl, fileKey }` for photos; frontend PATCHes `photoUrl` using the `fileKey`.
+- **`GET /students/:id/documents/:documentId/download-url`**: Generates a secure short-lived R2 pre-signed download URL (or falls back to legacy Supabase URLs for older files).
 
 ### Students — `GET /students/enrollments/batch/:batchId`
+
 Query: `?status`. Returns enrollment list with student name/photo — used by the attendance marking page.
 
 ---
 
 ### Admissions — `POST /admissions/leads`
+
 **Permission:** `Create` on `Lead`  
 **Request:** `{ name, phone, email?, source?, status? }`
 
 ### Admissions — `GET /admissions/leads`
+
 **Query:** `?search`, `?status`. Branch-scoped. Includes `assignedCounselor` and `followUps`.
 
 ### Admissions — `PATCH /admissions/leads/:id/status`
+
 **Request:** `{ status: LeadStatus }`  
 **State machine** (enforced server-side in `lead-state-machine.ts`):
+
 ```
 NEW          → CONTACTED, LOST
 CONTACTED    → DEMO_SCHEDULED, COUNSELED, LOST
@@ -215,204 +267,248 @@ ADMISSION_PENDING → CONVERTED, LOST, COUNSELED
 CONVERTED    → (terminal — no transitions allowed)
 LOST         → NEW  (resurrection)
 ```
+
 Invalid transition → `BadRequestException 400`.
 
 ### Admissions — `POST /admissions/leads/:id/follow-up`
+
 **Request:** `{ notes, contactMethod, outcome?, nextFollowUpDate? }` → creates `LeadFollowUp` record.
 
 ### Admissions — `POST /admissions/leads/:id/convert`
+
 Reads lead data → creates Student (partial auto-population) → sets lead status `CONVERTED` → audit log.
 
 ---
 
 ### Fees — `GET /fees/structures` + `POST /fees/structures`
+
 Get/create non-archived fee structures for branch.
 
 ### Fees — `GET /fees`
+
 Branch fee ledger: students + their installments. Limit 100, ordered by `createdAt desc`.
 
 ### Fees — `GET /fees/student/:studentId`
+
 Student ledger with `feeInstallments` (+ feeStructure) and `paymentTransactions` (+ receipt).
 
 ### Fees — `POST /fees/student/:studentId/installments/:installmentId/pay`
+
 **Required header:** `Idempotency-Key: <UUID>`  
 **Request:** `{ amount: number (paise), paymentMethod, referenceNumber? }`  
 **Idempotency:**
+
 1. `GET idempotency:payment:<key>` — if `'PROCESSING'` → 400; if cached JSON → return immediately
 2. `SETNX idempotency:payment:<key> 'PROCESSING'` with 60s expire  
-**Transaction (Serializable isolation, 3 retries on P2034/P2002):**
-1. Fetch installment — must belong to student + branch
-2. `amount` must exactly equal `amountDue - amountPaid` — mismatch → security alert email + 400
-3. Create `PaymentTransaction` (status: SUCCESS)
-4. Update installment: `amountPaid += amount`; status → PAID or PARTIALLY_PAID
-5. Receipt number: Redis incr `seq:receipt:<branchId>:<year>` → `REC/<CODE>/<YEAR>/<SEQ4>`
-6. Create `Receipt` DB record
-7. Create `AuditLog`  
-**After transaction:** PDFKit → upload to R2 (`receipts/<branchId>/<year>/<receiptNumber>.pdf`) → update `Receipt.documentUrl` (R2 key) → generate 1-hour presigned URL  
-**Cache:** Full response stored in Redis for 24 hours under idempotency key  
-**Response:** `{ success: true, transaction, receipt: { ...receipt, documentUrl: presignedUrl } }`
+   **Transaction (Serializable isolation, 3 retries on P2034/P2002):**
+3. Fetch installment — must belong to student + branch
+4. `amount` must exactly equal `amountDue - amountPaid` — mismatch → security alert email + 400
+5. Create `PaymentTransaction` (status: SUCCESS)
+6. Update installment: `amountPaid += amount`; status → PAID or PARTIALLY_PAID
+7. Receipt number: Redis incr `seq:receipt:<branchId>:<year>` → `REC/<CODE>/<YEAR>/<SEQ4>`
+8. Create `Receipt` DB record
+9. Create `AuditLog`
+   **After transaction:** PDFKit → upload to R2 (`receipts/<branchId>/<year>/<receiptNumber>.pdf`) → update `Receipt.documentUrl` (R2 key) → generate 1-hour presigned URL
+   **Cache:** Full response stored in Redis for 24 hours under idempotency key
+   **Response:** `{ success: true, transaction, receipt: { ...receipt, documentUrl: presignedUrl } }`
 
 ---
 
 ### Attendance — `POST /attendance/bulk`
+
 **Permission:** `Create` on `AttendanceRecord`  
 **Request:** `{ batchId, date, records: [{ studentId, status, remarks? }] }`  
 Upserts `AttendanceRecord` (unique: studentId + date + batchId).
 
 ### Attendance — `GET /attendance/rollup`
-**Query:** `?batchId`, `?date` → summary count of PRESENT/ABSENT/LATE for a batch on a date.
+
+**Query:** `?batchId`, `?date`, optional `?branchId` for SUPER_ADMIN → summary count of PRESENT/ABSENT/LATE for a batch on a date.
 
 ### Attendance — `GET /attendance/rollups-batch`
-**Query:** `?batchIds` (comma separated), `?date` → returns an object mapping `batchId` to its summary count.
+
+**Query:** `?batchIds` (comma separated), `?date`, optional `?branchId` for SUPER_ADMIN → returns an object mapping `batchId` to its summary count.
+
 ### Attendance — `GET /attendance/records`
-**Query:** `?batchId`, `?date` → raw per-student records.
+
+**Query:** `?batchId`, `?date`, optional `?branchId` for SUPER_ADMIN → raw per-student records.
 
 ### Attendance — `GET /attendance/schedule`
-Returns timetable sessions for the requesting user (teacher's daily schedule for a given `?date`).
+
+Returns timetable sessions for the requesting user (teacher's daily schedule for a given `?date`). Optional `?branchId` is honored only for SUPER_ADMIN; all other users are restricted to their authenticated branch.
 
 ---
 
 ### Exams — `POST /exams`
+
 **Permission:** `Create` on `Exam`  
 **Request:** `{ name, batchId, examDate, totalMarks, invigilatorId?, subjects: [{ name, maxMarks, passingMarks }] }`  
 Creates Exam + nested ExamSubject records. Status defaults to `SCHEDULED`.
 
 ### Exams — `GET /exams`, `GET /exams/:examId`
+
 List or get single exam with subjects + results.
 
 ### Exams — `POST /exams/:examId/marks` — Bulk Mark Entry
+
 **Permission:** `Update` on `ExamResult`  
 **Request:** `{ subjectId, marks: [{ studentId, marksObtained, remarks? }] }`  
 Validates: subject belongs to exam; `marksObtained` ≥ 0 and ≤ `subject.maxMarks`.  
 Batch upsert on `ExamResult` unique key `(studentId, subjectId)` — **this is global, not per-exam; entering marks for the same subject in a second exam overwrites the first exam's results.**
 
 ### Exams — `GET /exams/:examId/rankings`
+
 **Cache:** Redis key `exam_rankings:<branchId>:<examId>` — **no TTL** (never expires; stale after re-marking).  
 **Algorithm:** Aggregate `marksObtained` per student across all subjects → sort descending → rank 1 = highest.  
 **Stats:** highest, lowest, mean average, median.
 
 ### Exams — `GET /exams/:examId/report-card/:studentId`
+
 PDFKit report card → upload to R2 → 1-hour presigned URL.
 
 ---
 
 ### Timetable — `POST /timetable`
+
 **Conflict detection (3 simultaneous queries) — throws 409 on any:**
+
 - Teacher conflict: same `teacherId` on same `dayOfWeek` with overlapping time
 - Room conflict: same `roomId` on same `dayOfWeek` with overlapping time
 - Batch conflict: same `batchId` on same `dayOfWeek` with overlapping time  
-**Overlap condition:** `existingStart < incomingEnd AND existingEnd > incomingStart` (string comparison on HH:mm)  
-**409 message** includes specific teacher/room/batch name and conflicting time range.
+  **Overlap condition:** `existingStart < incomingEnd AND existingEnd > incomingStart` (string comparison on HH:mm)
+  **409 message** includes specific teacher/room/batch name and conflicting time range.
 
 ### Timetable — `GET /timetable`, `DELETE /timetable/:id`
+
 List all branch sessions (ordered day + startTime). Hard-delete on `DELETE`.
 
 ---
 
 ### HR — `GET /hr/teachers`
+
 Returns TeacherProfiles with linked user account + TeacherSubjects.
 
 ### HR — `POST /hr/teachers`
+
 **Permission:** `Manage` on `User`  
 **Request:** `{ name, phone?, address?, specialization?, baseSalary (paise), hourlyRate (paise), createAccount: bool, email?, password? }`  
 Transaction: if `createAccount=true` → create User (argon2 hash, FACULTY role) + TeacherProfile; otherwise TeacherProfile only (`userId: null`).
 
 ### HR — `GET /hr/teachers/:id`
+
 Profile with user, subjects, all payroll records (sorted year/month desc).
 
 ### HR — `GET /hr/teachers/:id/workload?month=&year=`
+
 **Algorithm:**
+
 1. Fetch all timetable sessions for teacher
 2. Fetch all distinct `(batchId, date)` attendance records for the month
 3. Build Set: `"YYYY-MM-DD_batchId"` for fast lookup
 4. For each session × each calendar day in month: if day matches session's `dayOfWeek` AND Set has `"date_batchId"` → add session duration to `totalMinutes`  
-**Returns:** `{ teacherId, totalMinutes, totalHours }`  
-**Key point:** Only counts sessions where attendance was actually marked — not just scheduled.
+   **Returns:** `{ teacherId, totalMinutes, totalHours }`
+   **Key point:** Only counts sessions where attendance was actually marked — not just scheduled.
 
 ### HR — `POST /hr/payroll/generate`
+
 **Request:** `{ month, year }`  
 For each active teacher:
+
 - If `hourlyRate > 0`: `amountPaid = floor((totalMinutes / 60) × hourlyRate)` (calls workload calc)
 - Else: `amountPaid = baseSalary`
 - Skips if existing record is PROCESSED or PAID (only recalculates PENDING)
 - Upserts PayrollRecord  
-**Returns:** `{ processedCount, message }`
+  **Returns:** `{ processedCount, message }`
 
 ### HR — `PUT /hr/payroll/:id`
+
 **Request:** `{ bonus?, deductions?, status? }` — If status → PAID, sets `paymentDate = now()`.
 
 ---
 
 ### Branches — `GET /branches`
+
 No policy check. SUPER_ADMIN: all branches. Others: only their own branch.
 
 ### Branches — `POST`, `GET /:id`, `PATCH /:id`, `DELETE /:id`
+
 Standard CRUD. Creation/mutation requires `Manage` on `Branch`.
 
 ---
 
 ### Operations — `GET /operations/batches?branchId=`
+
 **Side effect:** Auto-creates any of the 8 standard batches that are missing (`7th`–`12th`, `NEET`, `JEE`). Creates a default "General" course if none exists. Returns all sorted in standard order.
 
 ### Operations — Rooms
+
 `GET /operations/rooms` — non-archived, branch-scoped.  
 `POST /operations/rooms` — create.  
 `PUT /operations/rooms/:id` — update.  
 `DELETE /operations/rooms/:id` — **soft-archive** (sets `isArchived: true`), not hard-delete.
 
 ### Operations — Inventory
+
 `GET /operations/inventory` — items with stock.  
 `POST /operations/inventory` — add item.  
 `POST /operations/inventory/stock` — `{ itemId, quantity, remarks? }` → stock IN transaction.  
 `POST /operations/inventory/issue` — `{ studentId, itemId, quantity, remarks? }` → stock OUT + creates MaterialIssue.
 
 ### Operations — ID Cards
+
 `GET /operations/id-cards/student/:studentId` — PDFKit single card → streamed as `application/pdf`.  
 `GET /operations/id-cards/batch/:batchId` — PDFKit multi-page PDF for all batch students → streamed.
 
 ---
 
 ### Maintenance — `GET /maintenance`
+
 Query: `?branchId` (SUPER_ADMIN override), `?search`, `?status`.
 
 ### Maintenance — `POST /maintenance`
+
 Non-SUPER_ADMIN: `branchId` forced to `user.branchId`.
 
 ### Maintenance — `PATCH /maintenance/:id/resolve`
+
 Sets `status: RESOLVED`, `resolvedAt: now()`, creates audit log.
 
 ---
 
 ### Users — `GET /users`, `GET /users/roles`, `POST /users`, `PATCH /users/:id/status`
+
 Standard user management. Create forces `branchId = req.user.branchId`. Toggle active status.
 
 ---
 
 ### Reports — `GET /reports/kpis?branchId=`
+
 **Permission:** `Read` on `Branch`  
 11 parallel queries via `Promise.all`:
+
 1. `mv_branch_financial_summary` (materialized view, last 12 months)
 2. `mv_academic_funnel` (materialized view)
 3. `mv_attendance_trends` (materialized view, last 12 weeks)
 4. Enrolled student count
 5. NEW + CONTACTED lead count
-6. PAID feeInvoices since start of month → `revenueThisMonth = sum(amount) / 100`
+6. PAID feeInvoices since start of month → `revenueThisMonth = sum(amount)` in API paise units; the frontend formats it for display by dividing by 100
 7. Next 3 scheduled exams (with batch)
 8. Today's timetable sessions (current DayOfWeek enum, with batch/teacher/room)
 9. Top 5 PENDING feeInvoices by amount desc (with student)
-10. Last 3 notices (no branch filter — known bug)
+10. Last 3 notices created by users in the selected branch
 11. Last 5 enrolled students by admissionDate desc (with batch)
 
 **Fallback:** If views don't exist (PG error 42P01) → empty arrays for chart data, real-time queries still run. If real-time queries also fail → all zeros.
 
 ### Reports — `POST /reports/export`
-Queues BullMQ `data-export` job. **No processor/consumer exists** — job is enqueued but never executed. See [known-issues.md](known-issues.md).
+
+Queues a BullMQ `data-export` job. The current processor exists but emits mock CSV rows and may fall back to a localhost download URL; the Reports UI does not claim export success until a production-ready export flow is confirmed. See [known-issues.md](known-issues.md).
 
 ---
 
 ## Part 3 — Core Business Logic
 
 ### Fee Installment Calculation (at enrolment)
+
 ```
 discountedAmount = max(0, totalAmount - floor(totalAmount × discountPercent / 100))
 
@@ -423,33 +519,42 @@ INSTALLMENT:
   installment 1: amountDue = floor(discountedAmount / 2), dueDate = today + 1 month
   installment 2: amountDue = discountedAmount - floor(discountedAmount / 2), dueDate = today + 4 months
 ```
+
 All amounts in paise. Branch `hostelFee`/`messFee` are informational only — not automatically included.
 
 ### Payment Validation
+
 - Amount must **exactly equal** `installment.amountDue - installment.amountPaid`.
 - Partial payments trigger a security alert email + 400 error.
 - Uses `Prisma.TransactionIsolationLevel.Serializable` with 3 retries on `P2034` (serialization failure) or `P2002` (unique violation).
 
 ### Enrollment Number Generation
+
 1. Redis `INCR seq:student:<branchId>` (atomic)
 2. If returns 1 (cold start): seed from `prisma.student.count({ where: { branchId } }) + 1`
 3. Format: `NKC-<first4charsOfBranchId>-<currentYear>-<seqPaddedTo4digits>`
 
 ### Receipt Number Generation
+
 Same Redis counter pattern: `seq:receipt:<branchId>:<year>` → `REC/<BRANCH_CODE_UPPER>/<YEAR>/<seq4>`  
 Branch code = first 4 chars of `branchId` UUID, uppercased.
 
 ### Lead State Machine (enforced in `lead-state-machine.ts`)
+
 See transition table in Admissions section above. Invalid transitions throw 400.
 
 ### Timetable Conflict Detection (in `timetable-conflict.service.ts`)
+
 Three independent Prisma queries check teacher/room/batch overlap using:
+
 ```
 existingStart < incomingEnd  AND  existingEnd > incomingStart
 ```
+
 Times stored as HH:mm strings — comparison works because string lexicographic order matches time order for zero-padded HH:mm.
 
 ### Payroll Calculation
+
 ```
 if (hourlyRate > 0):
   totalMinutes = count of minutes from timetable sessions where attendance was marked
@@ -457,17 +562,21 @@ if (hourlyRate > 0):
 else:
   amountPaid = baseSalary  (flat monthly amount)
 ```
+
 All values in paise.
 
 ### Exam Rankings
+
 ```
 for each student: sum all marksObtained across all exam subjects
 sort descending (rank 1 = highest)
 compute: highest, lowest, mean = sum/count, median (sorted middle value)
 ```
+
 Results cached in Redis `exam_rankings:<branchId>:<examId>` — **no TTL** (bug: stale after re-marking).
 
 ### CASL Permission Resolution
+
 ```
 SUPER_ADMIN → can('manage', 'all') — no conditions
 Other roles →
@@ -479,14 +588,15 @@ Other roles →
 ```
 
 ### Redis Key Reference
-| Key | Purpose | TTL |
-|---|---|---|
-| `login_attempts:<email>:<ip>` | Login lockout counter | 900s |
-| `device:<userId>` | Last seen IP+UA for device tracking | (not explicitly set) |
-| `refresh_token:<userId>:<jti>` | argon2 hash of refresh token | 604800s (7d) |
-| `reset_token:<token>` | Password reset → userId | 900s |
-| `mfa_attempts:<userId>` | TOTP attempt counter | 900s |
-| `idempotency:payment:<key>` | Payment dedup lock / cache | 60s (lock), 86400s (cache) |
-| `seq:student:<branchId>` | Enrollment number counter | No TTL |
-| `seq:receipt:<branchId>:<year>` | Receipt number counter | No TTL |
-| `exam_rankings:<branchId>:<examId>` | Ranking cache | **No TTL — bug** |
+
+| Key                                 | Purpose                             | TTL                        |
+| ----------------------------------- | ----------------------------------- | -------------------------- |
+| `login_attempts:<email>:<ip>`       | Login lockout counter               | 900s                       |
+| `device:<userId>`                   | Last seen IP+UA for device tracking | (not explicitly set)       |
+| `refresh_token:<userId>:<jti>`      | argon2 hash of refresh token        | 604800s (7d)               |
+| `reset_token:<token>`               | Password reset → userId             | 900s                       |
+| `mfa_attempts:<userId>`             | TOTP attempt counter                | 900s                       |
+| `idempotency:payment:<key>`         | Payment dedup lock / cache          | 60s (lock), 86400s (cache) |
+| `seq:student:<branchId>`            | Enrollment number counter           | No TTL                     |
+| `seq:receipt:<branchId>:<year>`     | Receipt number counter              | No TTL                     |
+| `exam_rankings:<branchId>:<examId>` | Ranking cache                       | **No TTL — bug**           |

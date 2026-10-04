@@ -3,23 +3,22 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "@/lib/utils"
 
 const badgeVariants = cva(
-  "inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors tracking-wide",
+  "inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-semibold leading-4 transition-colors tracking-wide",
   {
     variants: {
       variant: {
         // Neutral
-        default:     "border-transparent bg-slate-100 text-slate-700 hover:bg-slate-200",
-        secondary:   "border-transparent bg-slate-100 text-slate-600 hover:bg-slate-200",
-        outline:     "border-slate-200 text-slate-600 bg-transparent",
-        // Semantic status — using design token colors
-        success:     "border-emerald-200 bg-emerald-50 text-emerald-800",
-        error:       "border-red-200 bg-red-50 text-red-800",
-        destructive: "border-red-200 bg-red-50 text-red-800",
-        warning:     "border-amber-200 bg-amber-50 text-amber-800",
-        info:        "border-sky-200 bg-sky-50 text-sky-800",
-        pending:     "border-orange-200 bg-orange-50 text-orange-800",
-        inactive:    "border-slate-200 bg-slate-100 text-slate-500",
-        primary:     "border-indigo-200 bg-indigo-50 text-indigo-700",
+        default:     "border-transparent bg-muted text-secondary-foreground hover:bg-secondary",
+        secondary:   "border-transparent bg-muted text-content-muted hover:bg-secondary",
+        outline:     "border-border text-content-muted bg-transparent",
+        success:     "border-success/25 bg-success-subtle text-success",
+        error:       "border-destructive/25 bg-destructive-subtle text-destructive",
+        destructive: "border-destructive/25 bg-destructive-subtle text-destructive",
+        warning:     "border-warning/25 bg-warning-subtle text-warning",
+        info:        "border-info/25 bg-info-subtle text-info",
+        pending:     "border-warning/25 bg-warning-subtle text-warning",
+        inactive:    "border-border bg-muted text-content-muted",
+        primary:     "border-primary/20 bg-primary-subtle text-primary-hover",
       },
     },
     defaultVariants: {
@@ -41,7 +40,7 @@ const dotColorMap: Record<string, string> = {
 }
 
 export interface BadgeProps
-  extends React.HTMLAttributes<HTMLDivElement>,
+  extends React.HTMLAttributes<HTMLSpanElement>,
     VariantProps<typeof badgeVariants> {
   /** Show a colored dot indicator before the label (improves colorblind accessibility) */
   showDot?: boolean
@@ -51,15 +50,15 @@ function Badge({ className, variant, showDot, ...props }: BadgeProps) {
   const dotColor = variant ? dotColorMap[variant] : undefined
 
   return (
-    <div
+    <span
       className={cn(badgeVariants({ variant }), className)}
       {...props}
     >
       {showDot && dotColor && (
-        <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", dotColor)} />
+        <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", dotColor)} aria-hidden="true" />
       )}
       {props.children}
-    </div>
+    </span>
   )
 }
 

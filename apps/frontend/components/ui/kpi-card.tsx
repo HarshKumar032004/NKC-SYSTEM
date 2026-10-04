@@ -33,10 +33,10 @@ export function KpiCard({
   return (
     <Card
       className={cn(
-        "transition-all duration-200 relative overflow-hidden",
+        "relative overflow-hidden transition-[transform,box-shadow,border-color] duration-200",
         onClick
-          ? "cursor-pointer hover:shadow-[0_8px_24px_-8px_rgba(0,0,0,0.08)] hover:-translate-y-0.5 hover:border-slate-300"
-          : "hover:shadow-[0_6px_16px_-6px_rgba(0,0,0,0.06)]",
+          ? "cursor-pointer hover:-translate-y-0.5 hover:border-border-strong hover:shadow-md"
+          : "hover:shadow-sm",
         className
       )}
       decoration={tremorColor ? "top" : undefined}
@@ -44,7 +44,7 @@ export function KpiCard({
       onClick={onClick}
     >
       <Flex alignItems="start" className="mb-3">
-        <Text className="font-medium text-slate-500 leading-tight">{title}</Text>
+        <Text className="font-medium leading-tight text-content-muted">{title}</Text>
         <div className={cn('h-8 w-8 rounded-lg flex items-center justify-center shrink-0', accentColor)}>
           <Icon className="h-4 w-4" aria-hidden="true" />
         </div>
@@ -53,7 +53,7 @@ export function KpiCard({
       <Metric className="mb-1">{value}</Metric>
 
       <Flex justifyContent="start" className="space-x-2 flex-wrap">
-        <Text className="text-xs text-slate-500">{description}</Text>
+        <Text className="text-xs text-content-muted">{description}</Text>
         {trend && (
           <BadgeDelta
             deltaType={isPositive ? "moderateIncrease" : "moderateDecrease"}

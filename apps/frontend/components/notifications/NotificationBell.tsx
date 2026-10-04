@@ -1,9 +1,7 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
-import { io, Socket } from 'socket.io-client';
+import { useState } from 'react';
 import { Bell } from 'lucide-react';
-import { useAuthStore } from '@/store/auth-store';
 import {
   Popover,
   PopoverContent,
@@ -13,43 +11,12 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 
 export function NotificationBell() {
-  const token = useAuthStore(s => s.accessToken);
-  const socketRef = useRef<Socket | null>(null);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
 
-  useEffect(() => {
-    const wsUrl = process.env.NEXT_PUBLIC_WS_URL;
-    
-    // Only connect if NEXT_PUBLIC_WS_URL is explicitly set and valid, and feature is enabled
-    if (!wsUrl || process.env.NEXT_PUBLIC_ENABLE_WS !== 'true' || !token) {
-      return;
-    }
-
-    // Connect socket
-    socketRef.current = io(wsUrl, {
-      auth: { token },
-      transports: ['websocket'],
-      reconnection: false, // Prevent endless reconnection storms if server is down
-    });
-
-    // Guard handler-triggered state updates with a mounted check via the effect closure
-    let isMounted = true;
-    socketRef.current.on('notification.received', (payload) => {
-      if (isMounted) {
-        setNotifications(prev => [payload, ...prev]);
-        setUnreadCount(prev => prev + 1);
-      }
-    });
-
-    return () => {
-      isMounted = false;
-      if (socketRef.current) {
-        socketRef.current.disconnect();
-        socketRef.current = null;
-      }
-    };
-  }, [token]);
+  // Realtime notifications remain disabled until the gateway supports the
+  // existing HttpOnly-cookie session transport. This component intentionally
+  // does not read or copy access tokens into client JavaScript.
 
   const markAllAsRead = () => {
     setUnreadCount(0);
@@ -59,40 +26,44 @@ export function NotificationBell() {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon" className="relative">
-          <Bell className="h-5 w-5" />
+        <Button variant="ghost" size="icon" className="relative" aria-label="Notifications">
+          <Bell className="h-4 w-4" aria-hidden="true" />
           {unreadCount > 0 && (
-            <Badge className="absolute -top-1 -right-1 px-1.5 py-0.5 text-[10px] bg-red-600">
+            <Badge
+              variant="destructive"
+              className="absolute -right-1 -top-1 min-w-4 justify-center px-1 py-0 text-[10px]"
+              aria-label={`${unreadCount} unread notifications`}
+            >
               {unreadCount}
             </Badge>
           )}
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-80 p-0" align="end">
-        <div className="flex items-center justify-between px-4 py-2 border-b">
-          <h4 className="font-semibold text-sm">Notifications</h4>
+        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+          <h2 className="text-sm font-semibold text-foreground">Notifications</h2>
           {unreadCount > 0 && (
             <button 
               onClick={markAllAsRead}
-              className="text-xs text-blue-600 hover:underline"
+              className="text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               Mark all as read
             </button>
           )}
         </div>
-        <div className="max-h-80 overflow-y-auto">
+        <div className="max-h-80 overflow-y-auto overscroll-contain">
           {notifications.length === 0 ? (
-            <div className="p-8 text-center text-sm text-slate-500">
+            <div role="status" className="p-8 text-center text-sm text-content-muted">
               No new notifications
             </div>
           ) : (
             notifications.map((n, idx) => (
-              <div key={idx} className="p-3 border-b hover:bg-slate-50 cursor-pointer">
-                <div className="flex justify-between items-start mb-1">
-                  <span className="font-medium text-sm">{n.title}</span>
-                  <span className="text-[10px] text-slate-400">Just now</span>
+              <div key={idx} className="cursor-pointer border-b border-border p-3 hover:bg-surface-muted">
+                <div className="mb-1 flex items-start justify-between gap-3">
+                  <span className="text-sm font-medium text-foreground">{n.title}</span>
+                  <span className="text-[10px] text-content-subtle">Just now</span>
                 </div>
-                <p className="text-xs text-slate-600 line-clamp-2">{n.body}</p>
+                <p className="line-clamp-2 text-xs text-content-muted">{n.body}</p>
               </div>
             ))
           )}

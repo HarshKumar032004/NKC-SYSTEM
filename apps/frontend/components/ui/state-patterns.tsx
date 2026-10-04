@@ -20,12 +20,12 @@ export function EmptyState({
   className?: string;
 }) {
   return (
-    <div className={cn("flex flex-col items-center justify-center py-12 px-4 text-center border border-dashed rounded-xl bg-slate-50/50", className)}>
-      <div className="h-12 w-12 rounded-full bg-slate-100 flex items-center justify-center mb-4">
-        <Icon className="h-6 w-6 text-slate-400" />
+    <div role="status" aria-live="polite" className={cn("flex flex-col items-center justify-center border border-dashed border-border rounded-lg bg-surface-muted px-4 py-12 text-center", className)}>
+      <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-muted">
+        <Icon className="h-6 w-6 text-content-subtle" aria-hidden="true" />
       </div>
-      <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
-      <p className="text-sm text-slate-500 mt-1 mb-5 max-w-sm">{description}</p>
+      <h3 className="text-sm font-semibold text-foreground">{title}</h3>
+      <p className="mt-1 mb-5 max-w-sm text-sm text-content-muted">{description}</p>
       {actionLabel && onAction && (
         <Button onClick={onAction} size="sm">
           <Plus className="mr-2 h-4 w-4" />
@@ -48,14 +48,14 @@ export function ErrorState({
   className?: string;
 }) {
   return (
-    <div className={cn("flex flex-col items-center justify-center py-12 px-4 text-center border border-dashed border-red-100 rounded-xl bg-red-50/30", className)}>
-      <div className="h-12 w-12 rounded-full bg-red-50 flex items-center justify-center mb-4">
-        <AlertTriangle className="h-6 w-6 text-red-500" />
+    <div role="alert" aria-live="assertive" className={cn("flex flex-col items-center justify-center border border-dashed border-destructive/25 rounded-lg bg-destructive-subtle px-4 py-12 text-center", className)}>
+      <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-destructive/10">
+        <AlertTriangle className="h-6 w-6 text-destructive" aria-hidden="true" />
       </div>
-      <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
-      <p className="text-sm text-slate-500 mt-1 mb-5 max-w-sm">{description}</p>
+      <h3 className="text-sm font-semibold text-foreground">{title}</h3>
+      <p className="mt-1 mb-5 max-w-sm text-sm text-content-muted">{description}</p>
       {onRetry && (
-        <Button onClick={onRetry} variant="outline" size="sm" className="text-indigo-600 border-indigo-200 hover:bg-indigo-50">
+        <Button onClick={onRetry} variant="outline" size="sm">
           Try again
         </Button>
       )}
@@ -74,7 +74,7 @@ export function LoadingState({
 }) {
   if (type === "table") {
     return (
-      <div className={cn("space-y-4", className)}>
+      <div role="status" aria-live="polite" aria-busy="true" className={cn("space-y-4", className)}>
         <Skeleton className="h-10 w-full rounded-md" />
         {Array.from({ length: count }).map((_, i) => (
           <Skeleton key={i} className="h-12 w-full rounded-md" />
@@ -85,9 +85,9 @@ export function LoadingState({
 
   if (type === "card") {
     return (
-      <div className={cn("grid gap-4 sm:grid-cols-2 lg:grid-cols-4", className)}>
+      <div role="status" aria-live="polite" aria-busy="true" className={cn("grid gap-4 sm:grid-cols-2 lg:grid-cols-4", className)}>
         {Array.from({ length: count }).map((_, i) => (
-          <div key={i} className="p-4 border rounded-xl space-y-3">
+          <div key={i} className="space-y-3 rounded-lg border border-border bg-surface p-4">
             <Skeleton className="h-5 w-1/2" />
             <Skeleton className="h-8 w-3/4" />
             <Skeleton className="h-4 w-1/3" />
@@ -98,7 +98,7 @@ export function LoadingState({
   }
 
   return (
-    <div className={cn("space-y-3", className)}>
+    <div role="status" aria-live="polite" aria-busy="true" className={cn("space-y-3", className)}>
       {Array.from({ length: count }).map((_, i) => (
         <Skeleton key={i} className="h-20 w-full rounded-xl" />
       ))}

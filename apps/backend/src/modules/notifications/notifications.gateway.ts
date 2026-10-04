@@ -22,8 +22,11 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
 
   async handleConnection(client: Socket) {
     try {
-      const token = client.handshake.auth.token;
-      if (!token) throw new Error('No token provided');
+      const token = client.handshake.auth?.token || client.handshake.headers?.authorization?.split(' ')[1];
+      if (!token) {
+        this.disconnectWithCode(client, 4001, 'Unauthorized: No token provided');
+        return;
+      }
 
       const decoded = this.jwtService.verify(token);
       client.data.user = decoded;
@@ -35,7 +38,20 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
       this.logger.log(`Client connected to notifications: ${client.id} (User: ${decoded.sub})`);
     } catch (err) {
       this.logger.error(`Connection failed: ${(err as any).message}`);
-      client.disconnect();
+      this.disconnectWithCode(client, 4001, 'Unauthorized: Invalid token');
+    }
+  }
+
+  private disconnectWithCode(client: Socket, code: number, reason: string) {
+    if (client.conn && typeof (client.conn as any).close === 'function') {
+      try {
+        (client.conn as any).close(code, reason);
+      } catch (e) {
+        client.disconnect(true);
+      }
+    } else {
+      client.emit('error', reason);
+      client.disconnect(true);
     }
   }
 

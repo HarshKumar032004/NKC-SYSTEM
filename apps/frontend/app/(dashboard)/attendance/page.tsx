@@ -1,10 +1,9 @@
 'use client';
 
 import { useEffect, useState, useRef, useCallback } from 'react';
-import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
+import { useQuery, keepPreviousData } from '@tanstack/react-query';
 import { Calendar as CalendarIcon, Clock, Users, ArrowRight, UserCheck, Loader2 } from 'lucide-react';
 import { Loading } from '@/components/ui/loading';
-import { io, Socket } from 'socket.io-client';
 import Link from 'next/link';
 
 import { apiClient } from '@/lib/api/client';
@@ -14,90 +13,25 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTableFilter } from '@/components/ui/data-table-filter';
 
 export default function AttendanceDashboardPage() {
-  const queryClient = useQueryClient();
   const activeBranchId = useAuthStore(s => s.activeBranchId);
-  const token = useAuthStore(s => s.accessToken);
-  const socketRef = useRef<Socket | null>(null);
-  const isMountedRef = useRef(true);
+  const user = useAuthStore(s => s.user);
 
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [filters, setFilters] = useState<Record<string, string>>({});
 
   // Fetch Teacher's Schedule
   const { data: schedule = [], isLoading: scheduleLoading, isFetching } = useQuery({
-    queryKey: ['attendance-schedule', date],
+    queryKey: ['attendance-schedule', activeBranchId, date],
     queryFn: async ({ signal }) => {
       const res = await apiClient.get('/attendance/schedule', {
-        params: { date },
+        params: { date, branchId: activeBranchId },
         signal
       });
       return res.data;
     },
-    enabled: !!token,
+    enabled: !!user && !!activeBranchId,
     placeholderData: keepPreviousData,
   });
-
-  // Connect WebSocket - only on mount, not on date change
-  useEffect(() => {
-    isMountedRef.current = true;
-
-    if (!token || !activeBranchId) return;
-
-    const wsUrl = process.env.NEXT_PUBLIC_WS_URL || 'http://localhost:3001';
-
-    // Prevent duplicate connections
-    if (socketRef.current?.connected) {
-      socketRef.current.emit('joinBranch', activeBranchId);
-      return;
-    }
-
-    const newSocket = io(wsUrl, {
-      auth: { token },
-      autoConnect: true,
-      reconnection: true,
-      reconnectionAttempts: 5,
-      reconnectionDelay: 1000,
-    });
-
-    newSocket.on('connect', () => {
-      if (isMountedRef.current) {
-        newSocket.emit('joinBranch', activeBranchId);
-      }
-    });
-
-    newSocket.on('attendance.updated', (payload) => {
-      if (isMountedRef.current && payload.date === date) {
-        queryClient.setQueriesData(
-          { queryKey: ['attendance-rollups-batch', activeBranchId] },
-          (old: any) => {
-            if (!old) return old;
-            return {
-              ...old,
-              [payload.batchId]: payload
-            };
-          }
-        );
-      }
-    });
-
-    newSocket.on('disconnect', (reason) => {
-      console.log('Socket disconnected:', reason);
-    });
-
-    newSocket.on('connect_error', (error) => {
-      console.error('Socket connection error:', error);
-    });
-
-    socketRef.current = newSocket;
-
-    return () => {
-      isMountedRef.current = false;
-      if (newSocket.connected) {
-        newSocket.disconnect();
-      }
-      socketRef.current = null;
-    };
-  }, [token, activeBranchId, queryClient]); // Removed date from deps
 
   const batchIds = [...new Set(schedule.map((s: any) => s.batchId))].join(',');
 
@@ -113,13 +47,6 @@ export default function AttendanceDashboardPage() {
     },
     enabled: !!activeBranchId && !!batchIds,
   });
-
-  // Handle date change - just update the query key, don't reconnect socket
-  useEffect(() => {
-    if (socketRef.current?.connected) {
-      socketRef.current.emit('joinBranch', activeBranchId);
-    }
-  }, [date, activeBranchId]);
 
   if (scheduleLoading) return <Loading variant="page" text="Loading Today's Schedule..." />;
 

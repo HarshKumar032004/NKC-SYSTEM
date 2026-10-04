@@ -6,6 +6,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '@/lib/api/client';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -75,7 +76,7 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
 
   const onSubmit = (data: PaymentFormValues) => {
     if (data.amount > maxPayable) {
-      form.setError('amount', { message: `Cannot exceed remaining due of ₹${maxPayable.toFixed(2)}` });
+      form.setError('amount', { message: `Cannot exceed remaining due of ${formatCurrencyFromPaise(installment.amountDue - installment.amountPaid)}` });
       return;
     }
     paymentMutation.mutate(data);
@@ -116,7 +117,7 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
                     <FormControl>
                       <Input type="number" step="0.01" {...field} readOnly className="bg-gray-100 cursor-not-allowed" />
                     </FormControl>
-                    <p className="text-xs text-muted-foreground">Exact amount payable: ₹{maxPayable.toFixed(2)} (Partial payments disabled)</p>
+                    <p className="text-xs text-muted-foreground">Exact amount payable: {formatCurrencyFromPaise(installment.amountDue - installment.amountPaid)} (Partial payments disabled)</p>
                     <FormMessage />
                   </FormItem>
                 )}

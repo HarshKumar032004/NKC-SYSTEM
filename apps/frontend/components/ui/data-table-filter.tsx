@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Input } from './input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './select';
 import { Button } from './button';
@@ -14,36 +14,84 @@ interface DataTableFilterProps {
   searchPlaceholder?: string;
   filters?: FilterOption[];
   onFilterChange: (filters: Record<string, string>) => void;
+  /** Commit non-search filters immediately while search remains debounced. */
+  onImmediateFilterChange?: (filters: Record<string, string>) => void;
+  /**
+   * Optional canonical values supplied by the page. The component keeps only
+   * a short-lived draft while the debounced change is committed by the page.
+   */
+  values?: Record<string, string>;
   debounceMs?: number;
 }
 
-export function DataTableFilter({ searchPlaceholder = 'Search...', filters = [], onFilterChange, debounceMs = 300 }: DataTableFilterProps) {
-  const [values, setValues] = useState<Record<string, string>>({});
-  
+export function DataTableFilter({
+  searchPlaceholder = 'Search…',
+  filters = [],
+  onFilterChange,
+  onImmediateFilterChange,
+  values,
+  debounceMs = 300,
+}: DataTableFilterProps) {
+  const [draftValues, setDraftValues] = useState<Record<string, string>>(values ?? {});
+  const skipNextChangeRef = useRef(false);
+  const draftValuesRef = useRef(draftValues);
+  draftValuesRef.current = draftValues;
+
   useEffect(() => {
+    if (values === undefined) return;
+
+    skipNextChangeRef.current = true;
+    setDraftValues(values);
+  }, [values]);
+
+  const debouncedDependency = onImmediateFilterChange ? draftValues.search || '' : draftValues;
+
+  useEffect(() => {
+    const valuesToCommit = onImmediateFilterChange
+      ? { search: draftValuesRef.current.search || '' }
+      : draftValuesRef.current;
+
     const handler = setTimeout(() => {
+      if (skipNextChangeRef.current) {
+        skipNextChangeRef.current = false;
+        return;
+      }
+
       // Clean up empty values
       const cleaned: Record<string, string> = {};
-      Object.keys(values).forEach(key => {
-        if (values[key] !== '' && values[key] !== 'ALL') {
-          cleaned[key] = values[key];
+      Object.keys(valuesToCommit).forEach((key) => {
+        if (valuesToCommit[key] !== '' && valuesToCommit[key] !== 'ALL') {
+          cleaned[key] = valuesToCommit[key];
         }
       });
       onFilterChange(cleaned);
     }, debounceMs);
 
     return () => clearTimeout(handler);
-  }, [values, onFilterChange, debounceMs]);
+  }, [debouncedDependency, onFilterChange, debounceMs, onImmediateFilterChange]);
 
   const handleValueChange = (key: string, val: string) => {
-    setValues(prev => ({ ...prev, [key]: val }));
+    skipNextChangeRef.current = false;
+    const nextValues = { ...draftValues, [key]: val };
+    setDraftValues(nextValues);
+
+    if (onImmediateFilterChange && key !== 'search') {
+      const cleaned = Object.fromEntries(
+        Object.entries(nextValues).filter(([, value]) => value !== '' && value !== 'ALL'),
+      );
+      onImmediateFilterChange(cleaned);
+    }
   };
 
   const clearFilters = () => {
-    setValues({});
+    skipNextChangeRef.current = Boolean(onImmediateFilterChange);
+    setDraftValues({});
+    onImmediateFilterChange?.({});
   };
 
-  const hasActiveFilters = Object.keys(values).some(k => values[k] !== '' && values[k] !== 'ALL');
+  const hasActiveFilters = Object.keys(draftValues).some(
+    (k) => draftValues[k] !== '' && draftValues[k] !== 'ALL',
+  );
 
   return (
     <div className="flex flex-col sm:flex-row flex-wrap gap-3 items-center w-full mb-4">
@@ -52,25 +100,28 @@ export function DataTableFilter({ searchPlaceholder = 'Search...', filters = [],
         <Input
           type="search"
           placeholder={searchPlaceholder}
-          className="pl-8 bg-white dark:bg-slate-950"
-          value={values['search'] || ''}
+          aria-label={searchPlaceholder}
+          className="bg-surface pl-8"
+          value={draftValues.search || ''}
           onChange={(e) => handleValueChange('search', e.target.value)}
         />
       </div>
 
       {filters.map((filter) => (
         <div key={filter.id} className="w-full sm:w-auto">
-          <Select 
-            value={values[filter.id] || 'ALL'} 
+          <Select
+            value={draftValues[filter.id] || 'ALL'}
             onValueChange={(val) => handleValueChange(filter.id, val)}
           >
-            <SelectTrigger className="w-full sm:w-[160px] bg-white dark:bg-slate-950">
+            <SelectTrigger aria-label={filter.label} className="w-full bg-surface sm:w-[160px]">
               <SelectValue placeholder={filter.label} />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="ALL">All {filter.label}</SelectItem>
               {filter.options.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
               ))}
             </SelectContent>
           </Select>
@@ -78,8 +129,13 @@ export function DataTableFilter({ searchPlaceholder = 'Search...', filters = [],
       ))}
 
       {hasActiveFilters && (
-        <Button variant="ghost" size="sm" onClick={clearFilters} className="text-muted-foreground hover:text-foreground">
-          <X className="h-4 w-4 mr-1" />
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={clearFilters}
+          className="text-muted-foreground hover:text-foreground"
+        >
+          <X className="mr-1 h-4 w-4" aria-hidden="true" />
           Clear
         </Button>
       )}

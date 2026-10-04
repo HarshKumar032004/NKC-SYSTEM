@@ -16,9 +16,21 @@ import { SanitizeUserInterceptor } from './common/interceptors/sanitize-user.int
 };
 
 async function bootstrap(): Promise<void> {
+  const configService = new ConfigService<EnvVars>();
+  const trustProxyConfig = configService.get('TRUST_PROXY');
+  
+  let trustProxy: boolean | string | string[] = false;
+  if (trustProxyConfig) {
+    if (trustProxyConfig.toLowerCase() === 'true') {
+      trustProxy = true;
+    } else {
+      trustProxy = trustProxyConfig.split(',').map((s: string) => s.trim());
+    }
+  }
+
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
-    new FastifyAdapter({ logger: true }),
+    new FastifyAdapter({ logger: true, trustProxy }),
   );
 
   const config = app.get(ConfigService<EnvVars, true>);

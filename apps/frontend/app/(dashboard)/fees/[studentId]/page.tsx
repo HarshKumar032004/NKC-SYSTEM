@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import { apiClient } from '@/lib/api/client';
 import { Loading } from '@/components/ui/loading';
 import { useAuthStore } from '@/store/auth-store';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -48,8 +49,6 @@ export default function StudentFeeLedgerPage() {
           </CardHeader>
           <CardContent className="space-y-4">
             {student.feeInstallments.map((inst: any) => {
-              const dueAmount = inst.amountDue / 100;
-              const paidAmount = inst.amountPaid / 100;
               const isFullyPaid = inst.status === 'PAID';
               
               return (
@@ -70,9 +69,9 @@ export default function StudentFeeLedgerPage() {
                   
                   <div className="flex justify-between items-center text-sm">
                     <div>
-                      <span className="text-muted-foreground">Paid:</span> <span className="font-medium text-green-600">₹{paidAmount.toFixed(2)}</span>
+                      <span className="text-muted-foreground">Paid:</span> <span className="font-medium text-green-600">{formatCurrencyFromPaise(inst.amountPaid)}</span>
                       <span className="mx-2">/</span>
-                      <span className="text-muted-foreground">Total:</span> <span className="font-medium">₹{dueAmount.toFixed(2)}</span>
+                      <span className="text-muted-foreground">Total:</span> <span className="font-medium">{formatCurrencyFromPaise(inst.amountDue)}</span>
                     </div>
                     {!isFullyPaid && (
                       <Button size="sm" onClick={() => { setSelectedInstallment(inst); setIsPaymentModalOpen(true); }}>
@@ -100,7 +99,7 @@ export default function StudentFeeLedgerPage() {
             {student.paymentTransactions.map((tx: any) => (
               <div key={tx.id} className="p-3 border-b last:border-0 flex justify-between items-center">
                 <div>
-                  <div className="font-medium">₹{(tx.amount / 100).toFixed(2)}</div>
+                  <div className="font-medium">{formatCurrencyFromPaise(tx.amount)}</div>
                   <div className="text-xs text-muted-foreground">
                     {new Date(tx.createdAt).toLocaleDateString()} • {tx.paymentMethod}
                     {tx.referenceNumber && ` • Ref: ${tx.referenceNumber}`}

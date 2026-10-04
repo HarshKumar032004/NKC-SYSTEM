@@ -73,20 +73,21 @@ export function EmptyState({
         'flex flex-col items-center justify-center py-16 px-6 text-center',
         className
       )}
-      role={isError ? 'alert' : undefined}
+      role={isError ? 'alert' : 'status'}
+      aria-live={isError ? 'assertive' : 'polite'}
     >
       {/* Icon container */}
       <div
         className={cn(
-          'h-12 w-12 rounded-xl flex items-center justify-center mb-4',
-          config.iconBg
+          'mb-4 flex h-12 w-12 items-center justify-center rounded-lg bg-muted',
+          config.iconBg.replace(/bg-[^ ]+/g, 'bg-muted')
         )}
       >
-        <Icon className={cn('h-6 w-6', config.iconColor)} />
+        <Icon className={cn('h-6 w-6', config.iconColor)} aria-hidden="true" />
       </div>
 
-      <h3 className="text-sm font-semibold text-slate-900 mb-1">{finalTitle}</h3>
-      <p className="text-sm text-slate-500 max-w-xs leading-relaxed mb-5">{finalDesc}</p>
+      <h3 className="mb-1 text-sm font-semibold text-foreground">{finalTitle}</h3>
+      <p className="mb-5 max-w-xs text-sm leading-relaxed text-content-muted">{finalDesc}</p>
 
       <div className="flex items-center gap-2">
         {retry && (

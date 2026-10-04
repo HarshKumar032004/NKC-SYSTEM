@@ -4,6 +4,7 @@ import { useState, useMemo } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '@/lib/api/client';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import {
   ColumnDef,
   flexRender,
@@ -147,7 +148,7 @@ export default function InventoryDashboardPage() {
       header: 'Price',
       cell: ({ row }) => {
         const price = row.getValue('price') as number;
-        return price > 0 ? `₹${(price / 100).toFixed(2)}` : 'Free';
+        return price > 0 ? formatCurrencyFromPaise(price) : 'Free';
       },
     },
     {
@@ -281,7 +282,9 @@ export default function InventoryDashboardPage() {
                   onChange={e => setStudentId(e.target.value)}
                   placeholder="e.g. 550e8400-e29b-41d4-a716-446655440000"
                 />
-                <p className="text-xs text-muted-foreground">In a full UI, this would be an autocomplete search field.</p>
+                <p className="text-xs text-amber-700 bg-amber-50 p-2 rounded border border-amber-200 mt-2">
+                  <strong>Backend Limitation:</strong> The frontend cannot render a student search autocomplete because the `GET /students` endpoint lacks robust search index integration. Please enter the exact UUID.
+                </p>
               </div>
               <div className="space-y-2">
                 <Label htmlFor="quantity">Quantity</Label>

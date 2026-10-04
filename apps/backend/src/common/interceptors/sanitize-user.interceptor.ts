@@ -23,6 +23,7 @@ export class SanitizeUserInterceptor implements NestInterceptor {
       if ('mfaSecret' in sanitized) delete sanitized.mfaSecret;
       if ('mfaPendingSecret' in sanitized) delete sanitized.mfaPendingSecret;
       if ('resetTokenHash' in sanitized) delete sanitized.resetTokenHash;
+      if ('backupCodes' in sanitized) delete sanitized.backupCodes;
 
       // Recursively sanitize nested objects
       for (const key in sanitized) {

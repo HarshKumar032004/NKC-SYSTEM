@@ -28,6 +28,8 @@ import { AlertsModule } from './modules/alerts/alerts.module';
 import { BranchesModule } from './modules/branches/branches.module';
 import { MaintenanceModule } from './modules/maintenance/maintenance.module';
 import { UsersModule } from './modules/users/users.module';
+import { AuditModule } from './modules/audit/audit.module';
+import { EventEmitterModule } from '@nestjs/event-emitter';
 
 @Module({
   imports: [
@@ -102,6 +104,8 @@ import { UsersModule } from './modules/users/users.module';
     BranchesModule,
     MaintenanceModule,
     UsersModule,
+    AuditModule,
+    EventEmitterModule.forRoot(),
   ],
   providers: [
     {

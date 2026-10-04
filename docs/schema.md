@@ -220,7 +220,7 @@
 | `subject_id` | UUID FK → `exam_subjects` | Cascade delete |
 | `marks_obtained` | Int | |
 | `remarks` | Text? | |
-- **Unique:** `(student_id, subject_id)` — ⚠️ **GLOBAL, not per-exam** — see [known-issues.md](known-issues.md)
+- **Unique:** `(exam_id, student_id, subject_id)`
 
 ### `grade_scales`
 | Column | Type | Notes |

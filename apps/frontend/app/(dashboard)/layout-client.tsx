@@ -5,11 +5,12 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { useAuthStore } from '@/store/auth-store';
+import type { UserProfile } from '@/store/auth-store';
 import { apiClient } from '@/lib/api/client';
 import { cn } from '@/lib/utils';
 
 import {
-  LayoutDashboard, LogOut, Settings, Users, GraduationCap,
+  LayoutDashboard, Settings, Users, GraduationCap,
   Building2, MapPin, TrendingUp, UserCheck, Package, UserPlus,
   CalendarCheck, ClipboardList, CreditCard, Calendar, Wrench,
   ChevronDown, Search
@@ -23,14 +24,15 @@ import {
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+  DropdownMenuRadioGroup, DropdownMenuRadioItem,
 } from '@/components/ui/dropdown-menu';
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import {
   Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList,
   BreadcrumbPage, BreadcrumbSeparator,
 } from '@/components/ui/breadcrumb';
 import { NotificationBell } from '@/components/notifications/NotificationBell';
 import { CommandPalette } from '@/components/ui/command-palette';
+import { AccountMenu } from '@/components/shell/account-menu';
 
 // ── Navigation groups ──────────────────────────────────────────────────────
 const NAV_GROUPS = [
@@ -121,13 +123,26 @@ function getParentLabel(pathname: string): { label: string; href: string } | nul
 }
 
 // ── Layout ─────────────────────────────────────────────────────────────────
-export default function DashboardLayout({ children }: { children: ReactNode }) {
+export default function DashboardLayout({
+  children,
+  initialUser = null,
+}: {
+  children: ReactNode;
+  initialUser?: UserProfile | null;
+}) {
   const pathname = usePathname();
-  const user = useAuthStore(s => s.user);
+  const storedUser = useAuthStore(s => s.user);
+  const user = storedUser ?? initialUser;
   const activeBranchId = useAuthStore(s => s.activeBranchId);
   const setBranchId = useAuthStore(s => s.setBranchId);
   const logout = useAuthStore(s => s.logout);
   const [branches, setBranches] = useState<{ id: string; name: string }[]>([]);
+
+  useEffect(() => {
+    if (initialUser && (!useAuthStore.getState().user || useAuthStore.getState().user?.id !== initialUser.id)) {
+      useAuthStore.getState().setAuth(initialUser);
+    }
+  }, [initialUser]);
 
   const handleLogout = async (e?: React.MouseEvent) => {
     e?.preventDefault();
@@ -155,29 +170,30 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
   return (
     <>
       <SidebarProvider>
-        <div className="flex h-screen w-full mesh-bg">
+        <div className="flex min-h-svh w-full bg-background">
 
           {/* ── SIDEBAR ── */}
-          <Sidebar variant="sidebar" className="border-r border-slate-200">
+          <Sidebar variant="sidebar" collapsible="icon" className="border-r border-sidebar-border">
 
             {/* Logo */}
-            <SidebarHeader className="border-b border-slate-200 px-4 py-4">
-              <div className="flex items-center gap-2.5">
-                <div className="h-8 w-8 rounded-lg bg-primary flex items-center justify-center shrink-0">
-                  <Building2 className="h-4 w-4 text-white" />
+            <SidebarHeader className="border-b border-sidebar-border px-3 py-3 group-data-[collapsible=icon]:px-2">
+              <div className="flex min-h-9 items-center gap-2.5 group-data-[collapsible=icon]:justify-center">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
+                  <Building2 className="h-4 w-4" aria-hidden="true" />
                 </div>
-                <div className="flex flex-col">
-                  <span className="text-sm font-semibold text-slate-900 leading-tight">NKC IMS</span>
-                  <span className="text-[10px] text-slate-400 leading-tight">Management System</span>
+                <div className="flex min-w-0 flex-col group-data-[collapsible=icon]:hidden">
+                  <span className="text-sm font-semibold leading-tight text-foreground">NKC IMS</span>
+                  <span className="text-[10px] leading-tight text-content-muted">Management System</span>
                 </div>
               </div>
             </SidebarHeader>
 
             {/* Navigation */}
-            <SidebarContent className="px-2 py-3">
+            <SidebarContent className="px-2 py-3 pb-20">
+              <nav aria-label="Primary navigation">
               {NAV_GROUPS.map((group) => (
-                <SidebarGroup key={group.label} className="mb-1">
-                  <SidebarGroupLabel className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-2 py-1.5 mb-0.5">
+                <SidebarGroup key={group.label} className="mb-2 px-1">
+                  <SidebarGroupLabel className="mb-1 px-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-content-subtle">
                     {group.label}
                   </SidebarGroupLabel>
                   <SidebarGroupContent>
@@ -192,19 +208,16 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
                             <SidebarMenuButton
                               asChild
                               isActive={isActive}
+                              aria-current={isActive ? 'page' : undefined}
                               tooltip={item.name}
                               className={cn(
-                                // Base — same height, smooth transition
-                                'relative text-sm transition-colors duration-100 rounded-md w-full',
+                                'relative w-full rounded-md text-sm transition-[background-color,color,border-color] duration-150',
                                 isActive
-                                  // Active: indigo tint + flush left border via negative margin
                                   ? [
-                                    'bg-indigo-50 text-indigo-700 font-medium',
-                                    // Flush border: extend left past the px-2 padding to sidebar edge
-                                    '-ml-2 pl-4 pr-2 rounded-l-none',
-                                    'border-l-2 border-indigo-600',
+                                    'bg-sidebar-accent font-medium text-sidebar-accent-foreground',
+                                    'border-l-2 border-sidebar-primary',
                                   ].join(' ')
-                                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                                  : 'text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
                               )}
                             >
                               <Link
@@ -212,7 +225,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
                                 prefetch={false}
                                 className="flex items-center gap-2.5 px-2 py-1.5 text-sm"
                               >
-                                <item.icon className="h-4 w-4 shrink-0" />
+                                <item.icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                                 <span>{item.name}</span>
                               </Link>
                             </SidebarMenuButton>
@@ -223,65 +236,37 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
                   </SidebarGroupContent>
                 </SidebarGroup>
               ))}
+              </nav>
             </SidebarContent>
 
             {/* User Footer */}
-            <SidebarFooter className="border-t border-slate-200 p-3">
-              <DropdownMenu>
-                <DropdownMenuTrigger className="flex items-center gap-2.5 w-full rounded-lg p-2 hover:bg-slate-100 transition-colors text-left focus:outline-none">
-                  <Avatar className="h-8 w-8 shrink-0">
-                    <AvatarImage src="" />
-                    <AvatarFallback className="bg-indigo-100 text-indigo-700 text-xs font-semibold">
-                      {user?.email?.charAt(0).toUpperCase() ?? 'U'}
-                    </AvatarFallback>
-                  </Avatar>
-                  <div className="flex flex-col min-w-0 flex-1">
-                    <span className="text-xs font-medium text-slate-900 truncate leading-tight">
-                      {user?.email ?? 'User'}
-                    </span>
-                    <span className="text-[10px] text-slate-400 leading-tight capitalize">
-                      {user?.role?.toLowerCase().replace('_', ' ') ?? 'Guest'}
-                    </span>
-                  </div>
-                  <ChevronDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-48">
-                  <DropdownMenuLabel className="text-xs text-slate-500 font-normal">My Account</DropdownMenuLabel>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem>Profile</DropdownMenuItem>
-                  <DropdownMenuItem>Settings</DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    className="text-red-600 focus:text-red-600 focus:bg-red-50 cursor-pointer"
-                    onClick={handleLogout}
-                  >
-                    <LogOut className="mr-2 h-4 w-4" />
-                    Log out
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
+            <SidebarFooter className="border-t border-sidebar-border p-3 group-data-[collapsible=icon]:p-2">
+              <AccountMenu
+                email={user?.email}
+                role={user?.role}
+                onLogout={handleLogout}
+              />
             </SidebarFooter>
           </Sidebar>
 
-          <SidebarInset className="bg-transparent flex flex-col min-w-0">
-            <div className="flex-1 flex flex-col h-[100vh] min-h-[100vh]">
-              {/* Top Header - Modern Glassmorphic */}
-              <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/40 glass-panel px-4 sticky top-0 z-20">
-                <div className="flex items-center gap-3">
+          <SidebarInset className="flex min-w-0 flex-1 flex-col bg-background">
+            <div className="flex min-h-svh flex-1 flex-col">
+              <header className="sticky top-0 z-20 flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-surface px-3 sm:px-4">
+                <div className="flex min-w-0 items-center gap-2 sm:gap-3">
                   {/* Sidebar Toggle */}
                   <SidebarTrigger
-                    className="text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md p-1.5 transition-colors"
+                    className="shrink-0 text-content-muted hover:bg-muted hover:text-foreground"
                     aria-label="Toggle sidebar"
                   />
 
                   {/* Breadcrumb */}
-                  <div className="hidden md:block">
+                  <div className="hidden min-w-0 md:block">
                     <Breadcrumb>
                       <BreadcrumbList>
                         <BreadcrumbItem>
                           <BreadcrumbLink
                             href="/"
-                            className="text-slate-500 hover:text-slate-900 text-sm transition-colors"
+                            className="text-content-muted hover:text-foreground"
                           >
                             Home
                           </BreadcrumbLink>
@@ -292,7 +277,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
                             <BreadcrumbItem>
                               <BreadcrumbLink
                                 href={parent.href}
-                                className="text-slate-500 hover:text-slate-900 text-sm transition-colors"
+                                className="text-content-muted hover:text-foreground"
                               >
                                 {parent.label}
                               </BreadcrumbLink>
@@ -301,7 +286,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
                         )}
                         <BreadcrumbSeparator />
                         <BreadcrumbItem>
-                          <BreadcrumbPage className="text-slate-900 text-sm font-medium">
+                          <BreadcrumbPage className="max-w-[24ch] text-sm">
                             {pageLabel}
                           </BreadcrumbPage>
                         </BreadcrumbItem>
@@ -311,49 +296,51 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
                 </div>
 
                 {/* Global Search Bar (Cmd+K Trigger) */}
-                <div className="flex-1 max-w-md px-6 hidden lg:block">
+                <div className="hidden max-w-md flex-1 px-4 lg:block xl:px-8">
                   <button
+                    type="button"
                     onClick={() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }))}
-                    className="flex items-center w-full bg-slate-100/50 hover:bg-slate-100 border border-slate-200 text-slate-500 px-3 py-1.5 rounded-lg text-sm transition-colors"
+                    aria-label="Open command palette"
+                    aria-keyshortcuts="Control+K Meta+K"
+                    className="flex h-9 w-full items-center rounded-md border border-border bg-surface-muted px-3 text-sm text-content-muted transition-[background-color,border-color,color] hover:border-border-strong hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
-                    <Search className="h-4 w-4 mr-2 text-slate-400" />
-                    <span className="flex-1 text-left text-slate-500 text-xs font-medium">Search...</span>
-                    <kbd className="hidden sm:inline-flex h-5 items-center gap-1 rounded border border-slate-200 bg-white px-1.5 font-mono text-[10px] font-medium text-slate-500 shadow-sm ml-2">
+                    <Search className="mr-2 h-4 w-4 text-content-subtle" aria-hidden="true" />
+                    <span className="flex-1 text-left text-xs font-medium">Search…</span>
+                    <kbd className="hidden h-5 items-center gap-1 rounded border border-border bg-surface px-1.5 font-mono text-[10px] font-medium text-content-muted shadow-xs sm:inline-flex">
                       <span className="text-[10px]">⌘</span>K
                     </kbd>
                   </button>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-1 sm:gap-2">
 
                   {/* Branch Switcher */}
                   <DropdownMenu>
                     <DropdownMenuTrigger
-                      className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-600 hover:bg-slate-50 hover:border-slate-300 transition-colors focus:outline-none"
-                      aria-label="Switch branch"
+                      className="flex min-h-9 items-center gap-1.5 rounded-md border border-border bg-surface px-2 text-sm text-content-muted transition-[background-color,border-color,color] hover:border-border-strong hover:bg-surface-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:px-2.5"
+                      aria-label={`Switch branch. Current branch: ${branches.find(b => b.id === activeBranchId)?.name ?? 'Not selected'}`}
                     >
-                      <MapPin className="h-3.5 w-3.5 text-slate-400" />
-                      <span className="max-w-[120px] truncate">
-                        {branches.find(b => b.id === activeBranchId)?.name ?? 'Select Branch'}
+                      <MapPin className="h-3.5 w-3.5 shrink-0 text-content-subtle" aria-hidden="true" />
+                      <span className="hidden max-w-[120px] truncate sm:inline">
+                        {branches.find(b => b.id === activeBranchId)?.name ?? 'Select branch'}
                       </span>
-                      <ChevronDown className="h-3.5 w-3.5 text-slate-400 ml-0.5" />
+                      <ChevronDown className="ml-0.5 h-3.5 w-3.5 shrink-0 text-content-subtle" aria-hidden="true" />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-[200px]">
-                      <DropdownMenuLabel className="text-xs text-slate-500 font-normal">Switch Branch</DropdownMenuLabel>
+                      <DropdownMenuLabel className="font-normal text-content-muted">Switch branch</DropdownMenuLabel>
                       <DropdownMenuSeparator />
-                      {branches.map((branch) => (
-                        <DropdownMenuItem
-                          key={branch.id}
-                          onClick={() => setBranchId(branch.id)}
-                          className={
-                            activeBranchId === branch.id
-                              ? 'bg-indigo-50 text-indigo-700 font-medium'
-                              : ''
-                          }
-                        >
-                          {branch.name}
-                        </DropdownMenuItem>
-                      ))}
+                      <DropdownMenuRadioGroup
+                        value={activeBranchId ?? undefined}
+                        onValueChange={setBranchId}
+                      >
+                        {branches.length > 0 ? branches.map((branch) => (
+                          <DropdownMenuRadioItem key={branch.id} value={branch.id}>
+                            {branch.name}
+                          </DropdownMenuRadioItem>
+                        )) : (
+                          <DropdownMenuItem disabled>No branches available</DropdownMenuItem>
+                        )}
+                      </DropdownMenuRadioGroup>
                     </DropdownMenuContent>
                   </DropdownMenu>
 
@@ -361,42 +348,21 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
                   <NotificationBell />
 
                   {/* User Avatar */}
-                  <DropdownMenu>
-                    <DropdownMenuTrigger
-                      className="rounded-full focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
-                      aria-label="User menu"
-                    >
-                      <Avatar className="h-8 w-8 border border-slate-200">
-                        <AvatarImage src="" />
-                        <AvatarFallback className="bg-indigo-100 text-indigo-700 text-xs font-semibold">
-                          {user?.email?.charAt(0).toUpperCase() ?? 'U'}
-                        </AvatarFallback>
-                      </Avatar>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-44">
-                      <DropdownMenuLabel className="text-xs text-slate-500 font-normal">
-                        {user?.email}
-                      </DropdownMenuLabel>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem>Profile</DropdownMenuItem>
-                      <DropdownMenuItem>Settings</DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        className="text-red-600 focus:text-red-600 focus:bg-red-50 cursor-pointer"
-                        onClick={handleLogout}
-                      >
-                        <LogOut className="mr-2 h-4 w-4" />
-                        Log out
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                  <AccountMenu
+                    email={user?.email}
+                    role={user?.role}
+                    onLogout={handleLogout}
+                    compact
+                  />
                 </div>
               </header>
 
               {/* Page Content */}
-              <main className="flex-1 p-6 lg:p-8 overflow-y-auto">
-                {children}
-              </main>
+              <div className="min-w-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6 lg:px-8 lg:py-8" tabIndex={-1}>
+                <div className="mx-auto w-full max-w-[1600px]">
+                  {children}
+                </div>
+              </div>
             </div>
           </SidebarInset>
         </div>

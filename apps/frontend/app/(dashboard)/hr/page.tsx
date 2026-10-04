@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '@/lib/api/client';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import {
   ColumnDef,
   flexRender,
@@ -85,7 +86,7 @@ const columns: ColumnDef<Teacher>[] = [
     header: 'Base Salary',
     cell: ({ row }) => {
       const salary = row.getValue('baseSalary') as number;
-      return salary > 0 ? `₹${(salary / 100).toFixed(2)}` : '-';
+      return salary > 0 ? formatCurrencyFromPaise(salary) : '-';
     },
   },
   {
@@ -93,7 +94,7 @@ const columns: ColumnDef<Teacher>[] = [
     header: 'Hourly Rate',
     cell: ({ row }) => {
       const rate = row.getValue('hourlyRate') as number;
-      return rate > 0 ? `₹${(rate / 100).toFixed(2)}/hr` : '-';
+      return rate > 0 ? `${formatCurrencyFromPaise(rate)}/hr` : '-';
     },
   },
 ];

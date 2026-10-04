@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-09-13
+> Last verified against codebase: 2026-09-27
 > Update this file when: a new codebase-wide pattern is adopted or a new module type is introduced.
 
 # NKC IMS — Conventions
@@ -43,6 +43,12 @@ To add a new page fetching data:
 5. Add `enabled: !!activeBranchId` to wait for branch selection.
 6. Make API calls using the shared `apiClient` instance from `lib/api/client.ts` (handles tokens).
 
+### URL-Backed List Filters
+- Use the URL as the canonical state for supported list filters when a page requires shareable, back/forward-restorable filtering.
+- Update filter parameters with `router.replace()` while preserving unrelated query parameters; do not put branch context or cursor pagination in the URL unless explicitly approved.
+- Keep search input changes debounced at the page's established interval and normalize unsupported values against the page's existing filter options before sending them to the API.
+- Include the effective filter object and `activeBranchId` in the React Query key. Revalidate branch-specific filter values when the active branch changes.
+
 ### Multi-Tenancy (Branch Isolation)
 - **Rule of Thumb:** If it belongs to a branch, it must have a `branchId` foreign key.
 - **Enforcement:** Done at three levels:
@@ -55,6 +61,10 @@ To add a new page fetching data:
 - **UI:** Only divided by 100 at the final render step in the frontend UI components.
 - **Example:** ₹1,000.50 → `100050` in code/DB.
 
+### Decimal Values
+- **Pattern:** Prisma Decimal values used outside monetary calculations are normalized with `lib/formatters/decimal.ts` before rendering or placing them in form controls.
+- **Precision:** The formatter handles serialized Prisma Decimal parts without converting through a floating-point number.
+
 ### Timestamps
 - **Storage:** Always stored as UTC using `@db.Timestamptz`.
 - **Retrieval:** Dates are serialized as ISO 8601 strings and formatted on the frontend based on user locale or explicit date formatting functions.
@@ -63,3 +73,28 @@ To add a new page fetching data:
 - **Pattern:** Use BullMQ for background work.
 - **Structure:** Processors live in `src/modules/notifications/processors/`.
 - **Example:** Generating reports or sending bulk SMS.
+
+### Incomplete Backend Contracts / Mocking
+- **Strict Rule:** If a backend endpoint lacks support for a feature (e.g. cursor pagination metadata, direct S3 upload URLs, nested relational updates), DO NOT implement fake/mock behavior in the frontend.
+- **Handling:** Use disabled states, hide the control entirely, or implement explicit error boundaries. The frontend UI must honestly reflect current backend limitations.
+
+### Frontend Design System
+- **Semantic tokens:** Shared UI primitives use the semantic Tailwind aliases `surface`, `surface-muted`, `surface-elevated`, `content-muted`, `content-subtle`, `primary-hover`, `primary-subtle`, `success`, `warning`, `info`, and `focus`. Existing shadcn token names remain supported for compatibility.
+- **Shared primitives:** Extend `components/ui` primitives and use variants/composition rather than creating domain-specific buttons, cards, badges, or tables.
+- **Tables:** Use `components/ui/data-table.tsx` as the TanStack presentation foundation. Page-specific columns own business rendering; the shared component owns table state, loading, empty, error, and pagination presentation.
+- **Status:** Use semantic status variants and text labels; color is never the only status signal. Numeric values should use the `.numeric` utility for tabular alignment.
+- **Motion and accessibility:** Prefer explicit transition properties over `transition-all`, preserve visible `focus-visible` states, provide names for icon-only controls, and honor `prefers-reduced-motion`.
+- **Responsive behavior:** Shared overlays constrain viewport height and contain scrolling. Tables remain data tables and may use horizontal scrolling or a page-specific mobile strategy rather than being automatically converted to cards.
+- **Application shell:** The dashboard layout owns the primary navigation groups, branch context selector, command-palette trigger, notification control, breadcrumbs, and account menu. Keep business authorization decisions in the existing backend/CASL flow; shell navigation must not invent a role matrix.
+- **Shell navigation:** Use the shared sidebar primitives with semantic active states (`aria-current="page"`) and an icon rail on desktop collapse. Mobile navigation uses the existing Radix Sheet behavior and must retain a visible/keyboard-accessible close control.
+- **Account actions:** Reuse the shared account menu for identity display, Settings navigation, and logout. Do not add unsupported profile/account actions without a product decision.
+
+### Storage & File Uploads
+- **Pattern:** Use Secure Backend Presigned URLs (R2/S3).
+- **Rule:** The frontend MUST NEVER determine the final storage key, MUST NEVER use a public storage bucket for student documents/photos, and MUST NEVER provide an uncontrolled `fileUrl` to the backend for persistence.
+- **Workflow:** 
+  1. Frontend calls `POST /module/:id/documents/upload-intent` to request an upload intent.
+  2. Backend returns an authorized `uploadUrl` and securely generated `fileKey`.
+  3. Frontend uploads directly to the cloud via HTTP PUT using the `uploadUrl`.
+  4. Frontend calls `POST /module/:id/documents/confirm` with the `fileKey`.
+  5. Backend performs a `HeadObject` on the cloud bucket to verify the existence, size, and MIME type of the uploaded file before saving the record to the database.

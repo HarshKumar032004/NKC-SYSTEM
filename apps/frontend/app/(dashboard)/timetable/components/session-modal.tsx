@@ -276,7 +276,16 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
 
             <div className="flex justify-between pt-4">
               {session ? (
-                <Button type="button" variant="destructive" onClick={() => deleteMutation.mutate()} isLoading={deleteMutation.isPending}>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  onClick={() => {
+                    if (window.confirm('Delete this timetable session? This action cannot be undone.')) {
+                      deleteMutation.mutate();
+                    }
+                  }}
+                  isLoading={deleteMutation.isPending}
+                >
                   Delete
                 </Button>
               ) : <div></div>}

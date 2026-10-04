@@ -13,6 +13,7 @@ export type Option = {
 };
 
 interface MultiSelectProps {
+  id?: string;
   options: Option[];
   selected: string[];
   onChange: (selected: string[]) => void;
@@ -21,6 +22,7 @@ interface MultiSelectProps {
 }
 
 export function MultiSelect({
+  id,
   options,
   selected,
   onChange,
@@ -46,6 +48,7 @@ export function MultiSelect({
       <PopoverTrigger asChild>
         <Button
           variant="outline"
+          id={id}
           role="combobox"
           aria-expanded={open}
           className={cn(

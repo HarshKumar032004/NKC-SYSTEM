@@ -5,7 +5,7 @@ import * as argon2 from 'argon2';
 import { Redis } from 'ioredis';
 import * as otplib from 'otplib';
 import * as qrcode from 'qrcode';
-import { randomUUID } from 'crypto';
+import { randomUUID, randomBytes } from 'crypto';
 
 import { PrismaService } from '../prisma/prisma.service';
 import { checkPwnedPassword } from '../utils/pwned-password.util';
@@ -110,17 +110,23 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new UnauthorizedException();
 
+    const plainBackupCodes = Array.from({ length: 10 }, () => randomBytes(4).toString('hex').toUpperCase());
+    const hashedBackupCodes = await Promise.all(plainBackupCodes.map(code => argon2.hash(code)));
+
     const secret = otplib.generateSecret();
     const otpauthUrl = otplib.generateURI({ label: user.email, issuer: 'NKC IMS', secret });
     const qrCodeDataUrl = await qrcode.toDataURL(otpauthUrl);
 
-    // Save the secret to pending status.
+    // Save the secret and backup codes to pending status.
     await this.prisma.user.update({
       where: { id: userId },
-      data: { mfaPendingSecret: secret },
+      data: { 
+        mfaPendingSecret: secret,
+        backupCodes: hashedBackupCodes
+      },
     });
 
-    return { secret, qrCodeDataUrl };
+    return { secret, qrCodeDataUrl, backupCodes: plainBackupCodes };
   }
 
   async verifyMfa(userId: string, token: string) {
@@ -152,15 +158,41 @@ export class AuthService {
     // Check against pending secret if they are verifying for the first time
     const secretToVerify = user.mfaPendingSecret || user.mfaSecret;
 
-    const isValid = otplib.verifySync({ token, secret: secretToVerify! });
-    if (!isValid) {
-      throw new UnauthorizedException('Invalid MFA token');
+    let isBackupCode = false;
+    let matchedHashIndex = -1;
+
+    // Check backup codes if token matches standard backup code length
+    if (token.length === 8 && user.backupCodes && user.backupCodes.length > 0) {
+      for (let i = 0; i < user.backupCodes.length; i++) {
+        if (await argon2.verify(user.backupCodes[i], token)) {
+          isBackupCode = true;
+          matchedHashIndex = i;
+          break;
+        }
+      }
     }
 
+    if (!isBackupCode) {
+      const isValid = otplib.verifySync({ token, secret: secretToVerify! });
+      if (!isValid) {
+        throw new UnauthorizedException('Invalid MFA token');
+      }
+    }
+
+    const updateData: any = {};
     if (user.mfaPendingSecret) {
+      updateData.mfaSecret = user.mfaPendingSecret;
+      updateData.mfaPendingSecret = null;
+    }
+
+    if (isBackupCode) {
+      updateData.backupCodes = user.backupCodes.filter((_, i) => i !== matchedHashIndex);
+    }
+
+    if (Object.keys(updateData).length > 0) {
       await this.prisma.user.update({
         where: { id: userId },
-        data: { mfaSecret: user.mfaPendingSecret, mfaPendingSecret: null },
+        data: updateData,
       });
     }
 

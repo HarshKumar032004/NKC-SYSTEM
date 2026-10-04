@@ -17,6 +17,7 @@ interface PageAction {
 interface PageHeaderProps {
   title: string;
   description?: string;
+  breadcrumbs?: React.ReactNode;
   actions?: PageAction[];
   /**
    * Additional className — note: spacing (mb-*) should be controlled
@@ -36,23 +37,25 @@ interface PageHeaderProps {
 export function PageHeader({
   title,
   description,
+  breadcrumbs,
   actions = [],
   className,
   children,
 }: PageHeaderProps) {
   return (
-    <div className={cn('flex items-start justify-between gap-4', className)}>
+    <div className={cn('flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4', className)}>
       <div className="min-w-0">
-        <h1 className="text-[1.125rem] font-semibold text-slate-900 leading-tight truncate">
+        {breadcrumbs && <div className="mb-2 overflow-hidden">{breadcrumbs}</div>}
+        <h1 className="break-words text-xl font-semibold leading-tight text-foreground">
           {title}
         </h1>
         {description && (
-          <p className="text-sm text-slate-500 mt-1 leading-snug">{description}</p>
+          <p className="mt-1 text-sm leading-snug text-content-muted">{description}</p>
         )}
       </div>
 
       {(actions.length > 0 || children) && (
-        <div className="flex items-center gap-2 shrink-0 pt-0.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 pt-0.5">
           {children}
           {actions.map((action, i) => (
             <Button

@@ -21,9 +21,11 @@ export class AttendanceController {
   getBatchRollup(
     @Query('batchId') batchId: string,
     @Query('date') date: string,
+    @Query('branchId') branchId: string,
     @Req() req: any
   ) {
-    return this.attendanceService.getBatchRollup(req.user.branchId, batchId, date);
+    const activeBranchId = req.user.role === 'SUPER_ADMIN' && branchId ? branchId : req.user.branchId;
+    return this.attendanceService.getBatchRollup(activeBranchId, batchId, date);
   }
 
   @Get('rollups-batch')
@@ -31,10 +33,12 @@ export class AttendanceController {
   getRollupsBatch(
     @Query('batchIds') batchIds: string,
     @Query('date') date: string,
+    @Query('branchId') branchId: string,
     @Req() req: any
   ) {
     const ids = batchIds ? batchIds.split(',') : [];
-    return this.attendanceService.getRollupsBatch(req.user.branchId, ids, date);
+    const activeBranchId = req.user.role === 'SUPER_ADMIN' && branchId ? branchId : req.user.branchId;
+    return this.attendanceService.getRollupsBatch(activeBranchId, ids, date);
   }
 
   @Get('records')
@@ -42,16 +46,19 @@ export class AttendanceController {
   async getAttendanceRecords(
     @Query('batchId') batchId: string,
     @Query('date') date: string,
+    @Query('branchId') branchId: string,
     @Req() req: any
   ) {
-    return this.attendanceService.getAttendanceRecords(req.user.branchId, batchId, date);
+    const activeBranchId = req.user.role === 'SUPER_ADMIN' && branchId ? branchId : req.user.branchId;
+    return this.attendanceService.getAttendanceRecords(activeBranchId, batchId, date);
   }
 
   @Get('schedule')
   async getTeacherSchedule(
     @Query('date') date: string,
+    @Query('branchId') branchId: string,
     @Req() req: any
   ) {
-    return this.attendanceService.getTeacherSchedule(req.user, date);
+    return this.attendanceService.getTeacherSchedule(req.user, date, branchId);
   }
 }

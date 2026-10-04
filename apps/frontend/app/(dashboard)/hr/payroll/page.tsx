@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Calculator, CheckCircle2, Play } from 'lucide-react';
 import { format } from 'date-fns';
 import { Loading } from '@/components/ui/loading';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import {
   Table,
   TableBody,
@@ -181,7 +182,7 @@ export default function PayrollProcessingPage() {
                         {teacher.hourlyRate > 0 ? 'Hourly' : 'Fixed'}
                       </span>
                     </TableCell>
-                    <TableCell>₹{(record.amountPaid / 100).toFixed(2)}</TableCell>
+                    <TableCell>{formatCurrencyFromPaise(record.amountPaid)}</TableCell>
                     <TableCell>
                       <Input 
                         type="number" 
@@ -211,7 +212,7 @@ export default function PayrollProcessingPage() {
                       />
                     </TableCell>
                     <TableCell className="font-bold text-green-600">
-                      ₹{(netPayable / 100).toFixed(2)}
+                      {formatCurrencyFromPaise(netPayable)}
                     </TableCell>
                     <TableCell>
                       <span className={`inline-flex items-center rounded-full px-2 py-1 text-xs font-medium ${

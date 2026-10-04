@@ -8,6 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { Calendar, Clock, DollarSign, FileText } from 'lucide-react';
 import { format } from 'date-fns';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 
 interface TeacherProfile {
   id: string;
@@ -91,7 +92,7 @@ export default function TeacherProfilePage({ params }: { params: Promise<{ teach
             <DollarSign className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">₹{(teacher.baseSalary / 100).toFixed(2)}</div>
+            <div className="text-2xl font-bold">{formatCurrencyFromPaise(teacher.baseSalary)}</div>
             <p className="text-xs text-muted-foreground">per month</p>
           </CardContent>
         </Card>
@@ -101,7 +102,7 @@ export default function TeacherProfilePage({ params }: { params: Promise<{ teach
             <Clock className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">₹{(teacher.hourlyRate / 100).toFixed(2)}</div>
+            <div className="text-2xl font-bold">{formatCurrencyFromPaise(teacher.hourlyRate)}</div>
             <p className="text-xs text-muted-foreground">per hour</p>
           </CardContent>
         </Card>
@@ -167,7 +168,7 @@ export default function TeacherProfilePage({ params }: { params: Promise<{ teach
                     <div className="mt-6 pt-6 border-t w-full max-w-sm text-center">
                       <p className="text-sm font-medium">Estimated Hourly Payout</p>
                       <p className="text-2xl font-bold text-green-600 dark:text-green-400">
-                        ₹{((workload.totalMinutes / 60) * (teacher.hourlyRate / 100)).toFixed(2)}
+                        {formatCurrencyFromPaise((workload.totalMinutes / 60) * teacher.hourlyRate)}
                       </p>
                     </div>
                   )}
@@ -199,14 +200,14 @@ export default function TeacherProfilePage({ params }: { params: Promise<{ teach
                         <div>
                           <p className="font-semibold">{format(new Date(record.year, record.month - 1), 'MMMM yyyy')}</p>
                           <p className="text-sm text-muted-foreground">
-                            Base/Hourly: ₹{(record.amountPaid / 100).toFixed(2)} | 
-                            Bonus: ₹{(record.bonus / 100).toFixed(2)} | 
-                            Deductions: ₹{(record.deductions / 100).toFixed(2)}
+                            Base/Hourly: {formatCurrencyFromPaise(record.amountPaid)} |
+                            Bonus: {formatCurrencyFromPaise(record.bonus)} |
+                            Deductions: {formatCurrencyFromPaise(record.deductions)}
                           </p>
                         </div>
                       </div>
                       <div className="text-right">
-                        <p className="font-bold text-lg">₹{((record.amountPaid + record.bonus - record.deductions) / 100).toFixed(2)}</p>
+                        <p className="font-bold text-lg">{formatCurrencyFromPaise(record.amountPaid + record.bonus - record.deductions)}</p>
                         <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${
                           record.status === 'PAID' ? 'bg-green-100 text-green-700' : 
                           record.status === 'PROCESSED' ? 'bg-blue-100 text-blue-700' : 

@@ -6,6 +6,7 @@ function Skeleton({
 }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
+      aria-hidden="true"
       className={cn("skeleton-shimmer rounded-md", className)}
       {...props}
     />
@@ -17,14 +18,14 @@ function TableSkeleton({ rows = 5, columns = 5 }: { rows?: number; columns?: num
   return (
     <div className="w-full">
       {/* Header */}
-      <div className="flex gap-3 px-3 py-2.5 border-b bg-slate-50">
+      <div className="flex gap-3 border-b border-border bg-surface-muted px-3 py-2.5" aria-hidden="true">
         {Array.from({ length: columns }).map((_, i) => (
           <Skeleton key={i} className="h-3.5 flex-1" style={{ maxWidth: i === 0 ? 80 : undefined }} />
         ))}
       </div>
       {/* Rows */}
       {Array.from({ length: rows }).map((_, rowIdx) => (
-        <div key={rowIdx} className="flex gap-3 px-3 py-3.5 border-b last:border-0">
+        <div key={rowIdx} className="flex gap-3 border-b border-border px-3 py-3.5 last:border-0" aria-hidden="true">
           {Array.from({ length: columns }).map((_, colIdx) => (
             <div key={colIdx} className="flex-1">
               {colIdx === 1 ? (
@@ -36,7 +37,7 @@ function TableSkeleton({ rows = 5, columns = 5 }: { rows?: number; columns?: num
                 <Skeleton
                   className="h-3.5"
                   style={{
-                    width: colIdx === 0 ? 28 : `${60 + Math.random() * 20}%`,
+                    width: colIdx === 0 ? 28 : ['60%', '68%', '74%', '64%', '70%'][colIdx % 5],
                     maxWidth: colIdx === columns - 1 ? 80 : undefined,
                   }}
                 />
@@ -54,7 +55,7 @@ function KpiCardSkeleton({ count = 4 }: { count?: number }) {
   return (
     <div className={`grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-${count}`}>
       {Array.from({ length: count }).map((_, i) => (
-        <div key={i} className="bg-white rounded-lg border border-slate-200 p-5">
+        <div key={i} className="rounded-lg border border-border bg-surface p-5" aria-hidden="true">
           <div className="flex items-center justify-between mb-3">
             <Skeleton className="h-3.5 w-28" />
             <Skeleton className="h-5 w-16 rounded-full" />
@@ -99,7 +100,7 @@ function PageSkeleton() {
         <Skeleton className="h-9 w-24 rounded-md" />
       </div>
       {/* Table */}
-      <div className="rounded-lg border bg-white overflow-hidden">
+      <div className="rounded-lg border border-border bg-surface overflow-hidden" aria-hidden="true">
         <TableSkeleton rows={7} columns={5} />
       </div>
     </div>

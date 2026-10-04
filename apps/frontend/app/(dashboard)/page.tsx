@@ -1,330 +1,448 @@
-import { serverFetch } from '@/lib/api/server';
+import { Suspense } from 'react';
+import Link from 'next/link';
 import { cookies } from 'next/headers';
 import {
-  Users, IndianRupee, Bell, AlertTriangle, Calendar,
-  GraduationCap, Clock, ArrowUpRight, ClipboardList,
+  ArrowUpRight,
+  Bell,
+  Building2,
+  Calendar,
+  ClipboardList,
+  Clock3,
+  GraduationCap,
+  IndianRupee,
+  Users,
 } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { KpiCard } from '@/components/ui/kpi-card';
-import Link from 'next/link';
-import { cn } from '@/lib/utils';
 
-// ── Greeting helper ──────────────────────────────────────────────────────
+import { serverFetch } from '@/lib/api/server';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
+import { EmptyState, ErrorState, LoadingState } from '@/components/ui/state-patterns';
+import { PageHeader } from '@/components/ui/page-header';
+import { Skeleton } from '@/components/ui/skeleton';
 
 function getGreeting(): string {
-  const h = new Date().getHours();
-  if (h < 12) return 'Good morning';
-  if (h < 17) return 'Good afternoon';
+  const hour = new Date().getHours();
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
   return 'Good evening';
 }
 
-// ── Section Header ────────────────────────────────────────────────────────
-function SectionTitle({ children }: { children: React.ReactNode }) {
-  return (
-    <h2 className="text-sm font-semibold text-slate-700 mb-3">{children}</h2>
-  );
+function formatDate(value: string | Date, options?: Intl.DateTimeFormatOptions): string {
+  return new Intl.DateTimeFormat('en-IN', options ?? {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(new Date(value));
 }
 
-// ── Main Dashboard ─────────────────────────────────────────────────────────
-export default async function DashboardPage() {
-  const cookieStore = await cookies();
-  const activeBranchId = cookieStore.get('activeBranchId')?.value;
+function formatTime(value?: string): string {
+  return value?.slice(0, 5) ?? '—';
+}
 
-  const today = new Date().toLocaleDateString('en-IN', {
-    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
-  });
+function audienceLabel(audience?: string): string {
+  const labels: Record<string, string> = {
+    ALL: 'Everyone',
+    STUDENTS: 'Students',
+    FACULTY: 'Faculty',
+    STAFF: 'Staff',
+  };
+  return labels[audience ?? ''] ?? audience ?? 'Notice';
+}
 
-  if (!activeBranchId) {
-    return <div className="p-8 text-center text-slate-500">Please select a branch to view the dashboard.</div>;
-  }
-
-  let data;
-  try {
-    data = await serverFetch(`/reports/kpis?branchId=${activeBranchId}`, {
-      next: { tags: ['dashboard-kpis', activeBranchId], revalidate: 60 }
-    });
-  } catch (err) {
-    return (
-      <div className="flex flex-col items-center justify-center py-20 text-center">
-        <div className="h-12 w-12 rounded-xl bg-red-50 flex items-center justify-center mb-4">
-          <AlertTriangle className="h-6 w-6 text-red-400" />
-        </div>
-        <h3 className="text-sm font-semibold text-slate-900 mb-1">Failed to load dashboard</h3>
-        <p className="text-sm text-slate-500 mb-4">There was an error fetching the data.</p>
-      </div>
-    );
-  }
-
-  const { realtime } = data ?? {};
-
+function DashboardLoading() {
   return (
-    <div className="flex flex-col gap-6">
-
-      {/* Page Header — greeting + date */}
-      <div className="flex items-end justify-between">
-        <div>
-          <h1 className="text-[1.125rem] font-semibold text-slate-900 leading-tight">
-            {getGreeting()} 👋
-          </h1>
-          <p className="text-sm text-slate-500 mt-0.5">{today}</p>
-        </div>
+    <div className="flex flex-col gap-8" role="status" aria-live="polite" aria-busy="true">
+      <div className="space-y-2">
+        <Skeleton className="h-7 w-44" />
+        <Skeleton className="h-4 w-64" />
       </div>
-
-      {/* KPI Cards */}
-      <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
-        <KpiCard
-          title="Total Students"
-          value={realtime?.totalStudents ?? 0}
-          description="Currently enrolled"
-          icon={Users}
-          accentColor="bg-indigo-50 text-indigo-600"
-        />
-        <KpiCard
-          title="Active Leads"
-          value={realtime?.activeLeads ?? 0}
-          description="New & contacted"
-          icon={GraduationCap}
-          accentColor="bg-sky-50 text-sky-600"
-        />
-        <KpiCard
-          title="Revenue This Month"
-          value={`₹${((realtime?.revenueThisMonth ?? 0)).toLocaleString('en-IN')}`}
-          description="From paid fee invoices"
-          icon={IndianRupee}
-          accentColor="bg-emerald-50 text-emerald-600"
-        />
-        <KpiCard
-          title="Today's Classes"
-          value={realtime?.todayClasses?.length ?? 0}
-          description="Scheduled sessions"
-          icon={Calendar}
-          accentColor="bg-amber-50 text-amber-600"
-        />
-      </div>
-
-      {/* Main Grid */}
-      <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-7">
-
-        {/* ── LEFT (4/7) ── */}
-        <div className="flex flex-col gap-6 lg:col-span-4">
-
-          {/* Today's Schedule */}
-          <Card className="shadow-[0_1px_3px_rgba(0,0,0,0.06)]">
-            <CardHeader className="pb-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <CardTitle className="text-sm font-semibold text-slate-800">Today's Schedule</CardTitle>
-                  <CardDescription className="text-xs mt-0.5">Timetable sessions for today</CardDescription>
-                </div>
-                <Link href="/timetable" className="text-xs text-indigo-600 hover:underline flex items-center gap-0.5 font-medium">
-                  View all <ArrowUpRight className="h-3 w-3" />
-                </Link>
-              </div>
+      <LoadingState type="card" count={4} />
+      <div className="grid gap-5 lg:grid-cols-12">
+        {Array.from({ length: 4 }).map((_, index) => (
+          <Card key={index} className={index === 0 ? 'lg:col-span-7' : index === 1 ? 'lg:col-span-5' : 'lg:col-span-6'}>
+            <CardHeader className="space-y-2">
+              <Skeleton className="h-5 w-36" />
+              <Skeleton className="h-4 w-52" />
             </CardHeader>
-            <CardContent className="space-y-2">
-              {realtime?.todayClasses && realtime.todayClasses.length > 0 ? (
-                realtime.todayClasses.map((session: any) => (
-                  <div
-                    key={session.id}
-                    className="flex items-center gap-3 p-3 rounded-lg border border-slate-100 bg-slate-50/60 hover:bg-slate-100/60 transition-colors"
-                  >
-                    <div className="flex flex-col items-center justify-center bg-indigo-50 text-indigo-700 p-2 rounded-lg w-16 shrink-0 text-center">
-                      <Clock className="h-3.5 w-3.5 mb-0.5" />
-                      <span className="text-xs font-semibold">{session.startTime?.slice(0, 5)}</span>
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <h4 className="font-medium text-sm text-slate-900 truncate">{session.batch?.name}</h4>
-                      <p className="text-xs text-slate-500 truncate">
-                        {session.teacher?.firstName} {session.teacher?.lastName}
-                      </p>
-                    </div>
-                    <Badge variant="outline" className="text-[11px] shrink-0">
-                      {session.room?.name ?? 'No Room'}
-                    </Badge>
-                  </div>
-                ))
-              ) : (
-                <div className="flex flex-col items-center py-8 text-center">
-                  <Calendar className="h-8 w-8 text-slate-300 mb-2" />
-                  <p className="text-sm text-slate-500 font-medium">No classes today</p>
-                  <p className="text-xs text-slate-400 mt-0.5">Enjoy your free day!</p>
-                </div>
-              )}
+            <CardContent className="space-y-3">
+              {Array.from({ length: index === 0 ? 4 : 3 }).map((__, row) => (
+                <Skeleton key={row} className="h-12 w-full" />
+              ))}
             </CardContent>
           </Card>
-
-          {/* Upcoming Exams */}
-          <Card className="shadow-[0_1px_3px_rgba(0,0,0,0.06)]">
-            <CardHeader className="pb-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <CardTitle className="text-sm font-semibold text-slate-800">Upcoming Exams</CardTitle>
-                  <CardDescription className="text-xs mt-0.5">Next 3 scheduled exams</CardDescription>
-                </div>
-                <Link href="/exams" className="text-xs text-indigo-600 hover:underline flex items-center gap-0.5 font-medium">
-                  View all <ArrowUpRight className="h-3 w-3" />
-                </Link>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              {realtime?.upcomingExams && realtime.upcomingExams.length > 0 ? (
-                realtime.upcomingExams.map((exam: any) => (
-                  <div
-                    key={exam.id}
-                    className="flex items-center justify-between p-3 rounded-lg border border-slate-100 hover:bg-slate-50 transition-colors"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <h4 className="font-medium text-sm text-slate-900 truncate">{exam.name}</h4>
-                      <p className="text-xs text-slate-500">
-                        {new Date(exam.examDate).toLocaleDateString('en-IN', {
-                          day: 'numeric', month: 'short', year: 'numeric'
-                        })}
-                      </p>
-                    </div>
-                    <Badge variant="info" className="ml-3 shrink-0">{exam.batch?.name}</Badge>
-                  </div>
-                ))
-              ) : (
-                <div className="flex flex-col items-center py-8 text-center">
-                  <ClipboardList className="h-8 w-8 text-slate-300 mb-2" />
-                  <p className="text-sm text-slate-500 font-medium">No upcoming exams</p>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    <Link href="/exams" className="text-indigo-600 hover:underline">Schedule one →</Link>
-                  </p>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </div>
-
-        {/* ── RIGHT (3/7) ── */}
-        <div className="flex flex-col gap-6 lg:col-span-3">
-
-          {/* Pending Fee Alerts */}
-          <Card className="border-red-100 shadow-[0_1px_3px_rgba(0,0,0,0.06)]">
-            <CardHeader className="pb-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <CardTitle className="text-sm font-semibold text-red-700 flex items-center gap-1.5">
-                    <AlertTriangle className="h-4 w-4" />
-                    Pending Fee Alerts
-                  </CardTitle>
-                  <CardDescription className="text-xs text-red-500/80 mt-0.5">
-                    Highest overdue invoices
-                  </CardDescription>
-                </div>
-                <Link href="/fees" className="text-xs text-red-600 hover:underline flex items-center gap-0.5 font-medium">
-                  View all <ArrowUpRight className="h-3 w-3" />
-                </Link>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-0">
-              {realtime?.pendingFees && realtime.pendingFees.length > 0 ? (
-                realtime.pendingFees.map((fee: any) => (
-                  <div
-                    key={fee.id}
-                    className="flex items-center justify-between py-2.5 border-b border-slate-100 last:border-0"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <Link
-                        href={`/students/${fee.studentId}`}
-                        className="font-medium text-sm text-slate-900 hover:text-indigo-600 transition-colors truncate block"
-                      >
-                        {fee.student?.firstName} {fee.student?.lastName}
-                      </Link>
-                      <p className="text-[11px] text-slate-400">
-                        Due: {new Date(fee.dueDate).toLocaleDateString('en-IN')}
-                      </p>
-                    </div>
-                    <span className="font-semibold text-sm text-red-600 ml-3 shrink-0">
-                      ₹{(fee.amount / 100).toLocaleString('en-IN')}
-                    </span>
-                  </div>
-                ))
-              ) : (
-                <div className="flex flex-col items-center py-6 text-center">
-                  <div className="h-8 w-8 rounded-full bg-emerald-50 flex items-center justify-center mb-2">
-                    <IndianRupee className="h-4 w-4 text-emerald-500" />
-                  </div>
-                  <p className="text-sm text-slate-500 font-medium">All fees cleared!</p>
-                  <p className="text-xs text-slate-400">No pending overdue invoices.</p>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* Recent Admissions */}
-          <Card className="shadow-[0_1px_3px_rgba(0,0,0,0.06)]">
-            <CardHeader className="pb-3">
-              <div className="flex items-center justify-between">
-                <CardTitle className="text-sm font-semibold text-slate-800 flex items-center gap-1.5">
-                  <GraduationCap className="h-4 w-4 text-slate-400" />
-                  Recent Admissions
-                </CardTitle>
-                <Link href="/students" className="text-xs text-indigo-600 hover:underline flex items-center gap-0.5 font-medium">
-                  View all <ArrowUpRight className="h-3 w-3" />
-                </Link>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-0">
-              {realtime?.recentAdmissions && realtime.recentAdmissions.length > 0 ? (
-                realtime.recentAdmissions.map((student: any) => (
-                  <div key={student.id} className="flex items-center justify-between py-2.5 border-b border-slate-100 last:border-0">
-                    <div className="min-w-0 flex-1">
-                      <Link
-                        href={`/students/${student.id}`}
-                        className="font-medium text-sm text-slate-900 hover:text-indigo-600 transition-colors truncate block"
-                      >
-                        {student.firstName} {student.lastName}
-                      </Link>
-                      <p className="text-[11px] text-slate-400 font-mono">{student.enrollmentNumber}</p>
-                    </div>
-                    <Badge variant="secondary" className="ml-3 shrink-0 text-[10px]">
-                      {student.enrollments?.[0]?.batch?.name ?? 'No Batch'}
-                    </Badge>
-                  </div>
-                ))
-              ) : (
-                <div className="flex flex-col items-center py-6 text-center">
-                  <GraduationCap className="h-8 w-8 text-slate-300 mb-2" />
-                  <p className="text-sm text-slate-500 font-medium">No recent admissions</p>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* Notice Board */}
-          <Card className="shadow-[0_1px_3px_rgba(0,0,0,0.06)]">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-semibold text-slate-800 flex items-center gap-1.5">
-                <Bell className="h-4 w-4 text-amber-500" />
-                Notice Board
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              {realtime?.recentNotices && realtime.recentNotices.length > 0 ? (
-                realtime.recentNotices.map((notice: any) => (
-                  <div
-                    key={notice.id}
-                    className="p-3 rounded-lg border border-amber-100 bg-amber-50/50"
-                  >
-                    <h4 className="font-medium text-sm text-slate-800">{notice.title}</h4>
-                    <p className="text-xs text-slate-500 mt-0.5 line-clamp-2">{notice.body}</p>
-                  </div>
-                ))
-              ) : (
-                <div className="flex flex-col items-center py-6 text-center">
-                  <Bell className="h-8 w-8 text-slate-300 mb-2" />
-                  <p className="text-sm text-slate-500 font-medium">No active notices</p>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </div>
+        ))}
       </div>
     </div>
   );
 }
 
+function SectionHeading({
+  title,
+  description,
+  href,
+  hrefLabel = 'View all',
+  headingId,
+}: {
+  title: string;
+  description?: string;
+  href?: string;
+  hrefLabel?: string;
+  headingId?: string;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-4">
+      <div className="min-w-0">
+        <h2 id={headingId} className="text-base font-semibold text-foreground">{title}</h2>
+        {description && <p className="mt-1 text-xs text-content-muted">{description}</p>}
+      </div>
+      {href && (
+        <Link
+          href={href}
+          className="inline-flex shrink-0 items-center gap-1 rounded-md text-xs font-medium text-primary transition-colors hover:text-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        >
+          {hrefLabel}
+          <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </Link>
+      )}
+    </div>
+  );
+}
 
+async function DashboardData({ activeBranchId }: { activeBranchId: string }) {
+  let data: any;
+
+  try {
+    data = await serverFetch(`/reports/kpis?branchId=${activeBranchId}`, {
+      next: { tags: ['dashboard-kpis', activeBranchId], revalidate: 60 },
+    });
+  } catch {
+    return (
+      <ErrorState
+        title="Dashboard unavailable"
+        description="There was an error fetching the current branch dashboard."
+      />
+    );
+  }
+
+  const realtime = data?.realtime;
+  const todayLabel = new Date().toLocaleDateString('en-IN', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+
+  return (
+    <div className="flex flex-col gap-8">
+      <PageHeader
+        title={getGreeting()}
+        description={`Operational snapshot for ${todayLabel}`}
+      />
+
+      <section aria-labelledby="dashboard-kpis-heading" className="flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-3">
+          <h2 id="dashboard-kpis-heading" className="text-sm font-semibold text-foreground">
+            Institute overview
+          </h2>
+          <span className="text-xs text-content-muted">Current branch</span>
+        </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {[
+            {
+              title: 'Total students',
+              value: realtime?.totalStudents ?? 0,
+              description: 'Currently enrolled',
+              icon: Users,
+              accent: 'bg-primary-subtle text-primary-hover',
+            },
+            {
+              title: 'Active leads',
+              value: realtime?.activeLeads ?? 0,
+              description: 'New and contacted',
+              icon: GraduationCap,
+              accent: 'bg-info-subtle text-info',
+            },
+            {
+              title: 'Revenue this month',
+              value: formatCurrencyFromPaise(realtime?.revenueThisMonth),
+              description: 'Paid fee invoices',
+              icon: IndianRupee,
+              accent: 'bg-success-subtle text-success',
+            },
+            {
+              title: 'Classes today',
+              value: realtime?.todayClasses?.length ?? 0,
+              description: 'Scheduled sessions',
+              icon: Calendar,
+              accent: 'bg-warning-subtle text-warning',
+            },
+          ].map(({ title, value, description, icon: Icon, accent }) => (
+            <Card key={title} className="shadow-xs">
+              <CardContent className="p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-content-muted">{title}</p>
+                    <p className="numeric mt-3 truncate text-2xl font-semibold tracking-tight text-foreground">{value}</p>
+                    <p className="mt-1 text-xs text-content-muted">{description}</p>
+                  </div>
+                  <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-md ${accent}`}>
+                    <Icon className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      </section>
+
+      <section aria-labelledby="dashboard-operations-heading" className="flex flex-col gap-3">
+        <div>
+          <h2 id="dashboard-operations-heading" className="text-sm font-semibold text-foreground">
+            Today and upcoming
+          </h2>
+          <p className="mt-1 text-xs text-content-muted">The next items that may need attention.</p>
+        </div>
+
+        <div className="grid gap-5 lg:grid-cols-12">
+          <Card className="lg:col-span-7">
+            <CardHeader>
+              <SectionHeading
+                title={"Today's schedule"}
+                description="Timetable sessions scheduled for today"
+                href="/timetable"
+              />
+            </CardHeader>
+            <CardContent className="pt-0">
+              {realtime?.todayClasses?.length ? (
+                <div className="divide-y divide-border">
+                  {realtime.todayClasses.map((session: any) => (
+                    <div key={session.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 py-3 first:pt-0 last:pb-0">
+                      <div className="flex min-w-[4.5rem] flex-col items-center rounded-md border border-primary/20 bg-primary-subtle px-2 py-1.5 text-center">
+                        <Clock3 className="mb-0.5 h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                        <span className="numeric text-xs font-semibold text-primary-hover">
+                          {formatTime(session.startTime)}
+                        </span>
+                        {session.endTime && (
+                          <span className="numeric text-[10px] text-content-muted">to {formatTime(session.endTime)}</span>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-foreground">{session.batch?.name ?? 'Unnamed batch'}</p>
+                        <p className="mt-0.5 truncate text-xs text-content-muted">
+                          {session.teacher?.firstName} {session.teacher?.lastName}
+                        </p>
+                      </div>
+                      <Badge variant="outline" className="max-w-[8rem] truncate text-[11px]">
+                        {session.room?.name ?? 'No room'}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  icon={Calendar}
+                  title="No classes today"
+                  description="There are no timetable sessions scheduled for this branch today."
+                  className="border-0 bg-transparent py-8"
+                />
+              )}
+            </CardContent>
+          </Card>
+
+          <Card className="border-destructive/20 lg:col-span-5">
+            <CardHeader>
+              <SectionHeading
+                title="Outstanding fees"
+                description="Pending invoices ordered by amount"
+                href="/fees"
+              />
+            </CardHeader>
+            <CardContent className="pt-0">
+              {realtime?.pendingFees?.length ? (
+                <div className="divide-y divide-border">
+                  {realtime.pendingFees.map((fee: any) => (
+                    <div key={fee.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-foreground">
+                          {fee.student?.firstName} {fee.student?.lastName}
+                        </p>
+                        <p className="mt-0.5 text-xs text-content-muted">
+                          Due {formatDate(fee.dueDate)}
+                        </p>
+                      </div>
+                      <span className="numeric shrink-0 text-sm font-semibold text-destructive">
+                        {formatCurrencyFromPaise(fee.amount)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  icon={IndianRupee}
+                  title="No outstanding fees"
+                  description="No pending fee invoices were returned for this branch."
+                  className="border-0 bg-transparent py-8"
+                />
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      </section>
+
+      <section aria-labelledby="dashboard-follow-up-heading" className="flex flex-col gap-3">
+        <div>
+          <h2 id="dashboard-follow-up-heading" className="text-sm font-semibold text-foreground">
+            Follow-up queue
+          </h2>
+          <p className="mt-1 text-xs text-content-muted">Recent records and scheduled academic activity.</p>
+        </div>
+
+        <div className="grid gap-5 lg:grid-cols-12">
+          <Card className="lg:col-span-5">
+            <CardHeader>
+              <SectionHeading
+                title="Recent admissions"
+                description="Most recently admitted students"
+                href="/students"
+              />
+            </CardHeader>
+            <CardContent className="pt-0">
+              {realtime?.recentAdmissions?.length ? (
+                <div className="divide-y divide-border">
+                  {realtime.recentAdmissions.map((student: any) => (
+                    <div key={student.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                      <div className="min-w-0">
+                        <Link
+                          href={`/students/${student.id}`}
+                          className="block truncate text-sm font-medium text-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        >
+                          {student.firstName} {student.lastName}
+                        </Link>
+                      </div>
+                      <div className="flex shrink-0 flex-col items-end gap-1">
+                        <Badge variant="secondary" className="max-w-[7rem] truncate text-[10px]">
+                          {student.enrollments?.[0]?.batch?.name ?? 'No batch'}
+                        </Badge>
+                        {student.admissionDate && (
+                          <time className="text-[10px] text-content-subtle" dateTime={student.admissionDate}>
+                            {formatDate(student.admissionDate)}
+                          </time>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  icon={GraduationCap}
+                  title="No recent admissions"
+                  description="Newly admitted students will appear here."
+                  className="border-0 bg-transparent py-8"
+                />
+              )}
+            </CardContent>
+          </Card>
+
+          <Card className="lg:col-span-7">
+            <CardHeader>
+              <SectionHeading
+                title="Upcoming exams"
+                description="Next scheduled exams"
+                href="/exams"
+              />
+            </CardHeader>
+            <CardContent className="pt-0">
+              {realtime?.upcomingExams?.length ? (
+                <div className="divide-y divide-border">
+                  {realtime.upcomingExams.map((exam: any) => (
+                    <div key={exam.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-foreground">{exam.name}</p>
+                        <time className="mt-0.5 block text-xs text-content-muted" dateTime={exam.examDate}>
+                          {formatDate(exam.examDate)}
+                        </time>
+                      </div>
+                      <Badge variant="info" className="max-w-[9rem] shrink-0 truncate text-[10px]">
+                        {exam.batch?.name ?? 'No batch'}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  icon={ClipboardList}
+                  title="No upcoming exams"
+                  description="Scheduled exams will appear here when available."
+                  className="border-0 bg-transparent py-8"
+                />
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      </section>
+
+      <section aria-labelledby="dashboard-notices-heading">
+        <Card>
+          <CardHeader>
+            <SectionHeading
+              headingId="dashboard-notices-heading"
+              title="Notice board"
+              description="Recent notices for this branch"
+            />
+          </CardHeader>
+          <CardContent className="pt-0">
+            {realtime?.recentNotices?.length ? (
+              <div className="grid gap-3 md:grid-cols-3">
+                {realtime.recentNotices.map((notice: any) => (
+                  <article key={notice.id} className="border-l-2 border-info pl-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <h3 className="min-w-0 text-sm font-medium text-foreground">{notice.title}</h3>
+                      <Badge variant="secondary" className="shrink-0 text-[10px]">
+                        {audienceLabel(notice.audience)}
+                      </Badge>
+                    </div>
+                    <p className="mt-1 line-clamp-3 text-xs leading-relaxed text-content-muted">{notice.body}</p>
+                    {notice.publishedAt && (
+                      <time className="mt-2 block text-[10px] text-content-subtle" dateTime={notice.publishedAt}>
+                        Published {formatDate(notice.publishedAt)}
+                      </time>
+                    )}
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <EmptyState
+                icon={Bell}
+                title="No active notices"
+                description="Branch notices will appear here when published."
+                className="border-0 bg-transparent py-8"
+              />
+            )}
+          </CardContent>
+        </Card>
+      </section>
+    </div>
+  );
+}
+
+export default async function DashboardPage() {
+  const cookieStore = await cookies();
+  const activeBranchId = cookieStore.get('activeBranchId')?.value;
+
+  if (!activeBranchId) {
+    return (
+      <EmptyState
+        icon={Building2}
+        title="Select a branch"
+        description="Choose an active branch from the application shell to view its dashboard."
+      />
+    );
+  }
+
+  return (
+    <Suspense fallback={<DashboardLoading />}>
+      <DashboardData activeBranchId={activeBranchId} />
+    </Suspense>
+  );
+}

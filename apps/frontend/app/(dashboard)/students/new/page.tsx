@@ -9,7 +9,6 @@ import { CreateStudentSchema, type CreateStudentDto } from '@nkc/shared-types';
 import { apiClient } from '@/lib/api/client';
 import { useAuthStore } from '@/store/auth-store';
 import { CheckCircle2, ChevronRight, GraduationCap, User, Users, FileText, Upload, Trash2 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -19,6 +18,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { MultiSelect } from '@/components/ui/multi-select';
 import { Loading } from '@/components/ui/loading';
 import { toast } from 'sonner';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 
 const STEPS = [
   { id: 1, name: 'Personal Details', icon: User },
@@ -100,64 +100,68 @@ function NewStudentPageContent() {
     try {
       setIsUploading(true);
 
-      let photoUrl = '';
-      if (photoFile) {
-        const fileExt = photoFile.name.split('.').pop();
-        const fileName = `photo-${Date.now()}.${fileExt}`;
-        const filePath = `students/temp-photos/${fileName}`; // Will be associated later, or we can just use a unique ID
-
-        const { error: photoUploadError } = await supabase.storage
-          .from('documents')
-          .upload(filePath, photoFile);
-
-        if (photoUploadError) throw photoUploadError;
-
-        const { data: { publicUrl } } = supabase.storage
-          .from('documents')
-          .getPublicUrl(filePath);
-          
-        photoUrl = publicUrl;
-      }
-
-      // Create Student
+      // Create Student first (without photoUrl, will patch later)
       const res = await apiClient.post<{ id: string }>('/students', {
         ...data,
-        photoUrl: photoUrl || undefined,
         leadId: leadId || undefined,
       });
       const studentId = res.data.id;
+
+      // Upload Photo if present
+      if (photoFile) {
+        try {
+          const intentRes = await apiClient.post<{ uploadUrl: string; fileKey: string }>(`/students/${studentId}/photo/upload-intent`, {
+            mimeType: photoFile.type,
+            sizeBytes: photoFile.size,
+          });
+
+          const { uploadUrl, fileKey } = intentRes.data;
+
+          const uploadRes = await fetch(uploadUrl, {
+            method: 'PUT',
+            body: photoFile,
+            headers: { 'Content-Type': photoFile.type },
+          });
+
+          if (!uploadRes.ok) throw new Error('Failed to upload photo');
+
+          // Patch student with the photo key
+          await apiClient.patch(`/students/${studentId}`, {
+            photoUrl: fileKey
+          });
+        } catch (e) {
+          console.error('Failed to upload photo:', e);
+          toast.error('Student created, but photo upload failed.');
+        }
+      }
 
       // Upload Documents
       if (documents.length > 0) {
         await Promise.all(documents.map(async (doc) => {
           try {
-            const fileExt = doc.file.name.split('.').pop();
-            const fileName = `${Date.now()}-${Math.random().toString(36).substring(7)}.${fileExt}`;
-            const filePath = `students/${studentId}/docs/${fileName}`;
-
-            // Upload directly to Supabase
-            const { error: uploadError } = await supabase.storage
-              .from('documents')
-              .upload(filePath, doc.file);
-
-            if (uploadError) throw uploadError;
-
-            // Get public URL
-            const { data: { publicUrl } } = supabase.storage
-              .from('documents')
-              .getPublicUrl(filePath);
-
-            // Save document metadata in backend
-            await apiClient.post(`/students/${studentId}/documents`, {
-              fileName: `${doc.name} - ${doc.file.name}`,
+            const intentRes = await apiClient.post<{ uploadUrl: string; fileKey: string }>(`/students/${studentId}/documents/upload-intent`, {
+              fileName: doc.file.name,
               mimeType: doc.file.type,
               sizeBytes: doc.file.size,
-              fileUrl: publicUrl,
-              fileKey: filePath
+            });
+
+            const { uploadUrl, fileKey } = intentRes.data;
+
+            const uploadRes = await fetch(uploadUrl, {
+              method: 'PUT',
+              body: doc.file,
+              headers: { 'Content-Type': doc.file.type },
+            });
+
+            if (!uploadRes.ok) throw new Error('Failed to upload document');
+
+            await apiClient.post(`/students/${studentId}/documents/confirm`, {
+              fileKey,
+              documentType: doc.name,
             });
           } catch (e) {
             console.error(`Failed to upload ${doc.name}:`, e);
-            throw new Error(`Failed to upload document ${doc.name}. Ensure Supabase RLS allows inserts.`);
+            throw new Error(`Failed to upload document ${doc.name}.`);
           }
         }));
       }
@@ -278,13 +282,13 @@ function NewStudentPageContent() {
                   </div>
                   
                   <div className="space-y-2">
-                    <Label>Gender</Label>
+                    <Label htmlFor="gender">Gender</Label>
                     <Controller
                       control={form.control}
                       name="gender"
                       render={({ field }) => (
                         <Select onValueChange={field.onChange} defaultValue={field.value}>
-                          <SelectTrigger className="bg-white dark:bg-slate-950">
+                          <SelectTrigger id="gender" className="bg-white dark:bg-slate-950">
                             <SelectValue placeholder="Select gender" />
                           </SelectTrigger>
                           <SelectContent>
@@ -298,13 +302,13 @@ function NewStudentPageContent() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label>Blood Group</Label>
+                    <Label htmlFor="bloodGroup">Blood Group</Label>
                     <Controller
                       control={form.control}
                       name="bloodGroup"
                       render={({ field }) => (
                         <Select onValueChange={field.onChange} defaultValue={field.value}>
-                          <SelectTrigger className="bg-white dark:bg-slate-950">
+                          <SelectTrigger id="bloodGroup" className="bg-white dark:bg-slate-950">
                             <SelectValue placeholder="Select blood group" />
                           </SelectTrigger>
                           <SelectContent>
@@ -405,7 +409,7 @@ function NewStudentPageContent() {
                       name="batchId"
                       render={({ field }) => (
                         <Select onValueChange={field.onChange} defaultValue={field.value}>
-                          <SelectTrigger className="bg-white dark:bg-slate-950">
+                          <SelectTrigger id="batchId" className="bg-white dark:bg-slate-950">
                             <SelectValue placeholder="Select an academic batch" />
                           </SelectTrigger>
                           <SelectContent>
@@ -475,13 +479,13 @@ function NewStudentPageContent() {
                   />
 
                   <div className="space-y-2">
-                    <Label>Payment Type</Label>
+                    <Label htmlFor="paymentType">Payment Type</Label>
                     <Controller
                       control={form.control}
                       name="paymentType"
                       render={({ field }) => (
                         <Select onValueChange={field.onChange} defaultValue={field.value}>
-                          <SelectTrigger className="bg-white dark:bg-slate-950">
+                          <SelectTrigger id="paymentType" className="bg-white dark:bg-slate-950">
                             <SelectValue placeholder="Select payment type" />
                           </SelectTrigger>
                           <SelectContent>
@@ -495,14 +499,15 @@ function NewStudentPageContent() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label>Applicable Fee Structures (Required)</Label>
+                  <Label htmlFor="feeStructureIds">Applicable Fee Structures (Required)</Label>
                   <Controller
                     control={form.control}
                     name="feeStructureIds"
                     render={({ field }) => (
                       <MultiSelect
+                        id="feeStructureIds"
                         options={feeStructures.map(f => ({
-                          label: `${f.name} (Rs. ${(f.totalAmount/100).toLocaleString()})`,
+                          label: `${f.name} (${formatCurrencyFromPaise(f.totalAmount)})`,
                           value: f.id
                         }))}
                         onChange={field.onChange}
@@ -552,9 +557,9 @@ function NewStudentPageContent() {
                   
                   <div className="flex gap-4 items-end">
                     <div className="space-y-2 flex-1">
-                      <Label>Document Type</Label>
+                      <Label htmlFor="documentType">Document Type</Label>
                       <Select value={currentDocType} onValueChange={setCurrentDocType}>
-                        <SelectTrigger className="bg-white dark:bg-slate-950">
+                        <SelectTrigger id="documentType" className="bg-white dark:bg-slate-950">
                           <SelectValue placeholder="Select type" />
                         </SelectTrigger>
                         <SelectContent>

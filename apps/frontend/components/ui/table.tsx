@@ -5,7 +5,7 @@ const Table = React.forwardRef<
   HTMLTableElement,
   React.HTMLAttributes<HTMLTableElement>
 >(({ className, ...props }, ref) => (
-  <div className="relative w-full overflow-auto">
+    <div className="relative w-full overflow-x-auto overscroll-x-contain">
     <table
       ref={ref}
       className={cn("w-full caption-bottom text-sm", className)}
@@ -21,7 +21,7 @@ const TableHeader = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <thead
     ref={ref}
-    className={cn("bg-slate-50/80 border-b border-slate-200 [&_tr]:border-b-0", className)}
+    className={cn("border-b border-border bg-surface-muted [&_tr]:border-b-0", className)}
     {...props}
   />
 ))
@@ -46,7 +46,7 @@ const TableFooter = React.forwardRef<
   <tfoot
     ref={ref}
     className={cn(
-      "border-t border-slate-200 bg-slate-50 font-medium [&>tr]:last:border-b-0",
+      "border-t border-border bg-surface-muted font-medium [&>tr]:last:border-b-0",
       className
     )}
     {...props}
@@ -62,9 +62,9 @@ const TableRow = React.forwardRef<
     ref={ref}
     className={cn(
       // Border + hover + selected state
-      "border-b border-slate-100 transition-colors duration-100",
-      "hover:bg-slate-50/70",
-      "data-[state=selected]:bg-indigo-50/60 data-[state=selected]:border-indigo-100",
+      "border-b border-border transition-colors duration-100",
+      "hover:bg-surface-muted",
+      "data-[state=selected]:bg-primary-subtle data-[state=selected]:border-primary/20",
       className
     )}
     {...props}
@@ -81,7 +81,7 @@ const TableHead = React.forwardRef<
     scope="col"    /* WCAG: identifies this as a column header */
     className={cn(
       "h-10 px-4 text-left align-middle",
-      "text-[11px] font-semibold uppercase tracking-wider text-slate-500",
+      "text-[11px] font-semibold uppercase tracking-wider text-content-muted",
       "[&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px]",
       className
     )}
@@ -97,7 +97,7 @@ const TableCell = React.forwardRef<
   <td
     ref={ref}
     className={cn(
-      "px-4 py-3 align-middle text-sm text-slate-700",
+      "px-4 py-3 align-middle text-sm text-foreground",
       "[&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px]",
       className
     )}

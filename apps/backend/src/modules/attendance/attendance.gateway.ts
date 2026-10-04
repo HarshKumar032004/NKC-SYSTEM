@@ -26,7 +26,7 @@ export class AttendanceGateway implements OnGatewayConnection, OnGatewayDisconne
       // Extract token from handshake auth or headers
       const token = client.handshake.auth?.token || client.handshake.headers?.authorization?.split(' ')[1];
       if (!token) {
-        client.disconnect();
+        this.disconnectWithCode(client, 4001, 'Unauthorized: No token provided');
         return;
       }
       
@@ -35,7 +35,21 @@ export class AttendanceGateway implements OnGatewayConnection, OnGatewayDisconne
       (client as any).user = payload;
       
     } catch (err) {
-      client.disconnect();
+      this.disconnectWithCode(client, 4001, 'Unauthorized: Invalid token');
+    }
+  }
+
+  private disconnectWithCode(client: Socket, code: number, reason: string) {
+    // If using native websocket transport, try to send standard close code
+    if (client.conn && typeof (client.conn as any).close === 'function') {
+      try {
+        (client.conn as any).close(code, reason);
+      } catch (e) {
+        client.disconnect(true);
+      }
+    } else {
+      client.emit('error', reason);
+      client.disconnect(true);
     }
   }
 

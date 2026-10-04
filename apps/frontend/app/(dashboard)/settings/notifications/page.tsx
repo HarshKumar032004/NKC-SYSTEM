@@ -83,6 +83,7 @@ export default function NotificationSettingsPage() {
         {/* Template Editor */}
         <div className="col-span-2">
           {selectedTemplate ? (
+            <>
             <Card>
               <CardHeader>
                 <CardTitle className="text-lg flex justify-between items-center">
@@ -147,12 +148,17 @@ export default function NotificationSettingsPage() {
                 {isEditing && (
                   <div className="flex justify-end gap-2 pt-4 border-t">
                     <Button variant="ghost" onClick={() => setIsEditing(false)}>Cancel</Button>
-                    <Button onClick={() => { toast.success('Saved successfully'); setIsEditing(false); }}>Save Changes</Button>
+                    <Button disabled onClick={() => { setIsEditing(false); }}>Save Changes (Not Implemented)</Button>
                   </div>
                 )}
 
               </CardContent>
             </Card>
+            
+            <div className="mt-4 p-4 border border-amber-200 bg-amber-50 rounded-lg text-sm text-amber-800">
+              <strong>Backend Limitation:</strong> The Notification Templating API is not yet implemented. This interface is currently a read-only structural placeholder.
+            </div>
+            </>
           ) : (
             <div className="h-full flex items-center justify-center border rounded-lg border-dashed text-slate-500">
               Select a template to view details

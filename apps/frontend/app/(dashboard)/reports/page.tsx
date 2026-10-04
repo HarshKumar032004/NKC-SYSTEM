@@ -1,6 +1,5 @@
 'use client';
 
-import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '@/lib/api/client';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -9,25 +8,20 @@ import { BarChart, DonutChart, LineChart } from '@tremor/react';
 import { DownloadCloud, TrendingUp, Users, CheckCircle, Activity, BarChart2, PieChart, TrendingUp as TrendingUpIcon } from 'lucide-react';
 import { LoadingState, EmptyState, ErrorState } from '@/components/ui/state-patterns';
 import { toast } from 'sonner';
+import { useAuthStore } from '@/store/auth-store';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 
 export default function ReportsDashboard() {
-  const [exporting, setExporting] = useState<string | null>(null);
+  const activeBranchId = useAuthStore(s => s.activeBranchId);
 
   const { data: kpis, isLoading, isError, refetch } = useQuery({
-    queryKey: ['dashboard-kpis'],
-    queryFn: async () => (await apiClient.get('/reports/kpis')).data,
+    queryKey: ['dashboard-kpis', activeBranchId],
+    queryFn: async () => (await apiClient.get('/reports/kpis', { params: { branchId: activeBranchId } })).data,
+    enabled: !!activeBranchId,
   });
 
-  const handleExport = async (type: string) => {
-    setExporting(type);
-    try {
-      await apiClient.post('/reports/export', { type });
-      // The socket notification will handle the download link
-    } catch (err: any) {
-      toast.error(err.response?.data?.message || 'Export failed');
-    } finally {
-      setExporting(null);
-    }
+  const handleExport = () => {
+    toast.info('Report exports are not available yet.');
   };
 
   if (isLoading) return (
@@ -59,13 +53,13 @@ export default function ReportsDashboard() {
           <p className="text-sm text-slate-500">Real-time performance metrics and data exports.</p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={() => handleExport('FINANCIAL')} disabled={exporting === 'FINANCIAL'}>
+          <Button variant="outline" size="sm" onClick={handleExport}>
             <DownloadCloud className="w-4 h-4 mr-2" />
-            {exporting === 'FINANCIAL' ? 'Exporting...' : 'Export Financials'}
+            Export Financials
           </Button>
-          <Button variant="outline" size="sm" onClick={() => handleExport('ACADEMIC')} disabled={exporting === 'ACADEMIC'}>
+          <Button variant="outline" size="sm" onClick={handleExport}>
             <DownloadCloud className="w-4 h-4 mr-2" />
-            {exporting === 'ACADEMIC' ? 'Export Academics' : 'Export Academics'}
+            Export Academics
           </Button>
         </div>
       </div>
@@ -78,7 +72,7 @@ export default function ReportsDashboard() {
             <TrendingUp className="h-4 w-4 text-emerald-500" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">₹{kpis?.revenueThisMonth ? (kpis.revenueThisMonth).toLocaleString('en-IN') : '0'}</div>
+            <div className="text-2xl font-bold">{formatCurrencyFromPaise(kpis?.realtime?.revenueThisMonth)}</div>
           </CardContent>
         </Card>
         <Card>
@@ -87,7 +81,7 @@ export default function ReportsDashboard() {
             <Users className="h-4 w-4 text-blue-500" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{kpis?.totalStudents || 0}</div>
+            <div className="text-2xl font-bold">{kpis?.realtime?.totalStudents || 0}</div>
           </CardContent>
         </Card>
         <Card>
@@ -96,7 +90,7 @@ export default function ReportsDashboard() {
             <CheckCircle className="h-4 w-4 text-violet-500" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{kpis?.activeLeads || 0}</div>
+            <div className="text-2xl font-bold">{kpis?.realtime?.activeLeads || 0}</div>
           </CardContent>
         </Card>
         <Card>
@@ -105,7 +99,7 @@ export default function ReportsDashboard() {
             <Activity className="h-4 w-4 text-orange-500" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{kpis?.todayClasses?.length || 0}</div>
+            <div className="text-2xl font-bold">{kpis?.realtime?.todayClasses?.length || 0}</div>
           </CardContent>
         </Card>
       </div>
@@ -126,7 +120,7 @@ export default function ReportsDashboard() {
                 index="month"
                 categories={['total_collected']}
                 colors={['blue']}
-                valueFormatter={(number) => `₹${(number / 100).toLocaleString('en-IN')}`}
+                valueFormatter={(number) => formatCurrencyFromPaise(number)}
                 yAxisWidth={80}
                 className="h-72 mt-4"
                 showLegend={false}

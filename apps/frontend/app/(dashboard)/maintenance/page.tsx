@@ -15,6 +15,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { DataTableFilter } from '@/components/ui/data-table-filter';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 
 export default function MaintenanceExpensesPage() {
   const activeBranchId = useAuthStore(s => s.activeBranchId);
@@ -196,7 +197,7 @@ export default function MaintenanceExpensesPage() {
                         {exp.explanation && <p className="text-xs text-muted-foreground line-clamp-1 mt-0.5">{exp.explanation}</p>}
                       </td>
                       <td className="px-4 py-3"><Badge variant="outline">{exp.category}</Badge></td>
-                      <td className="px-4 py-3 font-medium text-red-600">₹{(exp.amount / 100).toFixed(2)}</td>
+                      <td className="px-4 py-3 font-medium text-red-600">{formatCurrencyFromPaise(exp.amount)}</td>
                       <td className="px-4 py-3 text-muted-foreground">{exp.paymentMode}</td>
                       <td className="px-4 py-3">
                         {exp.status === 'RESOLVED' 

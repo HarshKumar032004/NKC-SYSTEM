@@ -25,7 +25,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             style: { fontFamily: 'Inter, system-ui, sans-serif' },
           }}
         />
-        <SpeedInsights />
+        {process.env.NODE_ENV === 'production' && <SpeedInsights />}
       </body>
     </html>
   );

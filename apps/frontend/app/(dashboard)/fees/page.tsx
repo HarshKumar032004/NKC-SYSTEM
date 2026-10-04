@@ -16,6 +16,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { DataTableFilter } from '@/components/ui/data-table-filter';
 import { Loading } from '@/components/ui/loading';
 import { toast } from 'sonner';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 
 export default function FeesGlobalLedgerPage() {
   const activeBranchId = useAuthStore(s => s.activeBranchId);
@@ -178,8 +179,8 @@ export default function FeesGlobalLedgerPage() {
                         <tr key={student.id} className="hover:bg-slate-50 dark:hover:bg-slate-900/50 transition-colors">
                           <td className="px-4 py-3 font-medium">{student.firstName} {student.lastName}</td>
                           <td className="px-4 py-3 text-muted-foreground">{student.enrollmentNumber || 'N/A'}</td>
-                          <td className="px-4 py-3">₹{(totalDue / 100).toFixed(2)}</td>
-                          <td className="px-4 py-3 text-green-600">₹{(totalPaid / 100).toFixed(2)}</td>
+                          <td className="px-4 py-3">{formatCurrencyFromPaise(totalDue)}</td>
+                          <td className="px-4 py-3 text-green-600">{formatCurrencyFromPaise(totalPaid)}</td>
                           <td className="px-4 py-3">
                             {nextDueDate ? (nextDueDate as Date).toLocaleDateString() : 'N/A'}
                           </td>
@@ -231,7 +232,7 @@ export default function FeesGlobalLedgerPage() {
                         <tr key={student.id} className="hover:bg-slate-50 dark:hover:bg-slate-900/50">
                           <td className="px-4 py-3 font-medium">{student.firstName} {student.lastName}</td>
                           <td className="px-4 py-3">{student.phone || 'N/A'}</td>
-                          <td className="px-4 py-3 text-red-600 font-semibold">₹{(overdueAmount / 100).toFixed(2)}</td>
+                          <td className="px-4 py-3 text-red-600 font-semibold">{formatCurrencyFromPaise(overdueAmount)}</td>
                           <td className="px-4 py-3 flex items-center gap-2">
                             <Link href={`/fees/${student.id}`}>
                               <Button variant="outline" size="sm">Collect Payment</Button>
@@ -239,7 +240,7 @@ export default function FeesGlobalLedgerPage() {
                             <Button 
                               variant="ghost" 
                               size="sm" 
-                              onClick={() => toast.success(`Reminder sent to ${student.firstName} for ₹${(overdueAmount / 100).toFixed(2)}!`)}
+                              onClick={() => toast.info('Fee reminders are not available yet.')}
                             >
                               Send Reminder
                             </Button>
@@ -299,7 +300,7 @@ export default function FeesGlobalLedgerPage() {
                       feeStructures.map((struct: any) => (
                         <tr key={struct.id} className="hover:bg-slate-50 dark:hover:bg-slate-900/50">
                           <td className="px-4 py-3 font-medium">{struct.name}</td>
-                          <td className="px-4 py-3">₹{(struct.totalAmount / 100).toFixed(2)}</td>
+                          <td className="px-4 py-3">{formatCurrencyFromPaise(struct.totalAmount)}</td>
                           <td className="px-4 py-3">
                             <Badge variant={struct.isArchived ? "secondary" : "default"}>
                               {struct.isArchived ? 'Archived' : 'Active'}

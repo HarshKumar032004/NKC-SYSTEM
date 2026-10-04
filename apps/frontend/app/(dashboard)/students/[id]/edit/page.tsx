@@ -9,9 +9,8 @@ import { z } from 'zod';
 import { UpdateStudentSchema } from '@nkc/shared-types';
 import { apiClient } from '@/lib/api/client';
 import { useAuthStore } from '@/store/auth-store';
+import { formatDecimal } from '@/lib/formatters/decimal';
 import { ArrowLeft, User, FileText } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
-
 import { Loading } from '@/components/ui/loading';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -49,7 +48,7 @@ export default function EditStudentPage() {
         admissionDate: student.admissionDate ? new Date(student.admissionDate).toISOString().split('T')[0] as any : '',
         previousSchool: student.previousSchool || '',
         isHosteler: student.isHosteler || false,
-        discountPercent: student.discountPercent || 0,
+        discountPercent: formatDecimal(student.discountPercent),
         paymentType: student.paymentType || 'LUMP_SUM',
       });
       setCurrentPhotoUrl(student.photoUrl || '');
@@ -65,21 +64,22 @@ export default function EditStudentPage() {
       setIsUploading(true);
       let photoUrl = currentPhotoUrl;
       if (photoFile) {
-        const fileExt = photoFile.name.split('.').pop();
-        const fileName = `photo-${Date.now()}.${fileExt}`;
-        const filePath = `students/temp-photos/${fileName}`;
+        const intentRes = await apiClient.post<{ uploadUrl: string; fileKey: string }>(`/students/${id}/photo/upload-intent`, {
+          mimeType: photoFile.type,
+          sizeBytes: photoFile.size,
+        });
 
-        const { error: photoUploadError } = await supabase.storage
-          .from('documents')
-          .upload(filePath, photoFile);
+        const { uploadUrl, fileKey } = intentRes.data;
 
-        if (photoUploadError) throw photoUploadError;
+        const uploadRes = await fetch(uploadUrl, {
+          method: 'PUT',
+          body: photoFile,
+          headers: { 'Content-Type': photoFile.type },
+        });
 
-        const { data: { publicUrl } } = supabase.storage
-          .from('documents')
-          .getPublicUrl(filePath);
-          
-        photoUrl = publicUrl;
+        if (!uploadRes.ok) throw new Error('Failed to upload photo');
+
+        photoUrl = fileKey;
       }
 
       const payload = { ...data };
@@ -160,13 +160,13 @@ export default function EditStudentPage() {
               </div>
               
               <div className="space-y-2">
-                <Label>Gender</Label>
+                <Label htmlFor="gender">Gender</Label>
                 <Controller
                   control={form.control}
                   name="gender"
                   render={({ field }) => (
                     <Select onValueChange={field.onChange} value={field.value || ''}>
-                      <SelectTrigger className="bg-white dark:bg-slate-950">
+                      <SelectTrigger id="gender" className="bg-white dark:bg-slate-950">
                         <SelectValue placeholder="Select gender" />
                       </SelectTrigger>
                       <SelectContent>
@@ -180,13 +180,13 @@ export default function EditStudentPage() {
               </div>
 
               <div className="space-y-2">
-                <Label>Blood Group</Label>
+                <Label htmlFor="bloodGroup">Blood Group</Label>
                 <Controller
                   control={form.control}
                   name="bloodGroup"
                   render={({ field }) => (
                     <Select onValueChange={field.onChange} value={field.value || ''}>
-                      <SelectTrigger className="bg-white dark:bg-slate-950">
+                      <SelectTrigger id="bloodGroup" className="bg-white dark:bg-slate-950">
                         <SelectValue placeholder="Select blood group" />
                       </SelectTrigger>
                       <SelectContent>
@@ -227,13 +227,13 @@ export default function EditStudentPage() {
                 <Input type="number" id="discountPercent" className="bg-white dark:bg-slate-950" {...form.register('discountPercent', { valueAsNumber: true })} />
               </div>
               <div className="space-y-2">
-                <Label>Payment Type</Label>
+                <Label htmlFor="paymentType">Payment Type</Label>
                 <Controller
                   control={form.control}
                   name="paymentType"
                   render={({ field }) => (
                     <Select onValueChange={field.onChange} value={field.value as string}>
-                      <SelectTrigger className="bg-white dark:bg-slate-950">
+                      <SelectTrigger id="paymentType" className="bg-white dark:bg-slate-950">
                         <SelectValue placeholder="Select payment type" />
                       </SelectTrigger>
                       <SelectContent>

@@ -36,14 +36,8 @@ export default function ExamResultsPage() {
 
   if (isLoading) return <Loading variant="page" text="Loading analytics..." />;
 
-  // Transform data for Radar Chart
-  // We mock the radar chart data for demonstration, assuming the API returns average vs highest
-  const radarData = [
-    { subject: 'Math', classAvg: 65, highest: 98 },
-    { subject: 'Science', classAvg: 70, highest: 95 },
-    { subject: 'English', classAvg: 80, highest: 90 },
-    { subject: 'History', classAvg: 75, highest: 85 },
-  ];
+  // Radar Chart is blocked because backend rankings API does not return subject-level aggregations yet.
+  // We explicitly avoid using mock data here to maintain a truthful UI.
 
   return (
     <div className="flex flex-col gap-6 p-6">
@@ -92,17 +86,12 @@ export default function ExamResultsPage() {
           <CardHeader>
             <CardTitle>Performance Radar</CardTitle>
           </CardHeader>
-          <CardContent className="h-[300px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <RadarChart cx="50%" cy="50%" outerRadius="80%" data={radarData}>
-                <PolarGrid />
-                <PolarAngleAxis dataKey="subject" />
-                <PolarRadiusAxis />
-                <Tooltip />
-                <Radar name="Class Average" dataKey="classAvg" stroke="#3b82f6" fill="#3b82f6" fillOpacity={0.4} />
-                <Radar name="Highest" dataKey="highest" stroke="#22c55e" fill="#22c55e" fillOpacity={0.2} />
-              </RadarChart>
-            </ResponsiveContainer>
+          <CardContent className="h-[300px] flex items-center justify-center p-6 text-center">
+            <div className="flex flex-col items-center gap-2 text-slate-500">
+              <Radar className="w-8 h-8 text-slate-300" />
+              <p className="text-sm font-medium">Analytics Unavailable</p>
+              <p className="text-xs max-w-[200px]">Subject-level performance aggregations are not yet supported by the backend.</p>
+            </div>
           </CardContent>
         </Card>
 
