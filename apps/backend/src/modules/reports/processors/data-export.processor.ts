@@ -36,15 +36,6 @@ export class DataExportProcessor extends WorkerHost {
       const csvStream = fastcsv.format({ headers: true });
       csvStream.pipe(passThrough);
 
-      // In a real scenario, you'd use Prisma cursors or raw streams to avoid loading everything into RAM
-      // E.g. using a cursor loop to fetch 1000 rows at a time and pipe them:
-      // const records = await this.prisma.paymentTransaction.findMany(...)
-      // records.forEach(r => csvStream.write(r))
-      
-      csvStream.write({ id: '1', name: 'Mock Data Row 1', type });
-      csvStream.write({ id: '2', name: 'Mock Data Row 2', type });
-      csvStream.end();
-
       const fileName = `exports/${branchId}/${type}-${Date.now()}.csv`;
       
       const uploadParams = {
@@ -54,7 +45,54 @@ export class DataExportProcessor extends WorkerHost {
         ContentType: 'text/csv'
       };
 
-      await this.s3Client.send(new PutObjectCommand(uploadParams));
+      // Start the upload concurrently so it consumes the stream
+      const uploadPromise = this.s3Client.send(new PutObjectCommand(uploadParams));
+
+      try {
+        let cursor: string | undefined = undefined;
+        const BATCH_SIZE = 1000;
+        
+        while (true) {
+          const query: any = {
+            where: { branchId },
+            take: BATCH_SIZE,
+            skip: cursor ? 1 : 0,
+          };
+          if (cursor) query.cursor = { id: cursor };
+
+          let batch;
+          if (type === 'students') {
+            batch = await this.prisma.student.findMany(query);
+          } else if (type === 'leads') {
+            batch = await this.prisma.lead.findMany(query);
+          } else if (type === 'feeInvoices') {
+            batch = await this.prisma.feeInvoice.findMany(query);
+          } else {
+            throw new Error(`Unsupported export type: ${type}`);
+          }
+
+          if (batch.length === 0) break;
+
+          for (const row of batch) {
+            const canWrite = csvStream.write(row);
+            if (!canWrite) {
+              await new Promise((resolve) => csvStream.once('drain', resolve));
+            }
+          }
+          
+          cursor = batch[batch.length - 1].id;
+        }
+
+        csvStream.end();
+        await uploadPromise;
+      } catch (streamErr) {
+        passThrough.destroy();
+        // Fallback destroy just in case
+        if (typeof csvStream.destroy === 'function') {
+           csvStream.destroy(streamErr as Error);
+        }
+        throw streamErr;
+      }
 
       // Generate Presigned URL
       const getCommand = new GetObjectCommand({ Bucket: uploadParams.Bucket, Key: uploadParams.Key });
