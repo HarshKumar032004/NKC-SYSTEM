@@ -73,15 +73,17 @@
 
 ### BUG-011 — Timezone Dependencies in Business Logic
 - **Severity:** MEDIUM
-- **Status:** OPEN
+- **Status:** FIXED 2026-10-04
 - **File:** `apps/backend/src/modules/attendance/attendance.service.ts`
 - **Detail:** Attendance marking window relies on `new Date().toTimeString().substring(0, 5)` which uses the backend server's local timezone. If the server is in UTC and the school in IST, attendance marking completely breaks.
+- **Verification:** Refactored to rigorously enforce Asia/Kolkata (IST) timezone using `Intl.DateTimeFormat` across all attendance date and time boundary checks.
 
 ### BUG-012 — Incomplete Lead Conversion Logic
 - **Severity:** LOW
-- **Status:** OPEN
+- **Status:** FIXED 2026-10-04
 - **File:** `apps/backend/src/modules/admissions/admissions.service.ts`
 - **Detail:** `convertLeadToStudent` hardcodes `dob: new Date('2000-01-01')` and `gender: 'OTHER'`, and creates a generic `Parent Placeholder`. This creates dirty database records.
+- **Verification:** Replaced with a strictly validated `ConvertLeadDto`. Removed orphaned quick-convert button from the UI to push users through the correct multi-step enrollment flow. Direct status updates to CONVERTED are now explicitly blocked.
 
 ---
 
@@ -103,11 +105,12 @@
 - **Impact:** Fee reminder SMS messages to guardians are never actually sent, even when the BullMQ job fires.
 
 ### STUB-003 — Data export produces mock output
-- **Status:** DEFERRED
+- **Status:** FIXED 2026-10-04
 - **File:** `apps/backend/src/modules/reports/processors/data-export.processor.ts`, `apps/backend/src/modules/reports/reports.controller.ts` (`POST /reports/export`)
 - **Detail:** A BullMQ processor is registered and consumes the queue, but it writes mock CSV rows and falls back to a localhost download URL when signing fails. The Reports UI now refuses to claim that an export succeeded.
 - **Impact:** The export feature remains incomplete for production use.
 - **What exists:** A registered processor, R2 upload/signing path, and in-app notification attempt.
+- **Verification:** Replaced mock outputs with a scalable, cursor-paginated Prisma loop piping to `fast-csv` concurrently with AWS SDK uploads. Memory leak risks from unbound streams are handled safely.
 
 ### STUB-006 — WebSocket gateways require a client-readable JWT
 - **Status:** UNKNOWN
