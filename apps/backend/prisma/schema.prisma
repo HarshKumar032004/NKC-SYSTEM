@@ -510,7 +510,7 @@ model ExamResult {
   student Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
   subject ExamSubject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
 
-  @@unique([studentId, subjectId])
+  @@unique([examId, studentId, subjectId])
   @@index([examId, studentId])
   @@map("exam_results")
 }

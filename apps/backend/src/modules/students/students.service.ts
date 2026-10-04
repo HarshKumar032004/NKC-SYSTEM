@@ -1,13 +1,14 @@
 import { Injectable, NotFoundException, BadRequestException, Inject } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
-import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { CreateStudentDto, UpdateStudentDto, StudentFilterQueryDto } from '@nkc/shared-types';
 import { User, AuditAction } from '@prisma/client';
 import { STORAGE_CLIENT } from '../storage/storage.module';
 import { Redis } from 'ioredis';
 import { maskPii } from '../../utils/mask-pii.util';
+import * as crypto from 'crypto';
 
 @Injectable()
 export class StudentsService {
@@ -23,6 +24,18 @@ export class StudentsService {
   }
 
 
+
+  private async signPhotoUrl(photoUrl: string | null): Promise<string | null> {
+    if (!photoUrl) return null;
+    if (photoUrl.startsWith('r2/')) {
+      const command = new GetObjectCommand({
+        Bucket: this.bucketName,
+        Key: photoUrl,
+      });
+      return await getSignedUrl(this.s3Client, command, { expiresIn: 3600 });
+    }
+    return photoUrl;
+  }
 
   // Local helper for AuditLogs since there's no AuditLog service yet
   private async logAudit(
@@ -172,6 +185,7 @@ export class StudentsService {
       }
 
       await this.logAudit(tx, user.id, 'CREATE', student.id, null, student, auditContext);
+      student.photoUrl = await this.signPhotoUrl(student.photoUrl);
       return student;
     }, { timeout: 15000 });
   }
@@ -216,11 +230,16 @@ export class StudentsService {
       }
     }
 
+    const takeLimit = query.take ? Number(query.take) : 100;
+
     const students = await this.prisma.student.findMany({
       where,
-      take: query.take ? Number(query.take) : 100,
+      take: takeLimit + 1, // Fetch one extra to determine if there are more
       ...(query.cursor ? { skip: 1, cursor: { id: query.cursor } } : {}),
-      orderBy: { createdAt: 'desc' },
+      orderBy: [
+        { createdAt: 'desc' },
+        { id: 'asc' }
+      ],
       select: {
         id: true,
         firstName: true,
@@ -240,7 +259,17 @@ export class StudentsService {
       },
     });
 
-    return students;
+    const hasMore = students.length > takeLimit;
+    const data = hasMore ? students.slice(0, -1) : students;
+    const nextCursor = hasMore ? data[data.length - 1].id : null;
+
+    return {
+      data,
+      meta: {
+        hasMore,
+        nextCursor,
+      },
+    };
   }
 
   async findOne(id: string, user: User) {
@@ -273,6 +302,7 @@ export class StudentsService {
 
     const shapedStudent = {
       ...student,
+      photoUrl: await this.signPhotoUrl(student.photoUrl),
       guardians: student.guardians.map(g => ({
         id: g.id,
         name: g.name,
@@ -282,8 +312,7 @@ export class StudentsService {
       documents: student.documents.map(doc => ({
         id: doc.id,
         fileName: doc.fileName,
-        originalName: doc.originalName,
-        createdAt: doc.createdAt,
+        uploadedAt: doc.uploadedAt,
         sizeBytes: doc.sizeBytes
       })),
       examResults: student.examResults.map(result => ({
@@ -327,14 +356,15 @@ export class StudentsService {
       });
 
       await this.logAudit(tx, user.id, 'UPDATE', student.id, student, updatedStudent, auditContext);
+      updatedStudent.photoUrl = await this.signPhotoUrl(updatedStudent.photoUrl);
       return updatedStudent;
     });
   }
 
-  async addDocument(studentId: string, fileName: string, mimeType: string, sizeBytes: number, fileUrl: string, fileKey: string, user: User) {
+  async generateUploadIntent(studentId: string, fileMeta: { fileName: string; mimeType: string; sizeBytes: number }, user: User, isPhoto = false) {
     const isSuperAdmin = (user as any).role === 'SUPER_ADMIN';
 
-    // Ensure student exists and belongs to branch (or user is SUPER_ADMIN)
+    // Verify student exists and belongs to branch
     const student = await this.prisma.student.findFirst({
       where: { 
         id: studentId, 
@@ -344,17 +374,81 @@ export class StudentsService {
     });
     if (!student) throw new NotFoundException('Student not found');
 
-    const document = await this.prisma.document.create({
-      data: {
-        studentId,
-        fileName,
-        fileKey,
-        mimeType,
-        sizeBytes,
-      },
+    // Validate MIME type
+    const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+    if (!allowedMimes.includes(fileMeta.mimeType)) {
+      throw new BadRequestException('Unsupported file type');
+    }
+
+    // Validate size (10MB limit)
+    const MAX_SIZE = 10 * 1024 * 1024;
+    if (fileMeta.sizeBytes > MAX_SIZE) {
+      throw new BadRequestException('File size exceeds the 10MB limit');
+    }
+
+    // Generate secure fileKey
+    const uuid = crypto.randomUUID();
+    const folder = isPhoto ? 'photos' : 'documents';
+    const fileKey = `r2/students/${studentId}/${folder}/${uuid}`;
+
+    const command = new PutObjectCommand({
+      Bucket: this.bucketName,
+      Key: fileKey,
+      ContentType: fileMeta.mimeType,
+      ContentLength: fileMeta.sizeBytes,
     });
 
-    return { document, fileUrl };
+    const uploadUrl = await getSignedUrl(this.s3Client, command, { expiresIn: 300 });
+
+    return { uploadUrl, fileKey };
+  }
+
+  async confirmDocumentUpload(studentId: string, fileKey: string, documentType: string, user: User) {
+    const isSuperAdmin = (user as any).role === 'SUPER_ADMIN';
+
+    const student = await this.prisma.student.findFirst({
+      where: { 
+        id: studentId, 
+        ...(isSuperAdmin ? {} : { branchId: user.branchId }), 
+        deletedAt: null 
+      },
+    });
+    if (!student) throw new NotFoundException('Student not found');
+
+    // Ensure the fileKey actually belongs to this student to prevent cross-student linking
+    if (!fileKey.startsWith(`r2/students/${studentId}/`)) {
+      throw new BadRequestException('Invalid file key for this student');
+    }
+
+    // Verify the object exists in R2 and fetch its metadata
+    try {
+      const headResult = await this.s3Client.send(new HeadObjectCommand({
+        Bucket: this.bucketName,
+        Key: fileKey,
+      }));
+
+      // Create document record if it's not a photo (photos are updated on the student model directly if needed, 
+      // but in this flow, they might just want the URL, or we should handle it here?
+      // Wait, if it's a photo, the frontend updates it via PATCH /students/:id. 
+      // So confirmDocument is ONLY for documents.
+      if (fileKey.includes('/documents/')) {
+        const document = await this.prisma.document.create({
+          data: {
+            studentId,
+            fileName: documentType,
+            fileKey,
+            mimeType: headResult.ContentType || 'application/octet-stream',
+            sizeBytes: headResult.ContentLength || 0,
+          },
+        });
+        return { document };
+      } else {
+        // If it's a photo, just return the confirmed key so frontend can PATCH
+        return { fileKey };
+      }
+    } catch (error) {
+      throw new BadRequestException('File not found in storage or upload failed. Please try again.');
+    }
   }
 
   async generatePresignedDownloadUrl(studentId: string, documentId: string, user: User) {
@@ -372,11 +466,19 @@ export class StudentsService {
       throw new NotFoundException('Document not found');
     }
 
-    // Since we are using Supabase public bucket 'documents'
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://dctnbaxvjwolehmqmkdx.supabase.co';
-    const url = `${supabaseUrl}/storage/v1/object/public/documents/${document.fileKey}`;
-
-    return { downloadUrl: url };
+    if (document.fileKey.startsWith('r2/')) {
+      const command = new GetObjectCommand({
+        Bucket: this.bucketName,
+        Key: document.fileKey,
+      });
+      const downloadUrl = await getSignedUrl(this.s3Client, command, { expiresIn: 300 });
+      return { downloadUrl };
+    } else {
+      // Legacy Supabase documents
+      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://dctnbaxvjwolehmqmkdx.supabase.co';
+      const url = `${supabaseUrl}/storage/v1/object/public/documents/${document.fileKey}`;
+      return { downloadUrl: url };
+    }
   }
 
   async getEnrollmentsByBatch(branchId: string, batchId: string, status?: string) {
@@ -386,7 +488,7 @@ export class StudentsService {
       ...(status ? { status } : {}),
     };
 
-    return this.prisma.enrollment.findMany({
+    const enrollments = await this.prisma.enrollment.findMany({
       where,
       include: {
         student: {
@@ -404,5 +506,16 @@ export class StudentsService {
         student: { firstName: 'asc' }
       }
     });
+    
+    // Sign photo URLs concurrently
+    await Promise.all(
+      enrollments.map(async (e) => {
+        if (e.student) {
+          e.student.photoUrl = await this.signPhotoUrl(e.student.photoUrl);
+        }
+      })
+    );
+
+    return enrollments;
   }
 }

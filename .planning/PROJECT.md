@@ -1,0 +1,25 @@
+# NKC Institute Management System (NKC IMS)
+
+## Purpose
+NKC IMS is a multi-branch, multi-tenant SaaS platform for coaching institutes (K-12 + IIT-JEE/NEET). It manages the full student lifecycle: admissions (lead CRM), enrolment, fees, attendance, exams, timetable, HR/payroll, inventory, and maintenance — across multiple institute branches from a single installation. 
+
+## Key Actors
+- **Staff**: Scoped strictly to their branch's data.
+- **SUPER_ADMIN**: Sees everything across all branches.
+
+## Tech Stack
+- **Frontend**: Next.js 15 (App Router), TypeScript, Tailwind CSS, shadcn/ui, Zustand, TanStack React Query v5
+- **Backend**: NestJS v10, Fastify, TypeScript, Prisma ORM
+- **Database**: PostgreSQL 16 via PgBouncer
+- **Infrastructure**: Redis 7 (ioredis), BullMQ (Cache/Queues), Cloudflare R2 / Supabase Storage (Files)
+- **Monorepo**: Turborepo + pnpm workspaces
+
+## Non-Negotiable Rules
+1. **Integer Currency**: All monetary values are stored as integers (paise). ₹500 = `50000`.
+2. **Branch Isolation**: Every domain query must include a `branchId` filter for non-super-admins.
+3. **Soft Deletes**: Use `deleted_at` for soft-delete tables (`students`, `enrollments`, `fee_invoices`). Never hard-delete.
+4. **Payment Idempotency**: Payment processing requires an `Idempotency-Key` header (UUID) deduplicated via Redis.
+5. **Exact Payments Only**: Payment amounts must exactly equal remaining due; partial payments are disabled.
+6. **Refresh Token Rotation**: JTI-based token rotation; refresh deletes the old Redis key and issues a new pair.
+
+For deep documentation, refer to the `docs/` folder, specifically `docs/brain.md`, `docs/schema.md`, and `docs/known-issues.md`.

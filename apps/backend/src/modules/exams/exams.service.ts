@@ -47,7 +47,8 @@ export class ExamsService {
       payload.marks.map(record =>
         this.prisma.examResult.upsert({
           where: {
-            studentId_subjectId: {
+            examId_studentId_subjectId: {
+              examId,
               studentId: record.studentId,
               subjectId: payload.subjectId,
             }
@@ -66,6 +67,9 @@ export class ExamsService {
         })
       )
     );
+
+    // Invalidate the rankings cache so it gets recalculated on next fetch
+    await this.redis.del(`exam_rankings:${branchId}:${examId}`);
 
     return { success: true, count: payload.marks.length };
   }

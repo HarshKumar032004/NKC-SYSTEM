@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-09-13
+> Last verified against codebase: 2026-09-26
 > Update this file when: a bug is fixed (mark it fixed + date), a new bug is found, or a stub is completed.
 
 # NKC IMS — Known Issues & Gaps
@@ -14,36 +14,27 @@
 
 ## A. Known Bugs
 
-### BUG-001 — ExamResult unique constraint is global, not per-exam
-- **Severity:** HIGH
-- **Status:** OPEN
-- **File:** `apps/backend/prisma/schema.prisma` — `exam_results` table
-- **Detail:** `@@unique([studentId, subjectId])` applies across ALL exams, not just within one exam. If the same subject name exists in two different exams, entering marks for exam B will silently overwrite exam A's results for every student. There is no `examId` in the unique constraint.
-- **Do NOT assume:** That marks history across multiple exams is preserved if any subjects share a name.
-- **Fix direction:** Change unique to `@@unique([examId, studentId, subjectId])` and add `exam_id` column to the model.
 
 ### BUG-002 — Exam ranking cache never expires
 - **Severity:** MEDIUM
-- **Status:** OPEN
+- **Status:** FIXED 2026-09-29
 - **File:** `apps/backend/src/modules/exams/exams.service.ts` (rankings method)
 - **Detail:** Redis key `exam_rankings:<branchId>:<examId>` is set with no TTL. After a teacher re-enters marks via `POST /exams/:examId/marks`, the ranking endpoint continues returning stale data until the server restarts or the key is manually deleted.
-- **Do NOT assume:** Rankings are live. After mark re-entry, rankings require a manual Redis key deletion or server restart.
-- **Fix direction:** Add `EX 300` (5-minute TTL) when setting the ranking cache, or delete the key in the marks-save handler.
+- **Verification:** The marks-save handler (`saveMarks`) now explicitly deletes the Redis cache key for the updated exam's rankings.
 
 ### BUG-003 — Notice board query has no branch filter
 - **Severity:** MEDIUM
-- **Status:** OPEN
+- **Status:** FIXED 2026-09-26
 - **File:** `apps/backend/src/modules/reports/reports.service.ts` (KPI query, query #10)
-- **Detail:** `prisma.notice.findMany({ orderBy: { publishedAt: 'desc' }, take: 3 })` has no `branchId` where clause. Every branch's dashboard shows the same 3 most recent notices globally, leaking cross-branch content.
-- **Do NOT assume:** Notices are branch-scoped in the dashboard widget.
-- **Fix direction:** Add `where: { createdBy: { branchId } }` or add a `branchId` column directly to the `notices` table.
+- **Detail:** The dashboard KPI queries now filter notices through `createdBy.branchId`. Non-SUPER_ADMIN report requests also ignore arbitrary query branch IDs and use the authenticated user's branch.
+- **Verification:** The selected branch is passed through the dashboard/report request, while the backend preserves authenticated branch isolation.
 
 ### BUG-004 — Student document download URL uses a frontend env var from backend code
 - **Severity:** MEDIUM
-- **Status:** OPEN
+- **Status:** FIXED 2026-09-29
 - **File:** `apps/backend/src/modules/students/students.service.ts` (download-url handler)
 - **Detail:** The download URL is constructed using `process.env.NEXT_PUBLIC_SUPABASE_URL` — a frontend-only environment variable — from within the NestJS backend process. This variable is not part of the backend `.env` schema and may be `undefined` in backend containers, producing a broken URL.
-- **Do NOT assume:** Document download works in a containerized backend environment without explicit env setup.
+- **Verification:** Refactored download URL to use S3 presigned URLs natively. Only relies on a fallback logic for legacy URLs during migration, which handles undefined cleanly.
 - **Fix direction:** Add a `SUPABASE_URL` backend env var (not `NEXT_PUBLIC_`) to `env.schema.ts` and the backend `.env`.
 
 ### BUG-005 — `last_login_at` column is never populated
@@ -72,6 +63,26 @@
 - **File:** `apps/backend/src/main.ts`, `apps/backend/src/config/env.schema.ts`
 - **Detail:** The env schema validates `COOKIE_SECRET`, but a comment in `main.ts` explains that cookie double-signing was disabled because it breaks the Next.js Edge middleware token verification. The variable is validated but never used.
 
+
+### BUG-010 — Direct Client File Uploads Security Risk
+- **Severity:** HIGH
+- **Status:** FIXED 2026-09-29
+- **File:** `apps/backend/src/modules/students/students.controller.ts`
+- **Detail:** The `addDocument` endpoint blindly trusts `fileUrl` and `fileKey` from the client POST body. A user can upload malware to a random bucket and inject the URL into the database, or link to a file they don't own. 
+- **Verification:** Replaced direct frontend upload to Supabase with secure backend-authorized R2 upload flow (`upload-intent` and `confirm`). File keys are now randomly generated backend UUIDs and uploads are checked via S3 `HeadObject` before DB persistence.
+
+### BUG-011 — Timezone Dependencies in Business Logic
+- **Severity:** MEDIUM
+- **Status:** OPEN
+- **File:** `apps/backend/src/modules/attendance/attendance.service.ts`
+- **Detail:** Attendance marking window relies on `new Date().toTimeString().substring(0, 5)` which uses the backend server's local timezone. If the server is in UTC and the school in IST, attendance marking completely breaks.
+
+### BUG-012 — Incomplete Lead Conversion Logic
+- **Severity:** LOW
+- **Status:** OPEN
+- **File:** `apps/backend/src/modules/admissions/admissions.service.ts`
+- **Detail:** `convertLeadToStudent` hardcodes `dob: new Date('2000-01-01')` and `gender: 'OTHER'`, and creates a generic `Parent Placeholder`. This creates dirty database records.
+
 ---
 
 ## B. Intentionally Incomplete Features
@@ -91,12 +102,18 @@
 - **Detail:** The SMS provider class exists and is called from the `fee-reminders` BullMQ processor, but the actual SMS gateway (Twilio, MSG91, etc.) is not integrated. The `send()` method is a no-op or stub.
 - **Impact:** Fee reminder SMS messages to guardians are never actually sent, even when the BullMQ job fires.
 
-### STUB-003 — Data export queue has no consumer
+### STUB-003 — Data export produces mock output
 - **Status:** DEFERRED
-- **File:** `apps/backend/src/modules/reports/reports.controller.ts` (`POST /reports/export`)
-- **Detail:** Calling this endpoint enqueues a job to the BullMQ `data-export` queue. No processor/worker for this queue exists anywhere in the codebase. Jobs accumulate in Redis but are never consumed.
-- **Impact:** The "Export" feature in the Reports UI is effectively non-functional. Users get the success message but no download is ever generated.
-- **What exists:** `fee-reminders.processor.ts` and `attendance-alerts.processor.ts` exist as examples of how to implement a processor.
+- **File:** `apps/backend/src/modules/reports/processors/data-export.processor.ts`, `apps/backend/src/modules/reports/reports.controller.ts` (`POST /reports/export`)
+- **Detail:** A BullMQ processor is registered and consumes the queue, but it writes mock CSV rows and falls back to a localhost download URL when signing fails. The Reports UI now refuses to claim that an export succeeded.
+- **Impact:** The export feature remains incomplete for production use.
+- **What exists:** A registered processor, R2 upload/signing path, and in-app notification attempt.
+
+### STUB-006 — WebSocket gateways require a client-readable JWT
+- **Status:** UNKNOWN
+- **File:** `apps/backend/src/modules/notifications/notifications.gateway.ts`, `apps/backend/src/modules/attendance/attendance.gateway.ts`
+- **Detail:** Both Socket.IO gateways currently read a JWT from the client handshake. The frontend authentication architecture intentionally keeps access tokens in HttpOnly cookies, so the frontend must not read or copy an access token into JavaScript. Realtime notification/attendance socket connections remain disabled until cookie-based handshake authentication is intentionally designed and approved.
+- **Decision required:** Confirm whether WebSocket authentication should parse the existing HttpOnly cookie or whether realtime updates should use a different approved transport.
 
 ### STUB-004 — Privacy module is present but unread/unexplored
 - **Status:** UNKNOWN
@@ -129,3 +146,7 @@
 
 ### GAP-005 — Batch sort order in auto-creation relies on JS array ordering
 - **Detail:** The standard batch order (`7th, 8th, 9th, 10th, 11th, 12th, NEET, JEE`) is defined in a JS array and used to sort the response, not enforced at DB level. Adding non-standard batches may cause ordering surprises.
+
+### GAP-006 — CASL SUPER_ADMIN Isolation Bypass
+- **File:** `apps/backend/src/casl/casl-ability.factory.ts`
+- **Detail:** `SUPER_ADMIN` is granted `can('manage', 'all')` without branch conditions. While super admins should see everything, omitting branch conditions entirely in queries can lead to massive cross-tenant data leaks in the UI if not segregated properly.
