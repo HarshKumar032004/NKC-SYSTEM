@@ -1,5 +1,5 @@
 import { IsString, IsOptional, IsEmail, IsEnum, MaxLength, IsPhoneNumber, IsNotEmpty } from 'class-validator';
-import { LeadStatus } from '@prisma/client';
+import { LeadStatus, Gender } from '@prisma/client';
 
 export class CreateLeadDto {
   @IsString()
@@ -45,4 +45,33 @@ export class LogFollowUpDto {
 
   @IsOptional()
   nextFollowUpDate?: Date;
+}
+
+export class ConvertLeadDto {
+  @IsString()
+  @IsNotEmpty()
+  dob!: string;
+
+  @IsEnum(Gender)
+  gender!: Gender;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  parentName!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(50)
+  parentRelationship!: string;
+
+  @IsOptional()
+  @IsEmail()
+  @MaxLength(100)
+  parentEmail?: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(15)
+  parentPhone!: string;
 }

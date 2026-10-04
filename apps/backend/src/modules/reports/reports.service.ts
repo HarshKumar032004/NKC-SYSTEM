@@ -14,7 +14,6 @@ export class ReportsService {
   ) {}
 
   async getDashboardKpis(branchId: string) {
-    // Ideally use Redis to cache these results for 15 minutes.
     // Assuming materialized views are already populated.
     // Fallback to empty arrays if views are empty.
     
@@ -44,11 +43,11 @@ export class ReportsService {
         this.prisma.$queryRaw`SELECT * FROM mv_attendance_trends WHERE branch_id = ${branchId}::uuid ORDER BY week ASC LIMIT 12;`,
         this.prisma.student.count({ where: { branchId, status: 'ENROLLED' } }),
         this.prisma.lead.count({ where: { branchId, status: { in: ['NEW', 'CONTACTED'] } } }),
-        this.prisma.feeInvoice.findMany({ where: { student: { branchId }, status: 'PAID', paidDate: { gte: startOfMonth } } }),
+        this.prisma.feeInvoice.findMany({ where: { student: { branchId }, status: 'PAID', paidDate: { gte: startOfMonth } }, select: { amount: true } }),
         this.prisma.exam.findMany({ where: { branchId, examDate: { gte: new Date() }, status: 'SCHEDULED' }, orderBy: { examDate: 'asc' }, take: 3, select: { id: true, name: true, examDate: true, batch: { select: { id: true, name: true } } } }),
-        this.prisma.timetableSession.findMany({ where: { branchId, dayOfWeek: currentDay }, orderBy: { startTime: 'asc' }, select: { id: true, startTime: true, endTime: true, batch: { select: { name: true } }, teacher: { select: { firstName: true, lastName: true } }, room: { select: { name: true } } } }),
+        this.prisma.timetableSession.findMany({ where: { branchId, dayOfWeek: currentDay }, orderBy: { startTime: 'asc' }, select: { id: true, startTime: true, endTime: true, batch: { select: { name: true } }, teacher: { select: { name: true } }, room: { select: { name: true } } } }),
         this.prisma.feeInvoice.findMany({ where: { student: { branchId }, status: 'PENDING' }, orderBy: { amount: 'desc' }, take: 5, select: { id: true, amount: true, dueDate: true, student: { select: { firstName: true, lastName: true } } } }),
-        this.prisma.notice.findMany({ orderBy: { publishedAt: 'desc' }, take: 3 }),
+        this.prisma.notice.findMany({ where: { createdBy: { branchId } }, orderBy: { publishedAt: 'desc' }, take: 3 }),
         this.prisma.student.findMany({ where: { branchId, status: 'ENROLLED' }, orderBy: { admissionDate: 'desc' }, take: 5, select: { id: true, firstName: true, lastName: true, admissionDate: true, enrollments: { select: { batch: { select: { name: true } } } } } })
       ]);
 
@@ -96,9 +95,9 @@ export class ReportsService {
           this.prisma.lead.count({ where: { branchId, status: { in: ['NEW', 'CONTACTED'] } } }),
           this.prisma.feeInvoice.findMany({ where: { student: { branchId }, status: 'PAID', paidDate: { gte: startOfMonth } } }),
           this.prisma.exam.findMany({ where: { branchId, examDate: { gte: new Date() }, status: 'SCHEDULED' }, orderBy: { examDate: 'asc' }, take: 3, select: { id: true, name: true, examDate: true, batch: { select: { id: true, name: true } } } }),
-          this.prisma.timetableSession.findMany({ where: { branchId, dayOfWeek: currentDay }, orderBy: { startTime: 'asc' }, select: { id: true, startTime: true, endTime: true, batch: { select: { name: true } }, teacher: { select: { firstName: true, lastName: true } }, room: { select: { name: true } } } }),
+          this.prisma.timetableSession.findMany({ where: { branchId, dayOfWeek: currentDay }, orderBy: { startTime: 'asc' }, select: { id: true, startTime: true, endTime: true, batch: { select: { name: true } }, teacher: { select: { name: true } }, room: { select: { name: true } } } }),
           this.prisma.feeInvoice.findMany({ where: { student: { branchId }, status: 'PENDING' }, orderBy: { amount: 'desc' }, take: 5, select: { id: true, amount: true, dueDate: true, student: { select: { firstName: true, lastName: true } } } }),
-          this.prisma.notice.findMany({ orderBy: { publishedAt: 'desc' }, take: 3 }),
+          this.prisma.notice.findMany({ where: { createdBy: { branchId } }, orderBy: { publishedAt: 'desc' }, take: 3 }),
           this.prisma.student.findMany({ where: { branchId, status: 'ENROLLED' }, orderBy: { admissionDate: 'desc' }, take: 5, select: { id: true, firstName: true, lastName: true, admissionDate: true, enrollments: { select: { batch: { select: { name: true } } } } } })
         ]);
 

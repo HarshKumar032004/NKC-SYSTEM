@@ -1,4 +1,5 @@
 import { PrismaService } from '../../prisma/prisma.service';
+import { ConvertLeadDto } from './dto/admissions.dto';
 import { LeadStatus, User, AuditAction } from '@prisma/client';
 import { LeadStateMachine } from './lead-state-machine';
 
@@ -71,6 +72,10 @@ export class AdmissionsService {
 
     LeadStateMachine.validateTransition(lead.status, newStatus);
 
+    if (newStatus === LeadStatus.CONVERTED) {
+      throw new BadRequestException('Leads must be converted to students via the Enrollment process. You cannot manually change status to CONVERTED.');
+    }
+
     return this.prisma.lead.update({
       where: { id },
       data: { status: newStatus }
@@ -93,7 +98,7 @@ export class AdmissionsService {
     });
   }
 
-  async convertLeadToStudent(leadId: string, user: User, auditContext?: { ip?: string; userAgent?: string }) {
+  async convertLeadToStudent(leadId: string, dto: ConvertLeadDto, user: User, auditContext?: { ip?: string; userAgent?: string }) {
     const lead = await this.prisma.lead.findFirst({
       where: { id: leadId, branchId: user.branchId }
     });
@@ -133,15 +138,15 @@ export class AdmissionsService {
               enrollmentNumber,
               firstName,
               lastName,
-              dob: new Date('2000-01-01'), // Placeholder, would prompt user
-              gender: 'OTHER',             // Placeholder
+              dob: new Date(dto.dob),
+              gender: dto.gender,
               branchId: user.branchId,
               guardians: {
                 create: {
-                  name: 'Parent Placeholder',
-                  relationship: 'Parent',
-                  phone: lead.phone,
-                  email: lead.email,
+                  name: dto.parentName,
+                  relationship: dto.parentRelationship,
+                  phone: dto.parentPhone,
+                  email: dto.parentEmail || lead.email || undefined,
                   isPrimary: true
                 }
               }

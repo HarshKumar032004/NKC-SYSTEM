@@ -5,7 +5,7 @@ import { PoliciesGuard } from '../../casl/policies.guard';
 import { CheckPolicies } from '../../casl/check-policies.decorator';
 import { Action } from '../../casl/action.enum';
 import { LeadStatus } from '@prisma/client';
-import { CreateLeadDto, UpdateLeadStatusDto, LogFollowUpDto } from './dto/admissions.dto';
+import { CreateLeadDto, UpdateLeadStatusDto, LogFollowUpDto, ConvertLeadDto } from './dto/admissions.dto';
 
 @Controller('admissions/leads')
 @UseGuards(JwtAuthGuard, PoliciesGuard)
@@ -43,8 +43,8 @@ export class AdmissionsController {
 
   @Post(':id/convert')
   @CheckPolicies((ability) => ability.can(Action.Update, 'Lead'))
-  convertLead(@Param('id') id: string, @Req() req: any) {
+  convertLead(@Param('id') id: string, @Body() body: ConvertLeadDto, @Req() req: any) {
     const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
-    return this.admissionsService.convertLeadToStudent(id, req.user, auditContext);
+    return this.admissionsService.convertLeadToStudent(id, body, req.user, auditContext);
   }
 }

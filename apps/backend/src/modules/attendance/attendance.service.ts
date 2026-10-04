@@ -33,14 +33,19 @@ export class AttendanceService {
 
     // RBAC: Only ADMINs or the assigned Teacher can mark attendance
     if ((user as any).role !== 'SUPER_ADMIN' && (user as any).role !== 'BRANCH_ADMIN') {
-      const today = new Date();
+      const now = new Date();
+      // Enforce IST time formatting regardless of server OS timezone
+      const dateFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
+      const todayISTString = dateFormatter.format(now);
+      const reqDateString = dateFormatter.format(dateObj);
+
       // Ensure they are marking attendance for today
-      if (dateObj.toDateString() !== today.toDateString()) {
-        throw new ForbiddenException('Teachers can only mark attendance for today.');
+      if (reqDateString !== todayISTString) {
+        throw new ForbiddenException('Teachers can only mark attendance for today (IST timezone).');
       }
 
-      const currentDayOfWeek = getDayOfWeekFromDate(today);
-      const currentTimeStr = today.toTimeString().substring(0, 5); // "HH:mm"
+      const currentDayOfWeek = getDayOfWeekFromDate(new Date(todayISTString));
+      const currentTimeStr = now.toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata', hour12: false }).substring(0, 5); // "HH:mm"
 
       // Find the active session for this teacher and batch today
       const session = await this.prisma.timetableSession.findFirst({
@@ -58,19 +63,18 @@ export class AttendanceService {
       // Check time window: startTime to (endTime + 30 mins)
       const parseTime = (timeStr: string) => {
         const [hours, minutes] = timeStr.split(':').map(Number);
-        const d = new Date();
-        d.setHours(hours, minutes, 0, 0);
-        return d;
+        return hours * 60 + minutes;
       };
 
-      const classStart = parseTime(session.startTime);
-      const classEnd = parseTime(session.endTime);
-      
-      // Allow marking up to 30 mins after class ends
-      const endWindow = new Date(classEnd.getTime() + 30 * 60000); 
+      const currentMins = parseTime(currentTimeStr);
+      const startMins = parseTime(session.startTime);
+      const endMins = parseTime(session.endTime) + 30; // Allow marking up to 30 mins after class ends
 
-      if (today < classStart || today > endWindow) {
-        throw new ForbiddenException(`Attendance marking is locked. Window: ${session.startTime} to ${endWindow.toTimeString().substring(0, 5)}`);
+      if (currentMins < startMins || currentMins > endMins) {
+        const endH = Math.floor(endMins / 60) % 24;
+        const endM = endMins % 60;
+        const endStr = `${endH.toString().padStart(2, '0')}:${endM.toString().padStart(2, '0')}`;
+        throw new ForbiddenException(`Attendance marking is locked. Window: ${session.startTime} to ${endStr} (IST)`);
       }
     }
 
@@ -186,15 +190,19 @@ export class AttendanceService {
     });
   }
 
-  async getTeacherSchedule(user: any, dateStr: string) {
+  async getTeacherSchedule(user: any, dateStr: string, requestedBranchId?: string) {
     const dateObj = new Date(dateStr);
     const dayOfWeek = getDayOfWeekFromDate(dateObj);
 
     const isAdmin = user.role === 'SUPER_ADMIN' || user.role === 'BRANCH_ADMIN';
-    const whereClause: any = { dayOfWeek };
+    const activeBranchId = user.role === 'SUPER_ADMIN' && requestedBranchId
+      ? requestedBranchId
+      : user.branchId;
+    const whereClause: any = { dayOfWeek, branchId: activeBranchId };
 
     if (isAdmin) {
-      whereClause.branchId = user.branchId;
+      // Branch administrators remain restricted to their own branch. Super
+      // admins may inspect the explicitly selected branch.
     } else {
       whereClause.teacherId = user.id;
     }

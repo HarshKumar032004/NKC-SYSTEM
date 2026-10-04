@@ -111,15 +111,7 @@ export default function AdmissionsCRMPage() {
     }
   });
 
-  const convertLeadMutation = useMutation({
-    mutationFn: async (id: string) => {
-      await apiClient.post(`/admissions/leads/${id}/convert`);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['leads', activeBranchId] });
-      toast.success('Successfully converted Lead to Student!');
-    }
-  });
+
 
   const logFollowUpMutation = useMutation({
     mutationFn: async ({ id, notes, method }: { id: string, notes: string, method: string }) => {
@@ -138,6 +130,11 @@ export default function AdmissionsCRMPage() {
   const onDragEnd = (result: DropResult) => {
     if (!result.destination) return;
     const { source, destination, draggableId } = result;
+
+    if (destination.droppableId === 'CONVERTED') {
+      toast.error('Please use the "Enroll Student" button to convert a lead.');
+      return;
+    }
 
     if (source.droppableId !== destination.droppableId) {
       updateStatusMutation.mutate({
