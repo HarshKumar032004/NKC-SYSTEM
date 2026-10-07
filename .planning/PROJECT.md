@@ -28,4 +28,4 @@ For deep documentation, refer to the `docs/` folder, specifically `docs/brain.md
 - **v1.0 (Phase 7.2 Backend Modernization)**: Shipped and verified. Critical data integrity constraints, storage security, queue-based data exports, and backend architecture hardening are completed.
 
 ## Next Milestone Goals
-- TBD. Run `/gsd-new-milestone` to define the goals and requirements for the next development cycle.
+- **v2.0 (Phase 8.0 Frontend Completeness & E2E Verification)**: Complete all frontend workflows, connect real backend APIs, enforce RBAC/CASL in the UI, standardize UX, and verify via E2E Playwright tests.
