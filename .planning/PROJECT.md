@@ -23,3 +23,9 @@ NKC IMS is a multi-branch, multi-tenant SaaS platform for coaching institutes (K
 6. **Refresh Token Rotation**: JTI-based token rotation; refresh deletes the old Redis key and issues a new pair.
 
 For deep documentation, refer to the `docs/` folder, specifically `docs/brain.md`, `docs/schema.md`, and `docs/known-issues.md`.
+
+## Current State
+- **v1.0 (Phase 7.2 Backend Modernization)**: Shipped and verified. Critical data integrity constraints, storage security, queue-based data exports, and backend architecture hardening are completed.
+
+## Next Milestone Goals
+- TBD. Run `/gsd-new-milestone` to define the goals and requirements for the next development cycle.
