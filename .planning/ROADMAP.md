@@ -9,23 +9,26 @@
 
 **Status**: Active
 
-### 8.0.1: Brownfield Audit & Foundation
-- Conduct module-by-module audit of all frontend pages to map missing states, stubs, and broken APIs.
-- Configure Playwright E2E framework.
-- Resolve critical existing stubs (e.g., STUB-001 MFA UI).
+### 8.0.1: Deep Brownfield E2E Audit & Foundation
+**Goal**: Perform a comprehensive, codebase-grounded audit of all existing frontend pages, backend implementations, and data flows. Do not assume any feature is complete just because it exists. Produce a concrete dependency/data-flow map and findings list first.
 
-### 8.0.2: Core Domain Completeness (Admissions, Students, Fees, Attendance)
-- Connect all CRUD workflows to real APIs.
-- Implement robust pagination, filtering, and search.
-- Clean up loading, empty, and error states using standardized components.
-- Ensure branch isolation and CASL permissions are strictly enforced on the UI.
+**Tasks**:
+- **Data Flow Tracing**: For every major domain (Admissions, Students, Classes/Sections, Teachers, Subjects, Exams/Results, Attendance, Fees, Timetable, HR, Inventory, ID Cards, Notices, Reports, etc.), trace the complete data flow: `Frontend UI → React Query/API client → Controller → DTO validation → Service → Prisma/database → relationships → API response → frontend cache/state → dependent frontend modules.`
+- **Cross-Module Verification**: Explicitly map and verify cross-module relationships and side-effects (e.g., Classroom creation → DB → assignments → timetable → attendance).
+- **Frontend Page Classification**: Classify every frontend route/page as:
+  - Complete + correctly connected
+  - Partial
+  - Mock/static
+  - Broken API integration
+  - Missing
+  - Incorrect data flow
+  - Incorrect authorization (CASL/branch isolation)
+  - Duplicate/orphaned
+  - Performance issue
+- **Backend Regression Check**: Audit against completed v1.0 security/modernization work to ensure no architectural backsliding.
+- **Output**: Generate `v2.0-AUDIT-FINDINGS.md` and a data-flow map.
+- **Rules**: Do not implement fixes during this phase unless required for the audit infrastructure itself.
+- **Playwright setup**: Configure Playwright E2E framework for future test stages.
 
-### 8.0.3: Secondary Domain Completeness (Exams, HR, Timetable, Operations)
-- Wire up remaining domains: Exams, Timetable, Inventory, ID Cards, HR/Payroll.
-- Remove all hardcoded mock data and replace with React Query hooks.
-- Standardize forms and validation schemas.
-
-### 8.0.4: E2E Verification & Polish
-- Complete responsive and mobile UX audits across the application.
-- Execute full Playwright E2E verification across all user roles (Student, Teacher, Admin, Super Admin).
-- Fix remaining production-impacting bugs found during E2E testing.
+### 8.0.2 - 8.0.x: Implementation & Polish
+*TBD (To Be Defined). The exact structure, prioritization, and grouping of subsequent execution phases will be planned immediately following the completion of Phase 8.0.1, based strictly on the concrete findings and data-flow map produced.*
