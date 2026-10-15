@@ -34,4 +34,4 @@ For deep documentation, refer to the `docs/` folder, specifically `docs/brain.md
 </details>
 
 ## Next Milestone Goals
-- Run `/gsd-new-milestone` to define the goals and requirements for the next release cycle.
+- **v4.0 (Phase 10.0 Production Readiness & Operational Reliability)**: Transition NKC IMS to production operational maturity through comprehensive security hardening (Prisma exception mapping, parameterized context queries, CORS header expansion), dual-probe health checks (`/health/live`, `/health/ready`), graceful shutdown handling, BullMQ dead-letter retry resiliency, KPI Redis caching, container upgrades (Node 20 LTS), and disaster recovery runbooks. All changes must preserve verified v3.0 E2E suites 100% green.
