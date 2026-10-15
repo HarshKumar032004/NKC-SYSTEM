@@ -7,7 +7,7 @@ last_updated: "2026-10-15T21:45:00.000Z"
 progress:
   total_phases: 4
   completed_phases: 2
-  total_plans: 2
+  total_plans: 3
   completed_plans: 2
   percent: 50
 ---
