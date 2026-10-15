@@ -1,12 +1,12 @@
-# Phase 10.0.2 Execution Plan: Deep Health Probes, Observability & Graceful Shutdown
+# Phase 10.0.2 Execution Plan: Deep Health Probes, Observability & Graceful Shutdown (Revised)
 
-This phase continues Milestone v4.0 ("Production Readiness & Operational Reliability"). It equips NKC IMS with container-grade dual health probes (`/health/live` and `/health/ready`), enables NestJS graceful shutdown hooks for zero-downtime terminations, and integrates request correlation ID propagation (`x-request-id`) across the entire request/response lifecycle.
+This phase implements Milestone v4.0 ("Production Readiness & Operational Reliability"). It equips NKC IMS with container-grade dual health probes (`/health/live` and `/health/ready`), enables NestJS graceful shutdown hooks for zero-downtime container terminations, and integrates request correlation ID propagation (`x-request-id`) across the entire request/response lifecycle.
 
 ---
 
-## Step 1: Typed Health Probes & Dependency Indicators
+## Step 1: Health Probe Routing & Dependency Indicators
 1. **Extend Shared Types (`packages/shared-types/src/index.ts`)**:
-   - Define and export interfaces for dependency checks and readiness responses:
+   - Export typed interfaces:
      ```ts
      export interface DependencyCheckResult {
        status: 'up' | 'down';
@@ -26,37 +26,106 @@ This phase continues Milestone v4.0 ("Production Readiness & Operational Reliabi
      ```
    - Retain `HealthCheckResponse` and `HealthStatus` for backward compatibility.
 
-2. **Refactor `HealthController` (`apps/backend/src/health/health.controller.ts`)**:
-   - Inject `PrismaService` and `REDIS_CLIENT` (`Redis` from `ioredis`).
-   - Implement `GET /health/live`:
-     - Fast, non-blocking liveness check.
-     - Confirms NestJS event loop is active and responsive.
-     - Returns HTTP `200 OK` with `HealthCheckResponse` (service, version, uptime, timestamp).
-   - Implement `GET /health/ready`:
-     - Readiness check actively probing PostgreSQL and Redis with a strict 2-second timeout per check.
-     - PostgreSQL check: Run `SELECT 1` via `PrismaService.$queryRaw` wrapped in a 2000ms timeout helper (`withTimeout`).
-     - Redis check: Run `redis.ping()` returning `'PONG'` wrapped in a 2000ms timeout helper.
-     - Measure roundtrip latency for each dependency.
-     - If both dependencies are `up`: Return HTTP `200 OK` with `ReadinessCheckResponse`.
-     - If either dependency fails or exceeds 2000ms: Set HTTP status to `503 Service Unavailable` using `@Res({ passthrough: true }) reply: FastifyReply` and return `ReadinessCheckResponse` with `status: 'error'` and diagnostic details.
-   - Implement `GET /health`:
-     - Retain backward compatibility for existing monitoring and curl commands (`curl http://localhost:3001/api/v1/health`).
-     - Return HTTP `200 OK` with `HealthCheckResponse`.
+2. **Clean NestJS Dual-Path Route Configuration**:
+   - Rather than mutating `req.raw.url` in Fastify hooks (which can introduce subtle Fastify lifecycle and routing bugs), configure `HealthController` with dual prefix routes natively:
+     ```ts
+     @Controller(['health', 'api/v1/health'])
+     export class HealthController { ... }
+     ```
+   - In `apps/backend/src/main.ts`, exclude these route paths from the global prefix:
+     ```ts
+     app.setGlobalPrefix(prefix, {
+       exclude: [
+         'health',
+         'health/live',
+         'health/ready',
+         'api/v1/health',
+         'api/v1/health/live',
+         'api/v1/health/ready',
+       ],
+     });
+     ```
+   - This cleanly registers both root orchestrator paths (`/health`, `/health/live`, `/health/ready`) and API-prefixed paths (`/api/v1/health`, `/api/v1/health/live`, `/api/v1/health/ready`) without route conflicts or low-level URL mutations.
 
-3. **Update `HealthModule` (`apps/backend/src/health/health.module.ts`)**:
-   - Ensure `PrismaModule` and `RedisModule` are accessible to `HealthController` for dependency injection.
+3. **Refactor `HealthController` (`apps/backend/src/health/health.controller.ts`)**:
+   - Inject `PrismaService` and `REDIS_CLIENT` (`Redis` from `ioredis`).
+   - Implement `GET live`:
+     - Fast, non-blocking liveness check.
+     - Confirms process is running and the NestJS event loop is responsive.
+     - Returns HTTP `200 OK` with `HealthCheckResponse`.
+   - Implement `GET ready`:
+     - Probes PostgreSQL and Redis with a strict 2-second timeout per dependency.
+     - Uses `withTimeout` helper:
+       - Attaches a `.catch(() => {})` handler to the underlying promise to prevent unhandled promise rejections if the underlying database or Redis operation settles after the 2-second timeout.
+       - Clears timers promptly on completion.
+       - Documents that a Node.js timeout does not cancel the underlying query or socket in PostgreSQL/Redis; it simply stops waiting for the result.
+     - PostgreSQL check: Run `SELECT 1` via `this.prisma.$queryRaw`.
+     - Redis check: Run `this.redis.ping()`, expecting `'PONG'`.
+     - If both dependencies are `up`: Return HTTP `200 OK` with `ReadinessCheckResponse`.
+     - If either dependency fails or times out: Set HTTP status to `503 Service Unavailable` using `@Res({ passthrough: true }) reply: FastifyReply` and return `ReadinessCheckResponse` with `status: 'error'` and diagnostic error messages.
+   - Implement `GET /`:
+     - Retains exact backward compatibility for existing monitoring and curl commands (`curl http://localhost:3001/api/v1/health`).
+     - Returns HTTP `200 OK` with `HealthCheckResponse`.
+
+4. **Update `HealthModule` (`apps/backend/src/health/health.module.ts`)**:
+   - Ensure `PrismaModule` and `RedisModule` are accessible for dependency injection.
 
 ---
 
-## Step 2: Graceful Shutdown Hooks & Connection Draining
+## Step 2: Request ID Trust & Canonical Correlation
+1. **Validate and Sanitize Incoming `x-request-id` (`apps/backend/src/main.ts`)**:
+   - Untrusted client headers must be strictly validated before acceptance.
+   - Enforce pattern `/^[a-zA-Z0-9\-_.:]{1,128}$/`. If absent, invalid, or exceeding 128 characters, fall back to `crypto.randomUUID()`.
+   - FastifyAdapter configuration:
+     ```ts
+     const REQUEST_ID_REGEX = /^[a-zA-Z0-9\-_.:]{1,128}$/;
+
+     const adapter = new FastifyAdapter({
+       logger: {
+         level: process.env.NODE_ENV === 'production' ? 'info' : 'debug',
+         serializers: {
+           req(req) {
+             return {
+               id: req.id,
+               method: req.method,
+               url: req.url,
+               remoteAddress: req.ip,
+             };
+           },
+           res(res) {
+             return {
+               statusCode: res.statusCode,
+             };
+           },
+         },
+       },
+       trustProxy,
+       requestIdHeader: 'x-request-id',
+       genReqId: (req) => {
+         const incoming = req.headers['x-request-id'];
+         if (typeof incoming === 'string' && REQUEST_ID_REGEX.test(incoming.trim())) {
+           return incoming.trim();
+         }
+         return crypto.randomUUID();
+       },
+     });
+     ```
+   - Notice: Custom serializers log only `id`, `method`, `url`, `ip`, and `statusCode`. No headers, tokens, passwords, or request bodies are logged.
+2. **Canonical Correlation Across the System**:
+   - Use `request.id` as the single canonical correlation ID across all layers:
+     - **Response Header**: Fastify `onSend` hook sets `reply.header('x-request-id', request.id)`.
+     - **Tenant Context**: `tenantAls.run({ ..., requestId: request.id })`.
+     - **Exception Filter**: In `AllExceptionsFilter`, set `requestId: request.id` on all error payloads.
+     - **Logging**: Fastify's structured logger automatically associates logs by `reqId: request.id`. No duplicate interceptor logging.
+
+---
+
+## Step 3: Graceful Shutdown & Connection Draining
 1. **Enable Shutdown Hooks in `apps/backend/src/main.ts`**:
    - Call `app.enableShutdownHooks();` prior to `await app.listen(...)`.
-   - On `SIGTERM` / `SIGINT` (e.g. Docker container stop or Kubernetes pod eviction):
-     - NestJS triggers `onApplicationShutdown` and `onModuleDestroy` lifecycle hooks across all providers.
-     - Fastify stops accepting new HTTP connections and allows in-flight requests to complete.
-     - `PrismaService.onModuleDestroy()` executes `await this.$disconnect()`, releasing Postgres connections cleanly.
-     - BullMQ workers stop accepting new jobs and finish active tasks.
-2. **Implement Graceful Teardown in `RedisModule` (`apps/backend/src/redis/redis.module.ts`)**:
+2. **Module Shutdown Order & Redis Connection Handling (`apps/backend/src/redis/redis.module.ts`)**:
+   - BullMQ workers manage their own Redis connection pool initialized in `BullModule.forRootAsync`.
+   - `RedisModule` provides the shared `REDIS_CLIENT` for application services.
    - Implement `OnApplicationShutdown` in `RedisModule`:
      ```ts
      export class RedisModule implements OnApplicationShutdown {
@@ -73,80 +142,29 @@ This phase continues Milestone v4.0 ("Production Readiness & Operational Reliabi
        }
      }
      ```
-   - This ensures Redis client connections drain pending commands before closing rather than abruptly dropping sockets.
-
----
-
-## Step 3: Fastify Correlation ID Propagation (`x-request-id`) & Logging
-1. **Configure Fastify Request ID Handling (`apps/backend/src/main.ts`)**:
-   - Configure `FastifyAdapter`:
-     ```ts
-     const adapter = new FastifyAdapter({
-       logger: true,
-       trustProxy,
-       requestIdHeader: 'x-request-id',
-       genReqId: (req) => {
-         const incoming = req.headers['x-request-id'];
-         if (incoming && typeof incoming === 'string' && incoming.trim().length > 0) {
-           return incoming.trim();
-         }
-         return crypto.randomUUID();
-       },
-     });
-     ```
-   - Add Fastify `onRequest` hook to route root `/health` probes (`/health`, `/health/live`, `/health/ready`) to the prefixed routes (`/${prefix}/health*`), ensuring both root Kubernetes probes and API-prefixed calls resolve cleanly without redirects:
-     ```ts
-     const fastifyInstance = app.getHttpAdapter().getInstance();
-     fastifyInstance.addHook('onRequest', async (req: FastifyRequest) => {
-       if (req.url === '/health' || req.url.startsWith('/health/')) {
-         req.raw.url = `/${prefix}${req.url}`;
-       }
-     });
-     ```
-   - Add Fastify `onSend` hook to attach `x-request-id` to every outgoing HTTP response:
-     ```ts
-     fastifyInstance.addHook('onSend', (request: FastifyRequest, reply: FastifyReply, payload: any, done: () => void) => {
-       reply.header('x-request-id', request.id);
-       done();
-     });
-     ```
-2. **Propagate Request ID into `TenantContext` (`apps/backend/src/common/tenant/`)**:
-   - In `tenant.context.ts`, add `requestId?: string` to `TenantContext`.
-   - In `tenant.interceptor.ts`, extract `requestId = (request.headers['x-request-id'] as string) || request.id` and pass it into `tenantAls.run(...)`.
-3. **Include Correlation ID in `AllExceptionsFilter` (`apps/backend/src/common/filters/all-exceptions.filter.ts`)**:
-   - Attach `requestId: (request.headers['x-request-id'] as string) || request.id` to the error response payload:
-     ```ts
-     const errorResponse = {
-       statusCode: status,
-       timestamp: new Date().toISOString(),
-       path: request.url,
-       requestId: (request.headers['x-request-id'] as string) || request.id,
-       message: ...
-     };
-     ```
-4. **Update `LoggingInterceptor` (`apps/backend/src/common/interceptors/logging.interceptor.ts`)**:
-   - Include `[${request.id}]` in the log output:
-     `this.logger.log(`[${request.id}] ${method} ${url} — ${ms}ms`);`
-   - Register `LoggingInterceptor` in `main.ts`.
+   - Sequence on `SIGTERM` / `SIGINT`:
+     1. Fastify stops accepting new connections; in-flight requests drain.
+     2. BullMQ `WorkerHost` handles `onApplicationShutdown` and pauses/drains active background jobs.
+     3. `PrismaService` executes `await this.$disconnect()`.
+     4. `RedisModule` executes `await this.redis.quit()`.
 
 ---
 
 ## Step 4: Verification & Regression Gate
-1. **Endpoint Probes Verification**:
-   - Verify `GET /api/v1/health/live` and `GET /health/live` return `200 OK` with status `ok` and uptime.
-   - Verify `GET /api/v1/health/ready` and `GET /health/ready` return `200 OK` with:
-     - `checks.database.status = "up"` (latency < 100ms)
-     - `checks.redis.status = "up"` (latency < 100ms)
-   - Verify `GET /api/v1/health` and `GET /health` return `200 OK`.
-2. **Correlation ID Verification**:
-   - Send `curl -i -H "x-request-id: trace-abc-123" http://localhost:3001/api/v1/health`.
-   - Verify response header `x-request-id: trace-abc-123` is returned.
-   - Send request triggering an error (e.g. `GET /api/v1/invalid-route`), verify JSON response body includes `"requestId": "trace-abc-123"`.
-   - Send request without `x-request-id`, verify a valid UUID is returned in the header and error body.
-3. **Graceful Shutdown & Resilience**:
-   - Verify app builds cleanly (`pnpm --filter @nkc/backend build`).
-   - Verify dev server reloads cleanly with `app.enableShutdownHooks()`.
-4. **Playwright E2E Regression Suite**:
-   - Run the complete 6-suite E2E test run against the running test DB:
+1. **Health Probes Verification**:
+   - Test both root and prefixed paths:
+     - `GET /health` and `GET /api/v1/health` -> 200 OK
+     - `GET /health/live` and `GET /api/v1/health/live` -> 200 OK
+     - `GET /health/ready` and `GET /api/v1/health/ready` -> 200 OK (`checks.database.status = "up"`, `checks.redis.status = "up"`)
+   - Simulate degraded readiness probe -> 503 Service Unavailable with `"down"` status.
+2. **Request ID Validation & Tracing**:
+   - Send valid custom `x-request-id`: Verify response header and error payload use this exact ID.
+   - Send invalid / excessively long `x-request-id`: Verify backend rejects untrusted string and returns a freshly generated UUID.
+   - Send request without `x-request-id`: Verify auto-generated UUID in response header and error payload.
+3. **Build & Graceful Shutdown**:
+   - Build backend with `pnpm --filter @nkc/backend build`.
+   - Confirm clean compilation without lint or type errors.
+4. **Full Playwright Regression Suite**:
+   - Run complete v3.0 Playwright E2E suite against existing test database:
      `KEEP_TEST_DB=true npx playwright test --workers=1 --project=chromium`
    - Assert all 6 suites pass 100% green (`exit code 0`).

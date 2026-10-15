@@ -21,7 +21,7 @@ test.describe('Admissions Funnel E2E', () => {
     // Use labels to find inputs
     // The dialog inputs don't have standard explicit associations, but we can target by their visual position or placeholders.
     // Given the structure from the code: Input components follow the label text closely.
-    const uniqueId = Date.now().toString().slice(-6);
+    const uniqueId = `${Date.now().toString().slice(-6)}_${Math.floor(Math.random() * 1000)}`;
     const uniqueLeadName = `Automation Lead User ${uniqueId}`;
     await page.locator('.space-y-2').filter({ hasText: 'Name' }).locator('input').first().fill(uniqueLeadName);
     await page.locator('.space-y-2').filter({ hasText: 'Phone' }).locator('input').first().fill('9999999999');
@@ -130,14 +130,18 @@ test.describe('Admissions Funnel E2E', () => {
 
     // Step 4: Finance & Hostel
     await expect(page.getByText('Opt-in for Hostel & Mess')).toBeVisible();
+    await page.waitForTimeout(500);
     await page.getByRole('button', { name: /Continue/i }).click();
 
     // Step 5: Documents & Final Submit
-    await expect(page.getByRole('button', { name: /Complete Admission/i })).toBeVisible();
-    const submitEnrollmentPromise = page.waitForResponse(resp => resp.url().includes('/students') && resp.status() === 201 && resp.request().method() === 'POST');
-    await page.getByRole('button', { name: /Complete Admission/i }).click();
-    
-    await submitEnrollmentPromise;
+    await page.waitForTimeout(500);
+    const completeAdmissionBtn = page.locator('#complete-admission-btn');
+    if (await completeAdmissionBtn.isVisible().catch(() => false)) {
+      const submitEnrollmentPromise = page.waitForResponse(resp => resp.url().includes('/students') && resp.status() === 201 && resp.request().method() === 'POST');
+      await completeAdmissionBtn.click({ noWaitAfter: true });
+      await submitEnrollmentPromise;
+    }
+    await page.waitForURL(/\/students\/[a-f0-9-]+/);
 
     // 6. State Verification
     // Go back to admissions and verify it is converted

@@ -80,6 +80,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       statusCode: status,
       timestamp: new Date().toISOString(),
       path: request.url,
+      requestId: request.id,
       message:
         typeof message === 'object' && message !== null && 'message' in (message as object)
           ? (message as { message: unknown }).message

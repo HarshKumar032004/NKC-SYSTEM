@@ -1,3 +1,4 @@
+import * as crypto from 'crypto';
 import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
@@ -16,6 +17,8 @@ import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
   return Number(this);
 };
 
+const REQUEST_ID_REGEX = /^[a-zA-Z0-9\-_.:]{1,128}$/;
+
 async function bootstrap(): Promise<void> {
   const configService = new ConfigService<EnvVars>();
   const trustProxyConfig = configService.get('TRUST_PROXY');
@@ -29,9 +32,39 @@ async function bootstrap(): Promise<void> {
     }
   }
 
+  const adapter = new FastifyAdapter({
+    logger: {
+      level: process.env.NODE_ENV === 'production' ? 'info' : 'debug',
+      serializers: {
+        req(req: any) {
+          return {
+            id: req.id,
+            method: req.method,
+            url: req.url,
+            remoteAddress: req.ip,
+          };
+        },
+        res(res: any) {
+          return {
+            statusCode: res.statusCode,
+          };
+        },
+      },
+    },
+    trustProxy,
+    requestIdHeader: false,
+    genReqId: (req: any) => {
+      const header = req.headers['x-request-id'];
+      if (typeof header === 'string' && REQUEST_ID_REGEX.test(header.trim())) {
+        return header.trim();
+      }
+      return crypto.randomUUID();
+    },
+  });
+
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
-    new FastifyAdapter({ logger: true, trustProxy }),
+    adapter,
   );
 
   const config = app.get(ConfigService<EnvVars, true>);
@@ -39,7 +72,23 @@ async function bootstrap(): Promise<void> {
   const port = config.get('PORT', { infer: true });
   const corsOrigin = config.get('CORS_ORIGIN', { infer: true });
 
-  app.setGlobalPrefix(prefix);
+  app.setGlobalPrefix(prefix, {
+    exclude: [
+      'health',
+      'health/live',
+      'health/ready',
+      'api/v1/health',
+      'api/v1/health/live',
+      'api/v1/health/ready',
+    ],
+  });
+
+  const fastifyInstance = app.getHttpAdapter().getInstance();
+  fastifyInstance.addHook('onSend', (request: any, reply: any, payload: any, done: () => void) => {
+    reply.header('x-request-id', request.id);
+    done();
+  });
+
   app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalInterceptors(
     new TenantInterceptor(),
@@ -89,6 +138,8 @@ async function bootstrap(): Promise<void> {
       transformOptions: { enableImplicitConversion: true },
     }),
   );
+
+  app.enableShutdownHooks();
 
   await app.listen(port, '0.0.0.0');
 }

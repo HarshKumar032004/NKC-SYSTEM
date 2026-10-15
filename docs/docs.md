@@ -599,3 +599,36 @@ Other roles →
 | `seq:student:<branchId>`            | Enrollment number counter           | No TTL                     |
 | `seq:receipt:<branchId>:<year>`     | Receipt number counter              | No TTL                     |
 | `exam_rankings:<branchId>:<examId>` | Ranking cache                       | **No TTL — bug**           |
+
+---
+
+## Part 3 — Health Probes, Observability & Shutdown
+
+### Health Probes
+The backend exposes dual-path health endpoints accessible at both root (`/health*`) and API prefix (`/api/v1/health*`):
+
+- **Liveness (`GET /health/live`, `GET /api/v1/health/live`)**:
+  - Non-blocking event-loop responsiveness probe for Kubernetes liveness.
+  - Returns `200 OK` with `{ status: "ok", service: "nkc-backend", uptimeSeconds, timestamp }`.
+- **Readiness (`GET /health/ready`, `GET /api/v1/health/ready`)**:
+  - Deep dependency probe testing PostgreSQL (`SELECT 1`) and Redis (`ping()`) with strict 2-second timeout per dependency.
+  - Returns `200 OK` when both are healthy with measured latencies: `{ status: "ok", checks: { database: { status: "up", latencyMs }, redis: { status: "up", latencyMs } } }`.
+  - Returns `503 Service Unavailable` with detailed error diagnostics if either dependency fails or times out.
+- **Legacy Health (`GET /health`, `GET /api/v1/health`)**:
+  - Backward-compatible general health status returning `HealthCheckResponse`.
+
+### Request Correlation (`x-request-id`)
+- Incoming `x-request-id` headers are validated against `/^[a-zA-Z0-9\-_.:]{1,128}$/` via Fastify `genReqId` (with `requestIdHeader: false`). Untrusted or oversized inputs fall back to `crypto.randomUUID()`.
+- The canonical `request.id` is propagated across:
+  - Response headers (`x-request-id`).
+  - AsyncLocalStorage tenant context (`tenantAls.getStore()?.requestId`).
+  - Structured application logs (`[${request.id}]`).
+  - Global error responses via `AllExceptionsFilter` (`{ statusCode, timestamp, path, requestId, message }`).
+
+### Graceful Shutdown
+- NestJS shutdown hooks (`app.enableShutdownHooks()`) handle `SIGTERM` / `SIGINT`:
+  - Fastify ceases accepting new requests and drains active HTTP traffic.
+  - BullMQ workers drain and pause active processors.
+  - `PrismaService` disconnects the PostgreSQL connection pool.
+  - `RedisModule` gracefully closes client connections via `redis.quit()`.
+

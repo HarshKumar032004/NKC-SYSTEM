@@ -656,6 +656,7 @@ function NewStudentPageContent() {
             </Button>
           ) : (
             <Button 
+              id="complete-admission-btn"
               type="submit" 
               form="student-form" 
               disabled={form.formState.isSubmitting}

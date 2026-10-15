@@ -1,4 +1,4 @@
-import { Module, Global } from '@nestjs/common';
+import { Module, Global, OnApplicationShutdown, Inject, Logger } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Redis } from 'ioredis';
 import { EnvVars } from '../config/env.schema';
@@ -32,4 +32,21 @@ export const REDIS_CLIENT = 'REDIS_CLIENT';
   ],
   exports: [REDIS_CLIENT],
 })
-export class RedisModule {}
+export class RedisModule implements OnApplicationShutdown {
+  private readonly logger = new Logger(RedisModule.name);
+
+  constructor(@Inject(REDIS_CLIENT) private readonly redis: Redis) {}
+
+  async onApplicationShutdown(signal?: string): Promise<void> {
+    this.logger.log(`Closing Redis client connection (signal: ${signal ?? 'SHUTDOWN'})...`);
+    try {
+      if (this.redis.status === 'ready' || this.redis.status === 'connecting') {
+        await this.redis.quit();
+        this.logger.log('Redis client cleanly disconnected');
+      }
+    } catch (err: any) {
+      this.logger.warn(`Error during Redis quit, forcing disconnect: ${err?.message}`);
+      this.redis.disconnect();
+    }
+  }
+}

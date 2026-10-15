@@ -7,8 +7,13 @@ export class TenantInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
     const request = context.switchToHttp().getRequest();
     const user = request.user;
+    const requestId = request.id;
     
-    return tenantAls.run({ branchId: user?.branchId, bypassRls: user?.role === 'SUPER_ADMIN' }, () => {
+    return tenantAls.run({
+      branchId: user?.branchId,
+      bypassRls: user?.role === 'SUPER_ADMIN',
+      requestId,
+    }, () => {
       return next.handle();
     });
   }

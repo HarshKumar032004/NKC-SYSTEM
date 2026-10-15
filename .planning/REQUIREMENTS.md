@@ -7,15 +7,15 @@ This milestone transitions NKC IMS from feature-complete development to producti
 ---
 
 ## 1. Security & Exception Architecture
-- [ ] Implement and wire a global exception filter mapping Prisma error codes (`P2002` -> 409 Conflict, `P2025` -> 404 Not Found, `P2003` -> 400 Bad Request) and preventing raw database leaks in 500 responses.
-- [ ] Parameterize raw SQL in `PrismaService` (`SET LOCAL app.current_branch_id`) to eliminate `$executeRawUnsafe` string interpolation.
-- [ ] Expand Fastify CORS `allowedHeaders` to permit `Idempotency-Key` and branch context headers.
-- [ ] Disallow default fallback credentials (`changeme`, `nkc_user`) when `NODE_ENV === 'production'` in `env.schema.ts`.
+- [x] Implement and wire a global exception filter mapping Prisma error codes (`P2002` -> 409 Conflict, `P2025` -> 404 Not Found, `P2003` -> 400 Bad Request) and preventing raw database leaks in 500 responses.
+- [x] Parameterize raw SQL in `PrismaService` (`SET LOCAL app.current_branch_id`) to eliminate `$executeRawUnsafe` string interpolation.
+- [x] Expand Fastify CORS `allowedHeaders` to permit `Idempotency-Key` and branch context headers.
+- [x] Disallow default fallback credentials (`changeme`, `nkc_user`) when `NODE_ENV === 'production'` in `env.schema.ts`.
 
 ## 2. Health Probes, Observability & Graceful Shutdown
-- [ ] Upgrade `/health` with dedicated liveness (`/health/live`) and readiness (`/health/ready`) endpoints actively probing PostgreSQL and Redis with 2-second timeouts.
-- [ ] Enable NestJS shutdown hooks (`app.enableShutdownHooks()`) to cleanly drain Fastify connections, the Prisma pool, and BullMQ workers on `SIGTERM`.
-- [ ] Add Fastify request correlation ID propagation (`x-request-id`) across all request logs and background worker context.
+- [x] Upgrade `/health` with dedicated liveness (`/health/live`) and readiness (`/health/ready`) endpoints actively probing PostgreSQL and Redis with 2-second timeouts.
+- [x] Enable NestJS shutdown hooks (`app.enableShutdownHooks()`) to cleanly drain Fastify connections, the Prisma pool, and BullMQ workers on `SIGTERM`.
+- [x] Add Fastify request correlation ID propagation (`x-request-id`) across all request logs and background worker context.
 
 ## 3. Background Jobs, Dead-Letter Queues & Caching
 - [ ] Configure standard BullMQ default job options across all queues (`attempts: 3`, exponential backoff, dead-letter retention, completed job pruning).

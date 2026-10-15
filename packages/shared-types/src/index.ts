@@ -28,5 +28,21 @@ export interface HealthCheckResponse {
   uptimeSeconds: number;
 }
 
+export interface DependencyCheckResult {
+  status: 'up' | 'down';
+  latencyMs?: number;
+  error?: string;
+}
+
+export interface ReadinessCheckResponse {
+  status: HealthStatus;
+  timestamp: string;
+  service: string;
+  checks: {
+    database: DependencyCheckResult;
+    redis: DependencyCheckResult;
+  };
+}
+
 export * from './student.js';
 export * from './branch.js';
