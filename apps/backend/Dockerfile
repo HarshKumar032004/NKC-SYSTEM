@@ -1,5 +1,5 @@
 # Stage 1: Build
-FROM node:18-alpine AS builder
+FROM node:20-alpine AS builder
 
 WORKDIR /usr/src/app
 
@@ -24,7 +24,7 @@ RUN cd apps/backend && pnpm prisma generate
 RUN cd apps/backend && pnpm build
 
 # Stage 2: Production Image
-FROM node:18-alpine AS production
+FROM node:20-alpine AS production
 
 WORKDIR /usr/src/app
 
@@ -44,7 +44,7 @@ COPY --from=builder /usr/src/app/packages/shared-types ./packages/shared-types
 USER node
 
 # Expose API port
-EXPOSE 4000
+EXPOSE 3001
 
 # Start command
 CMD ["node", "apps/backend/dist/main"]

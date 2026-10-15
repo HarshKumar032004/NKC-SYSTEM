@@ -5,12 +5,14 @@ import { LeadStateMachine } from './lead-state-machine';
 
 import { Inject, Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { Redis } from 'ioredis';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 
 @Injectable()
 export class AdmissionsService {
   constructor(
     private readonly prisma: PrismaService,
     @Inject('REDIS_CLIENT') private readonly redis: Redis,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
 
@@ -110,7 +112,7 @@ export class AdmissionsService {
     let retries = 3;
     while (retries > 0) {
       try {
-        return await this.prisma.$transaction(async (tx) => {
+        const conversionResult = await this.prisma.$transaction(async (tx) => {
           // 1. Update Lead Status
           const updatedLead = await tx.lead.update({
             where: { id: leadId },
@@ -168,6 +170,14 @@ export class AdmissionsService {
 
           return { lead: updatedLead, student };
         });
+
+        try {
+          this.eventEmitter.emit('dashboard.kpis.invalidate', { branchId: user.branchId });
+        } catch {
+          // Non-fatal cache invalidation error
+        }
+
+        return conversionResult;
       } catch (error: any) {
         if (error.code === 'P2002' && error.meta?.target?.includes('enrollment_number')) {
           retries--;

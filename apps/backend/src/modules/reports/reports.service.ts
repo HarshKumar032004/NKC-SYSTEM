@@ -1,22 +1,39 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Inject } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { OnEvent } from '@nestjs/event-emitter';
+import { Redis } from 'ioredis';
+import { REDIS_CLIENT } from '../../redis/redis.module';
 
 @Injectable()
 export class ReportsService {
   private readonly logger = new Logger(ReportsService.name);
+  static readonly KPI_CACHE_PREFIX = 'dashboard:kpis:';
+  static readonly KPI_CACHE_TTL = 900; // 15 minutes (in seconds)
 
   constructor(
     private readonly prisma: PrismaService,
-    @InjectQueue('data-export') private readonly exportQueue: Queue
+    @InjectQueue('data-export') private readonly exportQueue: Queue,
+    @Inject(REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
   async getDashboardKpis(branchId: string) {
-    // Assuming materialized views are already populated.
-    // Fallback to empty arrays if views are empty.
-    
+    const cacheKey = `${ReportsService.KPI_CACHE_PREFIX}${branchId}`;
+
+    // 1. Attempt cache retrieval
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        this.logger.debug(`Cache HIT for dashboard KPIs: ${branchId}`);
+        return JSON.parse(cached);
+      }
+    } catch (err: any) {
+      this.logger.warn(`Redis KPI cache read error for branch ${branchId}: ${err?.message}`);
+    }
+
+    // 2. Cache miss: compute KPIs
     try {
       const startOfMonth = new Date();
       startOfMonth.setDate(1);
@@ -53,7 +70,7 @@ export class ReportsService {
 
       const revenueThisMonth = feeInvoices.reduce((sum, inv) => sum + Number(inv.amount), 0);
 
-      return {
+      const result = {
         financialSummary,
         academicFunnel,
         attendanceTrends,
@@ -68,6 +85,16 @@ export class ReportsService {
           recentAdmissions
         }
       };
+
+      // Store in Redis with 15-minute TTL
+      try {
+        await this.redis.set(cacheKey, JSON.stringify(result), 'EX', ReportsService.KPI_CACHE_TTL);
+        this.logger.debug(`Cached dashboard KPIs for branch: ${branchId} (TTL: ${ReportsService.KPI_CACHE_TTL}s)`);
+      } catch (err: any) {
+        this.logger.warn(`Redis KPI cache write error for branch ${branchId}: ${err?.message}`);
+      }
+
+      return result;
     } catch (err) {
       this.logger.error('Failed to query KPIs. Ensure materialized views are created.', err);
       // Fallback for UI during dev if view is not migrated yet
@@ -103,7 +130,7 @@ export class ReportsService {
 
         const revenueThisMonth = feeInvoices.reduce((sum, inv) => sum + Number(inv.amount), 0);
 
-        return {
+        const fallbackResult = {
           financialSummary: [],
           academicFunnel: [],
           attendanceTrends: [],
@@ -118,6 +145,15 @@ export class ReportsService {
             recentAdmissions
           }
         };
+
+        // Also cache fallback results for shorter duration (60s) or normal TTL
+        try {
+          await this.redis.set(cacheKey, JSON.stringify(fallbackResult), 'EX', 60);
+        } catch {
+          // ignore cache write error on fallback
+        }
+
+        return fallbackResult;
       } catch (innerErr) {
         return {
           financialSummary: [],
@@ -135,6 +171,42 @@ export class ReportsService {
           }
         };
       }
+    }
+  }
+
+  @OnEvent('dashboard.kpis.invalidate', { async: true })
+  async handleKpisInvalidateEvent(payload?: { branchId?: string }): Promise<void> {
+    await this.invalidateDashboardKpis(payload?.branchId);
+  }
+
+  async invalidateDashboardKpis(branchId?: string): Promise<void> {
+    try {
+      if (branchId) {
+        const cacheKey = `${ReportsService.KPI_CACHE_PREFIX}${branchId}`;
+        await this.redis.del(cacheKey);
+        this.logger.debug(`Invalidated dashboard KPI cache for branch: ${branchId}`);
+      } else {
+        // Safe cursor-based iteration: never assume a single scan returns all keys
+        let cursor = '0';
+        let totalDeleted = 0;
+        do {
+          const [nextCursor, keys] = await this.redis.scan(
+            cursor,
+            'MATCH',
+            `${ReportsService.KPI_CACHE_PREFIX}*`,
+            'COUNT',
+            100
+          );
+          cursor = nextCursor;
+          if (keys.length > 0) {
+            await this.redis.del(...keys);
+            totalDeleted += keys.length;
+          }
+        } while (cursor !== '0');
+        this.logger.debug(`Invalidated all dashboard KPI caches (${totalDeleted} keys deleted)`);
+      }
+    } catch (err: any) {
+      this.logger.warn(`Failed to invalidate dashboard KPI cache: ${err?.message}`);
     }
   }
 
@@ -162,6 +234,9 @@ export class ReportsService {
       await this.prisma.$executeRawUnsafe(`REFRESH MATERIALIZED VIEW CONCURRENTLY mv_academic_funnel;`);
       await this.prisma.$executeRawUnsafe(`REFRESH MATERIALIZED VIEW CONCURRENTLY mv_attendance_trends;`);
       this.logger.log('Materialized views refreshed successfully.');
+
+      // Invalidate all cached dashboard KPIs so fresh materialized views are served immediately
+      await this.invalidateDashboardKpis();
     } catch (err: any) {
       if (err.code === 'P2010' && err.message.includes('42P01')) {
         this.logger.warn('Materialized views missing (42P01). Run migrations.');

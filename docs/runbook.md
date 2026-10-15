@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-09-13
+> Last verified against codebase: 2026-10-15
 > Update this file when: new environment variables are added, the local setup changes, or a new manual step is required.
 
 # NKC IMS — Operations Runbook
@@ -204,14 +204,64 @@ The seed script (`prisma/seed.ts`) creates:
 
 ---
 
-## Deployment Notes
+## Disaster Recovery & Database Backups
 
-- No CI/CD configuration was found in the repository at the time of this writing.
-- Separate Dockerfiles exist for frontend (`apps/frontend/Dockerfile`) and backend (`apps/backend/Dockerfile`).
-- Production deployment should:
+The system includes automated backup and recovery scripts in `scripts/`:
+
+### 1. Automated Backups (`scripts/backup-db.sh`)
+- **Connection:** Bypasses PgBouncer transaction pooling to connect directly to PostgreSQL via `$DIRECT_URL` (port 5432).
+- **Format:** Generates timestamped gzip-compressed SQL dumps: `./backups/nkc_ims_backup_YYYYMMDD_HHMMSS.sql.gz`.
+- **Integrity Validation:** Every archive is immediately verified with `gzip -t` upon completion.
+- **Retention:** Automatically purges backup archives older than `--retention-days` (default: 30 days).
+- **Credential Safety:** Masks database passwords in all stdout/stderr logging.
+- **PostgreSQL 16 Compatibility:** Uses host `pg_dump` if available or transparently runs containerized PostgreSQL 16 client tools via Docker.
+
+```bash
+# Manual backup execution
+./scripts/backup-db.sh
+
+# Custom output directory and retention
+./scripts/backup-db.sh --output-dir /var/backups/nkc --retention-days 60
+
+# Production Crontab (Daily backup at 02:00 AM UTC)
+0 2 * * * cd /home/harsh/NKC\ SYSTEM && DIRECT_URL="$DIRECT_URL" ./scripts/backup-db.sh --output-dir /var/backups/nkc --retention-days 30 >> /var/log/nkc-backup.log 2>&1
+```
+
+### 2. Disaster Recovery & Database Restoration (`scripts/restore-db.sh`)
+- **Safety Protocol:**
+  - Never test restorations against development, production, or active test databases.
+  - Test restores in an isolated database (e.g. `nkc_restore_test`).
+  - Target database names containing `prod`, `production`, or `live` require explicit `--force`.
+  - Prompts for interactive confirmation (`Type 'RESTORE'`) unless `--force` is passed.
+- **Materialized Views:** Automatically pre-drops dependent materialized views before restoring tables to prevent dependency errors (`cannot drop table ... because other objects depend on it`), then re-creates and validates all materialized views (`mv_branch_financial_summary`, `mv_academic_funnel`, `mv_attendance_trends`).
+- **Cache Synchronization:** Connects to the configured Redis instance and evicts all cached dashboard KPIs (`dashboard:kpis:*`) using non-blocking multi-page cursor iteration. If Redis is down, reports a clear warning that restoration succeeded while cache sync remains incomplete.
+
+```bash
+# Interactive restore
+./scripts/restore-db.sh ./backups/nkc_ims_backup_20261015_175504.sql.gz
+
+# Automated restore to dedicated target database
+./scripts/restore-db.sh ./backups/nkc_ims_backup_20261015_175504.sql.gz --target-db nkc_restore_test --force
+```
+
+---
+
+## Deployment & Containerization Notes
+
+- **Docker Base Images:** Both `apps/backend/Dockerfile` and `apps/frontend/Dockerfile` use `node:20-alpine` (Node 20 LTS).
+- **Container Port Matrix:**
+  - Backend API: `3001` (`EXPOSE 3001`, matching default `PORT=3001`).
+  - Frontend: `3000` (`EXPOSE 3000`, matching Next.js default).
+  - PgBouncer: `6432` (transaction pooling for runtime queries).
+  - PostgreSQL Direct: `5432` (migrations and `backup-db.sh` / `restore-db.sh`).
+- **Non-Root Execution:** Containers run as unprivileged users (`USER node` in backend, `USER nextjs` in frontend).
+- **Standalone Next.js Build:** Frontend uses `output: 'standalone'` in `next.config.ts` for minimal production container footprint.
+- **Production CSP:** When `NODE_ENV=production`, `apps/frontend/next.config.ts` removes all development `http://localhost:*` and `ws://localhost:*` connect-src origins, allowing only `'self'`, `https://*`, and `wss://*`.
+- **Production deployment checklist:**
   1. Set `NODE_ENV=production`
-  2. Set `COOKIE_SECRET` and all required env vars (even unused ones are validated by `config/env.schema.ts`)
-  3. Run `prisma migrate deploy` (not `migrate dev`) before starting the backend
+  2. Set `COOKIE_SECRET` and all required env vars (validated by `config/env.schema.ts`)
+  3. Run `prisma migrate deploy` (using `DIRECT_URL`) before starting the backend
   4. Run `materialized_views.sql` on first deploy (and after a database reset)
   5. Rotate default seed credentials immediately
   6. Point `SMTP_HOST/PORT/USER/PASS` to a real mail provider (Mailgun, SendGrid, etc.)
+  7. Schedule daily cron backups via `scripts/backup-db.sh`

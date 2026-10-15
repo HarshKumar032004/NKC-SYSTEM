@@ -133,8 +133,10 @@
 ## C. Design Gaps (Not Bugs, But Worth Knowing)
 
 ### GAP-001 — Dashboard KPI queries are not cached
+- **Status:** FIXED 2026-10-15
 - **File:** `apps/backend/src/modules/reports/reports.service.ts`
-- **Detail:** A TODO comment in the service says "Ideally use Redis to cache these results for 15 minutes." Every dashboard page load fires 11 parallel Prisma queries. Under load this will be noticeable.
+- **Detail:** `ReportsService.getDashboardKpis` now caches calculated metrics in Redis with a 15-minute TTL (`EX 900`) strictly scoped by branch (`dashboard:kpis:${branchId}`). Cache invalidation is event-driven via `@OnEvent('dashboard.kpis.invalidate')` fired after database transactions commit in student creation, lead conversion, and fee payment, and through safe multi-page `redis.scan` cursor iteration during hourly materialized view refreshes.
+- **Verification:** Unit tests in `reports.service.spec.ts` verify cache HITs bypass Prisma, cache MISSes serialize with 900s TTL, branch keys remain isolated, and cursor scans iterate cleanly to completion.
 
 ### GAP-002 — `GET /operations/batches` has write side effects
 - **File:** `apps/backend/src/modules/operations/operations.service.ts`

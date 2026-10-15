@@ -41,14 +41,15 @@ test.describe('Guardian Data Integrity', () => {
     await page.getByRole('button', { name: /Continue/i }).click();
     
     // Step 5: Documents & Submit
-    const submitButton = page.locator('button[type="submit"]');
-    await expect(submitButton).toBeVisible();
     await page.waitForTimeout(500);
-
-    await Promise.all([
-      page.waitForURL(/\/students\/[a-zA-Z0-9-]{36}/),
-      submitButton.click(),
-    ]);
+    const completeAdmissionBtn = page.locator('#complete-admission-btn');
+    await expect(completeAdmissionBtn).toBeVisible();
+    const submitEnrollmentPromise = page.waitForResponse(
+      (resp) => resp.url().includes('/students') && resp.status() === 201 && resp.request().method() === 'POST'
+    );
+    await completeAdmissionBtn.click({ noWaitAfter: true });
+    await submitEnrollmentPromise;
+    await page.waitForURL(/\/students\/[a-zA-Z0-9-]{36}/);
 
     const studentId = page.url().split('/').pop();
     expect(studentId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);

@@ -7,6 +7,7 @@ import { CreateStudentDto, UpdateStudentDto, StudentFilterQueryDto } from '@nkc/
 import { User, AuditAction } from '@prisma/client';
 import { STORAGE_CLIENT } from '../storage/storage.module';
 import { Redis } from 'ioredis';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { maskPii } from '../../utils/mask-pii.util';
 import * as crypto from 'crypto';
 
@@ -19,6 +20,7 @@ export class StudentsService {
     @Inject(STORAGE_CLIENT) private readonly s3Client: S3Client,
     private readonly configService: ConfigService,
     @Inject('REDIS_CLIENT') private readonly redis: Redis,
+    private readonly eventEmitter: EventEmitter2,
   ) {
     this.bucketName = this.configService.get('R2_BUCKET_NAME') || 'nkc-ims-vault';
   }
@@ -90,7 +92,7 @@ export class StudentsService {
 
 
 
-    return await this.prisma.$transaction(async (tx) => {
+    const createdStudent = await this.prisma.$transaction(async (tx) => {
       const student = await tx.student.create({
         data: {
           enrollmentNumber,
@@ -184,6 +186,14 @@ export class StudentsService {
       student.photoUrl = await this.signPhotoUrl(student.photoUrl);
       return student;
     }, { timeout: 15000 });
+
+    try {
+      this.eventEmitter.emit('dashboard.kpis.invalidate', { branchId: activeBranchId });
+    } catch {
+      // Non-fatal cache invalidation error
+    }
+
+    return createdStudent;
   }
 
   async findAll(query: StudentFilterQueryDto, activeBranchId: string) {

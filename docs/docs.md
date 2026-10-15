@@ -496,11 +496,12 @@ Standard user management. Create forces `branchId = req.user.branchId`. Toggle a
 10. Last 3 notices created by users in the selected branch
 11. Last 5 enrolled students by admissionDate desc (with batch)
 
-**Fallback:** If views don't exist (PG error 42P01) → empty arrays for chart data, real-time queries still run. If real-time queries also fail → all zeros.
+**Fallback:** If views don't exist (PG error 42P01) → empty arrays for chart data, real-time queries still run. If real-time queries also fail → all zeros.  
+**Caching & Invalidation:** Results are cached in Redis (`dashboard:kpis:<branchId>`) with a 15-minute TTL (`EX 900`). The cache is invalidated event-driven via `@OnEvent('dashboard.kpis.invalidate')` emitted asynchronously after transaction commits in `StudentsService.createStudent`, `AdmissionsService.convertLeadToStudent`, and `FeesService.processPayment`, as well as on hourly cron completion in `refreshMaterializedViews()` using non-blocking multi-page `redis.scan` cursor iteration.
 
 ### Reports — `POST /reports/export`
 
-Queues a BullMQ `data-export` job. The current processor exists but emits mock CSV rows and may fall back to a localhost download URL; the Reports UI does not claim export success until a production-ready export flow is confirmed. See [known-issues.md](known-issues.md).
+Queues a BullMQ `data-export` job. All BullMQ queues (`data-export`, `attendance-alerts`, `fee-reminders`, `report-generation`) are configured with standardized default job options: `attempts: 3`, exponential backoff (`delay: 1000`), completed pruning (`count: 1000, age: 86400`), and 7-day failed-job retention (`removeOnFail: { count: 5000, age: 604800 }`). Connection settings enforce `maxRetriesPerRequest: null`. Notification processors (`fee-reminders`, `attendance-alerts`) verify delivery before marking `DELIVERED` and dedup already-delivered recipients on retry to avoid duplicate external messages.
 
 ---
 
@@ -598,6 +599,7 @@ Other roles →
 | `idempotency:payment:<key>`         | Payment dedup lock / cache          | 60s (lock), 86400s (cache) |
 | `seq:student:<branchId>`            | Enrollment number counter           | No TTL                     |
 | `seq:receipt:<branchId>:<year>`     | Receipt number counter              | No TTL                     |
+| `dashboard:kpis:<branchId>`         | Cached dashboard metrics            | 900s (15m)                 |
 | `exam_rankings:<branchId>:<examId>` | Ranking cache                       | **No TTL — bug**           |
 
 ---

@@ -9,6 +9,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { STORAGE_CLIENT } from '../storage/storage.module';
 import { maskPii } from '../../utils/mask-pii.util';
 import { Redis } from 'ioredis';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 
 @Injectable()
 export class FeesService {
@@ -20,6 +21,7 @@ export class FeesService {
     private readonly configService: ConfigService,
     @Inject('REDIS_CLIENT') private readonly redis: Redis,
     private readonly alertsService: AlertsService,
+    private readonly eventEmitter: EventEmitter2,
   ) {
     this.bucketName = this.configService.get('R2_BUCKET_NAME') || 'nkc-ims-vault';
   }
@@ -87,7 +89,7 @@ export class FeesService {
     let retries = 3;
     while (retries > 0) {
       try {
-        return await this.prisma.$transaction(async (tx) => {
+        const paymentResult = await this.prisma.$transaction(async (tx) => {
           // 1. Fetch Installment
           const installment = await tx.feeInstallment.findFirst({
             where: { id: installmentId, studentId, student: { branchId: user.branchId } }
@@ -179,6 +181,14 @@ export class FeesService {
 
           return { transaction, receipt };
         }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+
+        try {
+          this.eventEmitter.emit('dashboard.kpis.invalidate', { branchId: user.branchId });
+        } catch {
+          // Non-fatal cache invalidation error
+        }
+
+        return paymentResult;
       } catch (error: any) {
         // Handle serialization failure (P2034) or unique constraint violation (P2002)
         if (error.code === 'P2034' || error.code === 'P2002') {

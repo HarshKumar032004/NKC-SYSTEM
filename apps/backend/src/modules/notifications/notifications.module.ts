@@ -11,6 +11,22 @@ import { EmailProvider } from './providers/email.provider';
 import { AttendanceAlertsProcessor } from './processors/attendance-alerts.processor';
 import { FeeRemindersProcessor } from './processors/fee-reminders.processor';
 
+export const DEFAULT_BULLMQ_JOB_OPTIONS = {
+  attempts: 3,
+  backoff: {
+    type: 'exponential' as const,
+    delay: 1000,
+  },
+  removeOnComplete: {
+    count: 1000,
+    age: 86400, // 24 hours
+  },
+  removeOnFail: {
+    count: 5000,
+    age: 604800, // 7 days failed-job retention
+  },
+};
+
 @Module({
   imports: [
     ConfigModule,
@@ -32,20 +48,23 @@ import { FeeRemindersProcessor } from './processors/fee-reminders.processor';
               tls: redisUrl.startsWith('rediss://') ? {} : undefined,
               maxRetriesPerRequest: null,
             }),
+            defaultJobOptions: DEFAULT_BULLMQ_JOB_OPTIONS,
           };
         }
         return {
           connection: {
-            host: configService.get('REDIS_HOST', 'localhost'),
-            port: configService.get('REDIS_PORT', 6379),
+            host: configService.get<string>('REDIS_HOST', 'localhost'),
+            port: Number(configService.get<number>('REDIS_PORT', 6379)),
+            maxRetriesPerRequest: null,
           },
+          defaultJobOptions: DEFAULT_BULLMQ_JOB_OPTIONS,
         };
       },
     }),
     BullModule.registerQueue(
-      { name: 'attendance-alerts' },
-      { name: 'fee-reminders' },
-      { name: 'report-generation' }
+      { name: 'attendance-alerts', defaultJobOptions: DEFAULT_BULLMQ_JOB_OPTIONS },
+      { name: 'fee-reminders', defaultJobOptions: DEFAULT_BULLMQ_JOB_OPTIONS },
+      { name: 'report-generation', defaultJobOptions: DEFAULT_BULLMQ_JOB_OPTIONS }
     ),
   ],
   providers: [

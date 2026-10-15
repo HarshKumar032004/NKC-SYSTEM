@@ -25,13 +25,14 @@ NKC IMS is a multi-branch, multi-tenant SaaS platform for coaching institutes (K
 For deep documentation, refer to the `docs/` folder, specifically `docs/brain.md`, `docs/schema.md`, and `docs/known-issues.md`.
 
 ## Current State
-- **v3.0 (Phase 9.0 Production Stability & E2E Reliability)**: Shipped and verified. Full-suite automated Playwright E2E test coverage across all core domains (Admissions CRM, Student Lifecycle, Timetable Conflicts, HR/Payroll, Exams Grading) running against an isolated PostgreSQL test environment with live TOTP MFA authentication. Non-destructive Guardian upserts with ownership validation enforced.
+- **v4.0 (Phase 10.0 Production Readiness & Operational Reliability)**: Shipped and verified. Enterprise operational readiness and reliability achieved: parameterized RLS database context (`$queryRaw` template literals), global Prisma exception mapping (`P2002`, `P2025`, `P2003`) with production error sanitization, expanded Fastify CORS headers, dual `/health/live` and `/health/ready` probes with active PostgreSQL and Redis pings, graceful termination shutdown hooks, standardized BullMQ retry backoffs with 7-day failed retention, 15-minute Redis caching for branch dashboard KPIs (`GAP-001`) with automated invalidation, container modernization to Node 20 LTS, automated disaster recovery scripts (`scripts/backup-db.sh`, `scripts/restore-db.sh`), and 100% green verified Playwright E2E test suite.
 
 <details>
 <summary>Archived States</summary>
+- **v3.0 (Phase 9.0 Production Stability & E2E Reliability)**: Shipped and verified. Full-suite automated Playwright E2E test coverage across all core domains (Admissions CRM, Student Lifecycle, Timetable Conflicts, HR/Payroll, Exams Grading) running against an isolated PostgreSQL test environment with live TOTP MFA authentication. Non-destructive Guardian upserts with ownership validation enforced.
 - **v2.0 (Phase 8.0 Frontend Completeness & E2E Verification)**: Shipped and verified. The frontend is fully connected to the backend API, RBAC/CASL is strictly enforced in the UI, and all hardcoded mocks across Admissions, HR, Timetable, and Exams have been successfully eliminated.
 - **v1.0 (Phase 7.2 Backend Modernization)**: Shipped and verified. Critical data integrity constraints, storage security, queue-based data exports, and backend architecture hardening are completed.
 </details>
 
 ## Next Milestone Goals
-- **v4.0 (Phase 10.0 Production Readiness & Operational Reliability)**: Transition NKC IMS to production operational maturity through comprehensive security hardening (Prisma exception mapping, parameterized context queries, CORS header expansion), dual-probe health checks (`/health/live`, `/health/ready`), graceful shutdown handling, BullMQ dead-letter retry resiliency, KPI Redis caching, container upgrades (Node 20 LTS), and disaster recovery runbooks. All changes must preserve verified v3.0 E2E suites 100% green.
+- Plan the next milestone via `/gsd-new-milestone`.
