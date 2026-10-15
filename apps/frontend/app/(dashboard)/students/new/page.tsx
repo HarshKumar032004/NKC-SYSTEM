@@ -68,7 +68,6 @@ function NewStudentPageContent() {
       branchId: activeBranchId || '',
       guardians: [
         { name: '', relationship: 'Father', phone: '', email: '', occupation: '', isPrimary: true },
-        { name: '', relationship: 'Mother', phone: '', email: '', occupation: '', isPrimary: false },
       ],
       batchId: '',
       email: emailParam,
@@ -103,6 +102,11 @@ function NewStudentPageContent() {
       // Create Student first (without photoUrl, will patch later)
       const res = await apiClient.post<{ id: string }>('/students', {
         ...data,
+        aadharNumber: data.aadharNumber || undefined,
+        email: data.email || undefined,
+        phone: data.phone || undefined,
+        previousSchool: data.previousSchool || undefined,
+        address: data.address || undefined,
         leadId: leadId || undefined,
       });
       const studentId = res.data.id;
@@ -176,7 +180,8 @@ function NewStudentPageContent() {
   };
 
   const onInvalid = (errors: any) => {
-    console.error('Validation Errors:', errors);
+    console.error('Validation Errors:', JSON.stringify(errors));
+    console.error('Current Form Values:', JSON.stringify(form.getValues()));
     
     // Create a readable error message
     const errorFields = Object.keys(errors).join(', ');
@@ -408,7 +413,7 @@ function NewStudentPageContent() {
                       control={form.control}
                       name="batchId"
                       render={({ field }) => (
-                        <Select onValueChange={field.onChange} defaultValue={field.value}>
+                        <Select onValueChange={field.onChange} value={field.value}>
                           <SelectTrigger id="batchId" className="bg-white dark:bg-slate-950">
                             <SelectValue placeholder="Select an academic batch" />
                           </SelectTrigger>

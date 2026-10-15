@@ -61,11 +61,7 @@ export class StudentsService {
     });
   }
 
-  async createStudent(dto: CreateStudentDto, user: User, auditContext?: { ip?: string; userAgent?: string }) {
-    // Enforce branch isolation: only SUPER_ADMIN can create outside their own branch
-    const isSuperAdmin = (user as any).role === 'SUPER_ADMIN';
-    const activeBranchId = isSuperAdmin && dto.branchId ? dto.branchId : user.branchId;
-
+  async createStudent(dto: CreateStudentDto, activeBranchId: string, user: User, auditContext?: { ip?: string; userAgent?: string }) {
     // 1. Get atomic incremental sequence from Redis
     const seqKey = `seq:student:${activeBranchId}`;
     let seqNumber = await this.redis.incr(seqKey);
@@ -104,13 +100,13 @@ export class StudentsService {
           gender: dto.gender,
           bloodGroup: dto.bloodGroup,
           branchId: activeBranchId, // Enforced tenant isolation
-          photoUrl: dto.photoUrl,
-          address: dto.address,
-          email: dto.email,
-          phone: dto.phone,
-          aadharNumber: dto.aadharNumber,
+          photoUrl: dto.photoUrl || null,
+          address: dto.address || null,
+          email: dto.email || null,
+          phone: dto.phone || null,
+          aadharNumber: dto.aadharNumber || null,
           admissionDate: dto.admissionDate,
-          previousSchool: dto.previousSchool,
+          previousSchool: dto.previousSchool || null,
           isHosteler: dto.isHosteler,
           discountPercent: dto.discountPercent,
           paymentType: dto.paymentType,
@@ -190,11 +186,7 @@ export class StudentsService {
     }, { timeout: 15000 });
   }
 
-  async findAll(query: StudentFilterQueryDto, user: User) {
-    // Enforce branch isolation: only SUPER_ADMIN can query outside their own branch
-    const isSuperAdmin = (user as any).role === 'SUPER_ADMIN';
-    const activeBranchId = isSuperAdmin && query.branchId ? query.branchId : user.branchId;
-
+  async findAll(query: StudentFilterQueryDto, activeBranchId: string) {
     const where: any = {
       branchId: activeBranchId,
       deletedAt: null,
@@ -272,9 +264,9 @@ export class StudentsService {
     };
   }
 
-  async findOne(id: string, user: User) {
+  async findOne(id: string, activeBranchId: string) {
     const student = await this.prisma.student.findFirst({
-      where: { id, branchId: user.branchId, deletedAt: null },
+      where: { id, branchId: activeBranchId, deletedAt: null },
       include: {
         guardians: true,
         enrollments: { include: { batch: { include: { course: true } } } },
@@ -328,10 +320,7 @@ export class StudentsService {
     return shapedStudent;
   }
 
-  async update(id: string, dto: UpdateStudentDto, user: User, auditContext?: { ip?: string; userAgent?: string }) {
-    const isSuperAdmin = (user as any).role === 'SUPER_ADMIN';
-    const activeBranchId = isSuperAdmin && dto.branchId ? dto.branchId : user.branchId;
-
+  async update(id: string, dto: UpdateStudentDto, activeBranchId: string, user: User, auditContext?: { ip?: string; userAgent?: string }) {
     const student = await this.prisma.student.findFirst({
       where: { id, branchId: activeBranchId, deletedAt: null },
     });
@@ -341,18 +330,87 @@ export class StudentsService {
     }
 
     return await this.prisma.$transaction(async (tx) => {
-      // Remove nested creations/updates from dto if they exist for a simple update
-      // In a robust implementation we'd handle updating guardians and enrollments too.
-      // For now, we update scalar fields.
       const dataToUpdate = { ...dto } as any;
+      const incomingGuardians = dataToUpdate.guardians;
+      const incomingBatchId = dataToUpdate.batchId;
+      
       delete dataToUpdate.guardians;
       delete dataToUpdate.enrollments;
       delete dataToUpdate.batchId;
       delete dataToUpdate.skills;
+      
+      if (incomingGuardians && Array.isArray(incomingGuardians)) {
+        const existingGuardians = await tx.guardian.findMany({ where: { studentId: id } });
+        const existingIds = existingGuardians.map((g: any) => g.id);
+        
+        const incomingIds = incomingGuardians.filter((g: any) => g.id).map((g: any) => g.id);
+        
+        // Ownership validation: reject if incoming ID doesn't belong to this student
+        const invalidIds = incomingIds.filter((id: string) => !existingIds.includes(id));
+        if (invalidIds.length > 0) {
+          throw new BadRequestException(`Invalid guardian IDs provided: ${invalidIds.join(', ')}`);
+        }
+
+        const toCreate = incomingGuardians.filter((g: any) => !g.id);
+        const toUpdate = incomingGuardians.filter((g: any) => g.id && existingIds.includes(g.id));
+        const toDeleteIds = existingIds.filter((extId: string) => !incomingIds.includes(extId));
+        
+        dataToUpdate.guardians = {
+          ...(toDeleteIds.length > 0 && { deleteMany: { id: { in: toDeleteIds } } }),
+          ...(toCreate.length > 0 && {
+            create: toCreate.map((g: any) => ({
+              name: g.name,
+              relationship: g.relationship,
+              phone: g.phone,
+              email: g.email,
+              occupation: g.occupation,
+              isPrimary: g.isPrimary,
+            })),
+          }),
+          ...(toUpdate.length > 0 && {
+            update: toUpdate.map((g: any) => ({
+              where: { id: g.id },
+              data: {
+                name: g.name,
+                relationship: g.relationship,
+                phone: g.phone,
+                email: g.email,
+                occupation: g.occupation,
+                isPrimary: g.isPrimary,
+              },
+            })),
+          }),
+        };
+      }
+      
+      if (incomingBatchId) {
+        // Find current active enrollment
+        const currentActive = await tx.enrollment.findFirst({
+          where: { studentId: id, status: 'ACTIVE' }
+        });
+        
+        if (!currentActive || currentActive.batchId !== incomingBatchId) {
+          if (currentActive) {
+            // Deactivate old
+            await tx.enrollment.update({
+              where: { id: currentActive.id },
+              data: { status: 'TRANSFERRED' }
+            });
+          }
+          // Create new enrollment
+          dataToUpdate.enrollments = {
+            create: {
+              batchId: incomingBatchId,
+              status: 'ACTIVE'
+            }
+          };
+        }
+      }
 
       const updatedStudent = await tx.student.update({
         where: { id },
         data: dataToUpdate,
+        include: { guardians: true, enrollments: true }
       });
 
       await this.logAudit(tx, user.id, 'UPDATE', student.id, student, updatedStudent, auditContext);
@@ -361,14 +419,12 @@ export class StudentsService {
     });
   }
 
-  async generateUploadIntent(studentId: string, fileMeta: { fileName: string; mimeType: string; sizeBytes: number }, user: User, isPhoto = false) {
-    const isSuperAdmin = (user as any).role === 'SUPER_ADMIN';
-
+  async generateUploadIntent(studentId: string, fileMeta: { fileName: string; mimeType: string; sizeBytes: number }, activeBranchId: string, isPhoto = false) {
     // Verify student exists and belongs to branch
     const student = await this.prisma.student.findFirst({
       where: { 
         id: studentId, 
-        ...(isSuperAdmin ? {} : { branchId: user.branchId }), 
+        branchId: activeBranchId, 
         deletedAt: null 
       },
     });
@@ -403,13 +459,11 @@ export class StudentsService {
     return { uploadUrl, fileKey };
   }
 
-  async confirmDocumentUpload(studentId: string, fileKey: string, documentType: string, user: User) {
-    const isSuperAdmin = (user as any).role === 'SUPER_ADMIN';
-
+  async confirmDocumentUpload(studentId: string, fileKey: string, documentType: string, activeBranchId: string) {
     const student = await this.prisma.student.findFirst({
       where: { 
         id: studentId, 
-        ...(isSuperAdmin ? {} : { branchId: user.branchId }), 
+        branchId: activeBranchId, 
         deletedAt: null 
       },
     });
@@ -451,14 +505,12 @@ export class StudentsService {
     }
   }
 
-  async generatePresignedDownloadUrl(studentId: string, documentId: string, user: User) {
-    const isSuperAdmin = (user as any).role === 'SUPER_ADMIN';
-
+  async generatePresignedDownloadUrl(studentId: string, documentId: string, activeBranchId: string) {
     const document = await this.prisma.document.findFirst({
       where: { 
         id: documentId, 
         studentId,
-        ...(isSuperAdmin ? {} : { student: { branchId: user.branchId } })
+        student: { branchId: activeBranchId }
       },
     });
 

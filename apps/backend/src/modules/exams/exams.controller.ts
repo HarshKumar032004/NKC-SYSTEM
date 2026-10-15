@@ -1,4 +1,5 @@
 import { Controller, Post, Get, Body, Param, Req, UseGuards } from '@nestjs/common';
+import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { ExamsService, BulkMarksDto } from './exams.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
@@ -12,32 +13,32 @@ export class ExamsController {
 
   @Post()
   @CheckPolicies((ability) => ability.can(Action.Create, 'Exam'))
-  createExam(@Body() payload: any, @Req() req: any) {
-    return this.examsService.createExam(req.user.branchId, payload);
+  createExam(@Body() payload: any, @ActiveBranch() branchId: string) {
+    return this.examsService.createExam(branchId, payload);
   }
 
   @Get()
   @CheckPolicies((ability) => ability.can(Action.Read, 'Exam'))
-  listExams(@Req() req: any) {
-    return this.examsService.listExams(req.user.branchId);
+  listExams(@ActiveBranch() branchId: string) {
+    return this.examsService.listExams(branchId);
   }
 
   @Get(':examId')
   @CheckPolicies((ability) => ability.can(Action.Read, 'Exam'))
-  getExam(@Param('examId') examId: string, @Req() req: any) {
-    return this.examsService.getExam(req.user.branchId, examId);
+  getExam(@Param('examId') examId: string, @ActiveBranch() branchId: string) {
+    return this.examsService.getExam(branchId, examId);
   }
 
   @Post(':examId/marks')
   @CheckPolicies((ability) => ability.can(Action.Update, 'ExamResult'))
-  saveMarks(@Param('examId') examId: string, @Body() payload: BulkMarksDto, @Req() req: any) {
-    return this.examsService.saveMarks(req.user.branchId, examId, payload);
+  saveMarks(@Param('examId') examId: string, @Body() payload: BulkMarksDto, @ActiveBranch() branchId: string) {
+    return this.examsService.saveMarks(branchId, examId, payload);
   }
 
   @Get(':examId/rankings')
   @CheckPolicies((ability) => ability.can(Action.Read, 'ExamResult'))
-  calculateRankings(@Param('examId') examId: string, @Req() req: any) {
-    return this.examsService.calculateRankings(req.user.branchId, examId);
+  calculateRankings(@Param('examId') examId: string, @ActiveBranch() branchId: string) {
+    return this.examsService.calculateRankings(branchId, examId);
   }
 
   @Get(':examId/report-card/:studentId')
@@ -45,8 +46,8 @@ export class ExamsController {
   generateReportCard(
     @Param('examId') examId: string,
     @Param('studentId') studentId: string,
-    @Req() req: any
+    @ActiveBranch() branchId: string
   ) {
-    return this.examsService.generateReportCardPdf(req.user.branchId, examId, studentId);
+    return this.examsService.generateReportCardPdf(branchId, examId, studentId);
   }
 }

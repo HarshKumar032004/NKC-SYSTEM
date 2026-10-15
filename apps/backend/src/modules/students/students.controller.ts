@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Body, Patch, Param, Delete, Query, UseGuards, Req, BadRequestException, ParseUUIDPipe } from '@nestjs/common';
+import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { StudentsService } from './students.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
@@ -16,30 +17,30 @@ export class StudentsController {
   @Post()
   @CheckPolicies((ability) => ability.can(Action.Create, 'Student'))
   @UsePipes(new ZodValidationPipe(CreateStudentSchema))
-  create(@Body() createStudentDto: CreateStudentDto, @Req() req: any) {
+  create(@Body() createStudentDto: CreateStudentDto, @Req() req: any, @ActiveBranch() branchId: string) {
     const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
-    return this.studentsService.createStudent(createStudentDto, req.user, auditContext);
+    return this.studentsService.createStudent(createStudentDto, branchId, req.user, auditContext);
   }
 
   @Get()
   @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
   @UsePipes(new ZodValidationPipe(StudentFilterQuerySchema))
-  findAll(@Query() query: StudentFilterQueryDto, @Req() req: any) {
-    return this.studentsService.findAll(query, req.user);
+  findAll(@Query() query: StudentFilterQueryDto, @ActiveBranch({ requiredForSuperAdmin: false }) branchId: string) {
+    return this.studentsService.findAll(query, branchId);
   }
 
   @Get(':id')
   @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
-  findOne(@Param('id', new ParseUUIDPipe()) id: string, @Req() req: any) {
-    return this.studentsService.findOne(id, req.user);
+  findOne(@Param('id', new ParseUUIDPipe()) id: string, @ActiveBranch() branchId: string) {
+    return this.studentsService.findOne(id, branchId);
   }
 
   @Patch(':id')
   @CheckPolicies((ability) => ability.can(Action.Update, 'Student'))
   @UsePipes(new ZodValidationPipe(UpdateStudentSchema))
-  update(@Param('id', new ParseUUIDPipe()) id: string, @Body() updateStudentDto: UpdateStudentDto, @Req() req: any) {
+  update(@Param('id', new ParseUUIDPipe()) id: string, @Body() updateStudentDto: UpdateStudentDto, @Req() req: any, @ActiveBranch() branchId: string) {
     const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
-    return this.studentsService.update(id, updateStudentDto, req.user, auditContext);
+    return this.studentsService.update(id, updateStudentDto, branchId, req.user, auditContext);
   }
 
   @Post(':id/documents/upload-intent')
@@ -47,12 +48,13 @@ export class StudentsController {
   uploadIntent(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() fileMeta: { fileName: string; mimeType: string; sizeBytes: number },
-    @Req() req: any
+    @Req() req: any,
+    @ActiveBranch() branchId: string
   ) {
     if (!fileMeta.fileName || !fileMeta.mimeType || !fileMeta.sizeBytes) {
       throw new BadRequestException('Missing file metadata');
     }
-    return this.studentsService.generateUploadIntent(id, fileMeta, req.user);
+    return this.studentsService.generateUploadIntent(id, fileMeta, branchId);
   }
 
   @Post(':id/documents/confirm')
@@ -60,12 +62,13 @@ export class StudentsController {
   confirmDocument(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: { fileKey: string; documentType: string },
-    @Req() req: any
+    @Req() req: any,
+    @ActiveBranch() branchId: string
   ) {
     if (!body.fileKey || !body.documentType) {
       throw new BadRequestException('Missing file key or document type');
     }
-    return this.studentsService.confirmDocumentUpload(id, body.fileKey, body.documentType, req.user);
+    return this.studentsService.confirmDocumentUpload(id, body.fileKey, body.documentType, branchId);
   }
 
   @Post(':id/photo/upload-intent')
@@ -73,13 +76,14 @@ export class StudentsController {
   photoUploadIntent(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() fileMeta: { mimeType: string; sizeBytes: number },
-    @Req() req: any
+    @Req() req: any,
+    @ActiveBranch() branchId: string
   ) {
     if (!fileMeta.mimeType || !fileMeta.sizeBytes) {
       throw new BadRequestException('Missing photo metadata');
     }
     // We can use the same fileMeta structure but mock fileName
-    return this.studentsService.generateUploadIntent(id, { fileName: 'profile-photo.jpg', ...fileMeta }, req.user, true);
+    return this.studentsService.generateUploadIntent(id, { fileName: 'profile-photo.jpg', ...fileMeta }, branchId, true);
   }
 
   @Get(':id/documents/:documentId/download-url')
@@ -87,9 +91,10 @@ export class StudentsController {
   generateDownloadUrl(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('documentId') documentId: string,
-    @Req() req: any
+    @Req() req: any,
+    @ActiveBranch() branchId: string
   ) {
-    return this.studentsService.generatePresignedDownloadUrl(id, documentId, req.user);
+    return this.studentsService.generatePresignedDownloadUrl(id, documentId, branchId);
   }
 
   // --- Enrollments (for attendance & allocation) --- //
@@ -99,8 +104,9 @@ export class StudentsController {
   async getEnrollmentsByBatch(
     @Param('batchId') batchId: string,
     @Query('status') status: string,
-    @Req() req: any
+    @Req() req: any,
+    @ActiveBranch() branchId: string
   ) {
-    return this.studentsService.getEnrollmentsByBatch(req.user.branchId, batchId, status);
+    return this.studentsService.getEnrollmentsByBatch(branchId, batchId, status);
   }
 }

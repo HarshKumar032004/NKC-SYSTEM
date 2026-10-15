@@ -3,14 +3,14 @@
 import { useState, useEffect } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
-import { useForm, Controller } from 'react-hook-form';
+import { useForm, Controller, useFieldArray } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { UpdateStudentSchema } from '@nkc/shared-types';
 import { apiClient } from '@/lib/api/client';
 import { useAuthStore } from '@/store/auth-store';
 import { formatDecimal } from '@/lib/formatters/decimal';
-import { ArrowLeft, User, FileText } from 'lucide-react';
+import { ArrowLeft, User, FileText, Users, Trash2 } from 'lucide-react';
 import { Loading } from '@/components/ui/loading';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -32,6 +32,11 @@ export default function EditStudentPage() {
     resolver: zodResolver(UpdateStudentSchema),
   });
 
+  const { fields: guardianFields, append: appendGuardian, remove: removeGuardian } = useFieldArray({
+    control: form.control,
+    name: 'guardians',
+  });
+
   useEffect(() => {
     apiClient.get(`/students/${id}`).then(res => {
       const student = res.data;
@@ -50,6 +55,15 @@ export default function EditStudentPage() {
         isHosteler: student.isHosteler || false,
         discountPercent: formatDecimal(student.discountPercent),
         paymentType: student.paymentType || 'LUMP_SUM',
+        guardians: student.guardians?.map((g: any) => ({
+          id: g.id,
+          name: g.name,
+          relationship: g.relationship,
+          phone: g.phone,
+          email: g.email || '',
+          occupation: g.occupation || '',
+          isPrimary: g.isPrimary,
+        })) || [],
       });
       setCurrentPhotoUrl(student.photoUrl || '');
       setIsLoading(false);
@@ -293,6 +307,93 @@ export default function EditStudentPage() {
             </div>
 
           </form>
+        </CardContent>
+      </Card>
+
+      <Card className="border-0 shadow-lg bg-white/50 backdrop-blur-xl dark:bg-slate-900/50 ring-1 ring-slate-200 dark:ring-slate-800 mt-8 overflow-hidden">
+        <CardHeader className="bg-slate-50/50 dark:bg-slate-900/50 border-b">
+          <CardTitle className="flex items-center gap-2">
+            <Users className="w-5 h-5 text-primary" />
+            Guardians
+          </CardTitle>
+          <CardDescription>Update guardian information.</CardDescription>
+        </CardHeader>
+        <CardContent className="p-6">
+          <div className="space-y-6">
+            {guardianFields.map((field, index) => (
+              <div key={field.id} className="p-4 border rounded-xl bg-slate-50/50 dark:bg-slate-900/50 relative">
+                {guardianFields.length > 1 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="absolute top-2 right-2 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/50"
+                    onClick={() => removeGuardian(index)}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </Button>
+                )}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <Label>Guardian Name</Label>
+                    <Input form="edit-student-form" className="bg-white dark:bg-slate-950" {...form.register(`guardians.${index}.name` as const)} placeholder="Guardian Name" />
+                    {form.formState.errors.guardians?.[index]?.name && <span className="text-xs text-red-500 font-medium">{form.formState.errors.guardians[index]?.name?.message}</span>}
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Relationship</Label>
+                    <Input form="edit-student-form" className="bg-white dark:bg-slate-950" {...form.register(`guardians.${index}.relationship` as const)} placeholder="e.g. Father, Mother" />
+                    {form.formState.errors.guardians?.[index]?.relationship && <span className="text-xs text-red-500 font-medium">{form.formState.errors.guardians[index]?.relationship?.message}</span>}
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Phone</Label>
+                    <Input form="edit-student-form" className="bg-white dark:bg-slate-950" {...form.register(`guardians.${index}.phone` as const)} placeholder="+91 9876543210" />
+                    {form.formState.errors.guardians?.[index]?.phone && <span className="text-xs text-red-500 font-medium">{form.formState.errors.guardians[index]?.phone?.message}</span>}
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Email (Optional)</Label>
+                    <Input type="email" form="edit-student-form" className="bg-white dark:bg-slate-950" {...form.register(`guardians.${index}.email` as const)} placeholder="Guardian Email (optional)" />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Occupation</Label>
+                    <Input form="edit-student-form" className="bg-white dark:bg-slate-950" {...form.register(`guardians.${index}.occupation` as const)} placeholder="e.g. Engineer, Business" />
+                  </div>
+                </div>
+                <div className="mt-4 flex items-center space-x-2">
+                  <Controller
+                    control={form.control}
+                    name={`guardians.${index}.isPrimary` as const}
+                    render={({ field: checkboxField }) => (
+                      <div className="flex items-center space-x-2">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary"
+                          checked={!!checkboxField.value}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              const currentGuardians = form.getValues('guardians');
+                              if (currentGuardians) {
+                                currentGuardians.forEach((_, i) => form.setValue(`guardians.${i}.isPrimary`, false));
+                              }
+                            }
+                            checkboxField.onChange(e.target.checked);
+                          }}
+                        />
+                        <Label className="cursor-pointer">Primary Guardian</Label>
+                      </div>
+                    )}
+                  />
+                </div>
+              </div>
+            ))}
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full border-dashed"
+              onClick={() => appendGuardian({ name: '', relationship: '', phone: '', email: '', occupation: '', isPrimary: guardianFields.length === 0 })}
+            >
+              + Add Another Guardian
+            </Button>
+          </div>
         </CardContent>
         
         <CardFooter className="flex justify-end border-t bg-slate-50/30 dark:bg-slate-900/30 p-6">

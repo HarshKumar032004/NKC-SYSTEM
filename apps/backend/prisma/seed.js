@@ -266,10 +266,10 @@ async function seedCourseAndBatch(branchId) {
         },
     });
     const batch = await prisma.batch.upsert({
-        where: { id: '00000000-0000-0000-0000-000000000001' },
+        where: { id: 'a0000000-0000-4000-a000-000000000001' },
         update: {},
         create: {
-            id: '00000000-0000-0000-0000-000000000001',
+            id: 'a0000000-0000-4000-a000-000000000001',
             courseId: course.id,
             branchId,
             name: 'BCA-2025-A',
@@ -301,10 +301,10 @@ async function seedStudent(branchId) {
         },
     });
     await prisma.guardian.upsert({
-        where: { id: '00000000-0000-0000-0000-000000000002' },
+        where: { id: 'c0000000-0000-4000-a000-000000000002' },
         update: {},
         create: {
-            id: '00000000-0000-0000-0000-000000000002',
+            id: 'c0000000-0000-4000-a000-000000000002',
             studentId: student.id,
             name: 'Ramesh Sharma',
             relationship: 'Father',

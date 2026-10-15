@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-09-26
+> Last verified against codebase: 2026-10-15
 > Update this file when: a bug is fixed (mark it fixed + date), a new bug is found, or a stub is completed.
 
 # NKC IMS — Known Issues & Gaps
@@ -92,11 +92,10 @@
 > These are stubs / deferred work. Do NOT treat them as bugs to fix without confirming the business decision.
 
 ### STUB-001 — MFA login UI is not built
-- **Status:** DEFERRED
-- **File:** `apps/frontend/app/login/page.tsx` (line ~34)
-- **Detail:** The login page handles `mfa_required: true` in the API response by showing an error message: _"MFA is required but not yet implemented in UI."_ The backend fully implements MFA setup and verification. The frontend needs a second-step token entry screen.
-- **What exists:** `POST /auth/mfa/setup`, `POST /auth/mfa/verify` on the backend are complete.
-- **What's missing:** The UI screen for the user to enter their 6-digit TOTP code after initial login.
+- **Status:** FIXED 2026-10-15
+- **File:** `apps/frontend/app/login/page.tsx`, `apps/frontend/app/login/mfa/page.tsx`
+- **Detail:** When initial authentication returns `mfa_required: true`, the user is redirected to `/login/mfa` with a 6-digit TOTP code entry input. Submitting verifies via `POST /auth/mfa/verify` with cookies and updates Zustand auth state.
+- **Verification:** Verified end-to-end via Playwright suite across all test specifications using real `otplib` generated TOTP codes.
 
 ### STUB-002 — SMS provider is a stub
 - **Status:** DEFERRED

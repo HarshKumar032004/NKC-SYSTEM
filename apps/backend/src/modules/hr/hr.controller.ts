@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Put, Body, Param, Query, UseGuards, Req } from '@nestjs/common';
+import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { HrService } from './hr.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
@@ -13,33 +14,33 @@ export class HrController {
 
   @Get('teachers')
   @CheckPolicies((ability) => ability.can(Action.Read, 'User'))
-  async getTeachers(@Req() req: any) {
-    return this.hrService.getTeachers(req.user.branchId);
+  async getTeachers(@ActiveBranch() branchId: string) {
+    return this.hrService.getTeachers(branchId);
   }
 
   @Post('teachers')
   @CheckPolicies((ability) => ability.can(Action.Manage, 'User'))
-  async createTeacher(@Req() req: any, @Body() data: any) {
-    return this.hrService.createTeacher(req.user.branchId, data);
+  async createTeacher(@ActiveBranch() branchId: string, @Body() data: any) {
+    return this.hrService.createTeacher(branchId, data);
   }
 
   @Get('teachers/:id')
   @CheckPolicies((ability) => ability.can(Action.Read, 'User'))
-  async getTeacherById(@Req() req: any, @Param('id') id: string) {
-    return this.hrService.getTeacherById(req.user.branchId, id);
+  async getTeacherById(@ActiveBranch() branchId: string, @Param('id') id: string) {
+    return this.hrService.getTeacherById(branchId, id);
   }
 
   @Get('teachers/:id/workload')
   @CheckPolicies((ability) => ability.can(Action.Read, 'User'))
   async getTeacherWorkload(
-    @Req() req: any, 
+    @ActiveBranch() branchId: string, 
     @Param('id') id: string,
     @Query('month') month: string,
     @Query('year') year: string
   ) {
     const totalMinutes = await this.hrService.getTeacherWorkload(
       id,
-      req.user.branchId,
+      branchId,
       parseInt(month),
       parseInt(year)
     );
@@ -49,19 +50,19 @@ export class HrController {
   @Post('payroll/generate')
   @CheckPolicies((ability) => ability.can(Action.Manage, 'User'))
   async generatePayroll(
-    @Req() req: any,
+    @ActiveBranch() branchId: string,
     @Body() data: { month: number; year: number }
   ) {
-    return this.hrService.generatePayroll(req.user.branchId, data.month, data.year);
+    return this.hrService.generatePayroll(branchId, data.month, data.year);
   }
 
   @Put('payroll/:id')
   @CheckPolicies((ability) => ability.can(Action.Manage, 'User'))
   async updatePayrollRecord(
-    @Req() req: any,
+    @ActiveBranch() branchId: string,
     @Param('id') id: string,
     @Body() data: { bonus?: number; deductions?: number; status?: PayrollStatus }
   ) {
-    return this.hrService.updatePayrollRecord(req.user.branchId, id, data);
+    return this.hrService.updatePayrollRecord(branchId, id, data);
   }
 }

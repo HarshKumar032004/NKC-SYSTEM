@@ -1,7 +1,9 @@
 'use client';
 
+import { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '@/lib/api/client';
+import { io } from 'socket.io-client';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { BarChart, DonutChart, LineChart } from '@tremor/react';
@@ -20,8 +22,52 @@ export default function ReportsDashboard() {
     enabled: !!activeBranchId,
   });
 
-  const handleExport = () => {
-    toast.info('Report exports are not available yet.');
+  const [isExporting, setIsExporting] = useState<string | null>(null);
+
+  useEffect(() => {
+    // Connect to the notifications namespace using HttpOnly cookies
+    const socket = io((process.env.NEXT_PUBLIC_API_URL?.replace('/api/v1', '') || 'http://localhost:3001') + '/notifications', {
+      path: '/socket.io',
+      withCredentials: true,
+      transports: ['websocket'],
+    });
+
+    socket.on('connect', () => {
+      console.log('Reports websocket connected');
+    });
+
+    socket.on('notification.received', (notification: any) => {
+      if (notification.type === 'REPORT_EXPORT_READY' && notification.metadata?.url) {
+        setIsExporting(null);
+        toast.success(
+          <div>
+            Report ready!{' '}
+            <a href={notification.metadata.url} className="underline font-medium" target="_blank" rel="noreferrer">
+              Download here
+            </a>
+          </div>,
+          { duration: 10000 }
+        );
+      } else if (notification.type === 'REPORT_EXPORT_FAILED') {
+        setIsExporting(null);
+        toast.error('Report export failed. Please try again.');
+      }
+    });
+
+    return () => {
+      socket.disconnect();
+    };
+  }, []);
+
+  const handleExport = async (type: string) => {
+    try {
+      setIsExporting(type);
+      await apiClient.post('/reports/export', { type, branchId: activeBranchId });
+      toast.info('Export started. You will be notified when it is ready.');
+    } catch (error: unknown) {
+      setIsExporting(null);
+      toast.error((error as any).response?.data?.message || 'Failed to trigger export');
+    }
   };
 
   if (isLoading) return (
@@ -53,12 +99,20 @@ export default function ReportsDashboard() {
           <p className="text-sm text-slate-500">Real-time performance metrics and data exports.</p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={handleExport}>
-            <DownloadCloud className="w-4 h-4 mr-2" />
+          <Button variant="outline" size="sm" onClick={() => handleExport('financial')} disabled={!!isExporting}>
+            {isExporting === 'financial' ? (
+              <Activity className="w-4 h-4 mr-2 animate-spin" />
+            ) : (
+              <DownloadCloud className="w-4 h-4 mr-2" />
+            )}
             Export Financials
           </Button>
-          <Button variant="outline" size="sm" onClick={handleExport}>
-            <DownloadCloud className="w-4 h-4 mr-2" />
+          <Button variant="outline" size="sm" onClick={() => handleExport('academic')} disabled={!!isExporting}>
+            {isExporting === 'academic' ? (
+              <Activity className="w-4 h-4 mr-2 animate-spin" />
+            ) : (
+              <DownloadCloud className="w-4 h-4 mr-2" />
+            )}
             Export Academics
           </Button>
         </div>

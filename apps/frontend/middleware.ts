@@ -3,7 +3,7 @@ import type { NextRequest } from 'next/server';
 import { jwtVerify } from 'jose';
 
 // Add paths that should not be protected
-const publicPaths = ['/login', '/favicon.ico', '/forgot-password', '/reset-password'];
+const publicPaths = ['/login', '/login/mfa', '/favicon.ico', '/forgot-password', '/reset-password'];
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;

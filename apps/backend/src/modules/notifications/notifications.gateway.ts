@@ -22,7 +22,19 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
 
   async handleConnection(client: Socket) {
     try {
-      const token = client.handshake.auth?.token || client.handshake.headers?.authorization?.split(' ')[1];
+      let token = client.handshake.auth?.token || client.handshake.headers?.authorization?.split(' ')[1];
+      
+      if (!token && client.handshake.headers?.cookie) {
+        const cookies = client.handshake.headers.cookie.split(';');
+        for (const cookie of cookies) {
+          const [name, val] = cookie.trim().split('=');
+          if (name === 'accessToken') {
+            token = val;
+            break;
+          }
+        }
+      }
+
       if (!token) {
         this.disconnectWithCode(client, 4001, 'Unauthorized: No token provided');
         return;

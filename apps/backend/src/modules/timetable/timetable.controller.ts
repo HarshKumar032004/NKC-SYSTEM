@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, UseGuards, Req } from '@nestjs/common';
+import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { TimetableService } from './timetable.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
@@ -13,15 +14,15 @@ export class TimetableController {
 
   @Get()
   @CheckPolicies((ability) => ability.can(Action.Read, 'TimetableSession'))
-  getSessions(@Req() req: any) {
-    return this.timetableService.getSessions(req.user.branchId);
+  getSessions(@ActiveBranch() branchId: string) {
+    return this.timetableService.getSessions(branchId);
   }
 
   @Post()
   @CheckPolicies((ability) => ability.can(Action.Create, 'TimetableSession'))
-  createSession(@Body() body: { batchId: string; teacherId: string; roomId: string; dayOfWeek: DayOfWeek; startTime: string; endTime: string }, @Req() req: any) {
+  createSession(@Body() body: { batchId: string; teacherId: string; roomId: string; dayOfWeek: DayOfWeek; startTime: string; endTime: string }, @ActiveBranch() branchId: string) {
     return this.timetableService.createSession(
-      req.user.branchId,
+      branchId,
       body.batchId,
       body.teacherId,
       body.roomId,
@@ -33,13 +34,13 @@ export class TimetableController {
 
   @Put(':id')
   @CheckPolicies((ability) => ability.can(Action.Update, 'TimetableSession'))
-  updateSession(@Param('id') id: string, @Body() body: any, @Req() req: any) {
-    return this.timetableService.updateSession(id, req.user.branchId, body);
+  updateSession(@Param('id') id: string, @Body() body: any, @ActiveBranch() branchId: string) {
+    return this.timetableService.updateSession(id, branchId, body);
   }
 
   @Delete(':id')
   @CheckPolicies((ability) => ability.can(Action.Delete, 'TimetableSession'))
-  deleteSession(@Param('id') id: string, @Req() req: any) {
-    return this.timetableService.deleteSession(id, req.user.branchId);
+  deleteSession(@Param('id') id: string, @ActiveBranch() branchId: string) {
+    return this.timetableService.deleteSession(id, branchId);
   }
 }

@@ -23,6 +23,7 @@ export const CreateStudentSchema = z.object({
   // Nested initial creations
   guardians: z.array(
     z.object({
+      id: z.string().uuid().optional(),
       name: z.string().min(2).max(150),
       relationship: z.string().min(2).max(50),
       phone: z.string().min(10).max(20),

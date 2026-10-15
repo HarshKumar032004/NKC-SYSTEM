@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Body, Patch, Param, UseGuards, Req, UsePipes, ValidationPipe, Query } from '@nestjs/common';
+import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { AdmissionsService } from './admissions.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
@@ -15,8 +16,8 @@ export class AdmissionsController {
 
   @Post()
   @CheckPolicies((ability) => ability.can(Action.Create, 'Lead'))
-  createLead(@Body() body: CreateLeadDto, @Req() req: any) {
-    return this.admissionsService.createLead(req.user.branchId, body);
+  createLead(@Body() body: CreateLeadDto, @ActiveBranch() branchId: string) {
+    return this.admissionsService.createLead(branchId, body);
   }
 
   @Get()
@@ -24,9 +25,9 @@ export class AdmissionsController {
   getLeads(
     @Query('search') search: string,
     @Query('status') status: LeadStatus,
-    @Req() req: any
+    @ActiveBranch() branchId: string
   ) {
-    return this.admissionsService.getLeads(req.user.branchId, { search, status });
+    return this.admissionsService.getLeads(branchId, { search, status });
   }
 
   @Patch(':id/status')

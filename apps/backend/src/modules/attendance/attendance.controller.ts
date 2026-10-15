@@ -1,4 +1,5 @@
 import { Controller, Post, Get, Body, Query, Req, UseGuards } from '@nestjs/common';
+import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { AttendanceService, BulkAttendanceDto } from './attendance.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
@@ -12,8 +13,8 @@ export class AttendanceController {
 
   @Post('bulk')
   @CheckPolicies((ability) => ability.can(Action.Create, 'AttendanceRecord'))
-  markBulkAttendance(@Body() payload: BulkAttendanceDto, @Req() req: any) {
-    return this.attendanceService.markBulkAttendance(req.user.branchId, payload, req.user);
+  markBulkAttendance(@Body() payload: BulkAttendanceDto, @Req() req: any, @ActiveBranch() branchId: string) {
+    return this.attendanceService.markBulkAttendance(branchId, payload, req.user);
   }
 
   @Get('rollup')
@@ -21,10 +22,8 @@ export class AttendanceController {
   getBatchRollup(
     @Query('batchId') batchId: string,
     @Query('date') date: string,
-    @Query('branchId') branchId: string,
-    @Req() req: any
+    @ActiveBranch() activeBranchId: string
   ) {
-    const activeBranchId = req.user.role === 'SUPER_ADMIN' && branchId ? branchId : req.user.branchId;
     return this.attendanceService.getBatchRollup(activeBranchId, batchId, date);
   }
 
@@ -33,11 +32,9 @@ export class AttendanceController {
   getRollupsBatch(
     @Query('batchIds') batchIds: string,
     @Query('date') date: string,
-    @Query('branchId') branchId: string,
-    @Req() req: any
+    @ActiveBranch() activeBranchId: string
   ) {
     const ids = batchIds ? batchIds.split(',') : [];
-    const activeBranchId = req.user.role === 'SUPER_ADMIN' && branchId ? branchId : req.user.branchId;
     return this.attendanceService.getRollupsBatch(activeBranchId, ids, date);
   }
 
@@ -46,19 +43,17 @@ export class AttendanceController {
   async getAttendanceRecords(
     @Query('batchId') batchId: string,
     @Query('date') date: string,
-    @Query('branchId') branchId: string,
-    @Req() req: any
+    @ActiveBranch() activeBranchId: string
   ) {
-    const activeBranchId = req.user.role === 'SUPER_ADMIN' && branchId ? branchId : req.user.branchId;
     return this.attendanceService.getAttendanceRecords(activeBranchId, batchId, date);
   }
 
   @Get('schedule')
   async getTeacherSchedule(
     @Query('date') date: string,
-    @Query('branchId') branchId: string,
+    @ActiveBranch() activeBranchId: string,
     @Req() req: any
   ) {
-    return this.attendanceService.getTeacherSchedule(req.user, date, branchId);
+    return this.attendanceService.getTeacherSchedule(req.user, date, activeBranchId);
   }
 }

@@ -1,5 +1,6 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, Req, Res, UseGuards, Query } from '@nestjs/common';
 import { FastifyReply } from 'fastify';
+import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { InventoryService } from './inventory.service';
 import { IdCardService } from './id-card.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -52,32 +53,7 @@ export class OperationsController {
   // --- Batches Endpoints --- //
   
   @Get('batches')
-  async getBatches(@Query('branchId') branchId?: string) {
-    if (branchId) {
-      const standardBatches = ["7th", "8th", "9th", "10th", "11th", "12th", "NEET", "JEE"];
-      const existing = await this.prisma.batch.findMany({ where: { branchId, name: { in: standardBatches } } });
-      const existingNames = existing.map(b => b.name);
-      const missing = standardBatches.filter(b => !existingNames.includes(b));
-      
-      if (missing.length > 0) {
-        let course = await this.prisma.course.findFirst({ where: { branchId } });
-        if (!course) {
-          course = await this.prisma.course.create({ 
-            data: { name: 'General', code: 'GEN-' + branchId.substring(0,4), branchId, semester: 1 } 
-          });
-        }
-        await this.prisma.batch.createMany({
-          data: missing.map(name => ({
-            name,
-            branchId,
-            courseId: course.id,
-            startDate: new Date(),
-            endDate: new Date(new Date().setFullYear(new Date().getFullYear() + 1))
-          }))
-        });
-      }
-    }
-
+  async getBatches(@ActiveBranch({ requiredForSuperAdmin: false }) branchId?: string) {
     const allBatches = await this.prisma.batch.findMany({
       where: branchId ? { branchId } : undefined,
       select: { id: true, name: true, capacity: true, branchId: true, courseId: true, startDate: true, endDate: true },
@@ -96,15 +72,43 @@ export class OperationsController {
     });
   }
 
+  @Post('batches/init')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
+  async initBatches(@ActiveBranch() branchId: string) {
+    const standardBatches = ["7th", "8th", "9th", "10th", "11th", "12th", "NEET", "JEE"];
+    const existing = await this.prisma.batch.findMany({ where: { branchId, name: { in: standardBatches } } });
+    const existingNames = existing.map(b => b.name);
+    const missing = standardBatches.filter(b => !existingNames.includes(b));
+    
+    if (missing.length > 0) {
+      let course = await this.prisma.course.findFirst({ where: { branchId } });
+      if (!course) {
+        course = await this.prisma.course.create({ 
+          data: { name: 'General', code: 'GEN-' + branchId.substring(0,4), branchId, semester: 1 } 
+        });
+      }
+      await this.prisma.batch.createMany({
+        data: missing.map(name => ({
+          name,
+          branchId,
+          courseId: course.id,
+          startDate: new Date(),
+          endDate: new Date(new Date().setFullYear(new Date().getFullYear() + 1))
+        }))
+      });
+    }
+    return { success: true, added: missing.length };
+  }
+
   @Post('batches')
   @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
-  async createBatch(@Req() req: any, @Body() data: { name: string; capacity: number; courseId: string; startDate: string; endDate: string }) {
+  async createBatch(@ActiveBranch() branchId: string, @Body() data: { name: string; capacity: number; courseId: string; startDate: string; endDate: string }) {
     return this.prisma.batch.create({
       data: {
         name: data.name,
         capacity: data.capacity,
         courseId: data.courseId,
-        branchId: req.user.branchId,
+        branchId,
         startDate: new Date(data.startDate),
         endDate: new Date(data.endDate)
       }
@@ -132,9 +136,9 @@ export class OperationsController {
   // --- Rooms Endpoints --- //
 
   @Get('rooms')
-  async getRooms(@Req() req: any) {
+  async getRooms(@ActiveBranch() branchId: string) {
     return this.prisma.room.findMany({
-      where: { branchId: req.user.branchId, isArchived: false },
+      where: { branchId, isArchived: false },
       orderBy: { name: 'asc' },
       take: 100
     });
@@ -142,12 +146,12 @@ export class OperationsController {
 
   @Post('rooms')
   @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
-  async createRoom(@Req() req: any, @Body() data: { name: string; capacity: number }) {
+  async createRoom(@ActiveBranch() branchId: string, @Body() data: { name: string; capacity: number }) {
     return this.prisma.room.create({
       data: {
         name: data.name,
         capacity: data.capacity,
-        branchId: req.user.branchId
+        branchId
       }
     });
   }
@@ -174,35 +178,36 @@ export class OperationsController {
 
   @Get('inventory')
   @CheckPolicies((ability) => ability.can(Action.Read, 'Branch'))
-  async getInventory(@Req() req: any) {
-    return this.inventoryService.getInventory(req.user.branchId);
+  async getInventory(@ActiveBranch() branchId: string) {
+    return this.inventoryService.getInventory(branchId);
   }
 
   @Post('inventory')
   @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
   async addInventoryItem(
-    @Req() req: any,
+    @ActiveBranch() branchId: string,
     @Body() data: { name: string; category: InventoryCategory; sku: string; price: number; minStockThreshold: number; initialStock: number }
   ) {
-    return this.inventoryService.addInventoryItem(req.user.branchId, data);
+    return this.inventoryService.addInventoryItem(branchId, data);
   }
 
   @Post('inventory/stock')
   @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
   async addStock(
-    @Req() req: any,
+    @ActiveBranch() branchId: string,
     @Body() data: { itemId: string; quantity: number; remarks?: string }
   ) {
-    return this.inventoryService.addStock(req.user.branchId, data.itemId, data.quantity, data.remarks);
+    return this.inventoryService.addStock(branchId, data.itemId, data.quantity, data.remarks);
   }
 
   @Post('inventory/issue')
   @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
   async issueMaterial(
+    @ActiveBranch() branchId: string,
     @Req() req: any,
     @Body() data: { studentId: string; itemId: string; quantity: number; remarks?: string }
   ) {
-    return this.inventoryService.issueMaterial(req.user.branchId, req.user.userId, data);
+    return this.inventoryService.issueMaterial(branchId, req.user.userId, data);
   }
 
   // --- ID Card Endpoints ---
@@ -210,11 +215,11 @@ export class OperationsController {
   @Get('id-cards/student/:studentId')
   @CheckPolicies((ability) => ability.can(Action.Read, 'User'))
   async generateSingleIdCard(
-    @Req() req: any,
+    @ActiveBranch() branchId: string,
     @Res() res: FastifyReply,
     @Param('studentId') studentId: string
   ) {
-    const pdfBuffer = await this.idCardService.generateIdCard(req.user.branchId, studentId);
+    const pdfBuffer = await this.idCardService.generateIdCard(branchId, studentId);
     
     res.header('Content-Type', 'application/pdf');
     res.header('Content-Disposition', `attachment; filename="id_card_${studentId}.pdf"`);
@@ -226,11 +231,11 @@ export class OperationsController {
   @Get('id-cards/batch/:batchId')
   @CheckPolicies((ability) => ability.can(Action.Read, 'User'))
   async generateBulkIdCards(
-    @Req() req: any,
+    @ActiveBranch() branchId: string,
     @Res() res: FastifyReply,
     @Param('batchId') batchId: string
   ) {
-    const pdfBuffer = await this.idCardService.bulkGenerateIdCards(req.user.branchId, batchId);
+    const pdfBuffer = await this.idCardService.bulkGenerateIdCards(branchId, batchId);
     
     res.header('Content-Type', 'application/pdf');
     res.header('Content-Disposition', `attachment; filename="batch_${batchId}_id_cards.pdf"`);

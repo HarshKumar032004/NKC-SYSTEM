@@ -86,7 +86,13 @@ export class HrService {
    */
   async generatePayroll(branchId: string, month: number, year: number) {
     const teachers = await this.prisma.teacherProfile.findMany({
-      where: { branchId, user: { isActive: true } },
+      where: {
+        branchId,
+        OR: [
+          { user: { isActive: true } },
+          { userId: null }
+        ]
+      },
     });
 
     let processedCount = 0;
@@ -135,7 +141,11 @@ export class HrService {
       processedCount++;
     }
 
-    return { processedCount, message: `Successfully generated payroll for ${processedCount} teachers.` };
+    return {
+      count: processedCount,
+      processedCount,
+      message: `Successfully generated payroll for ${processedCount} teachers.`
+    };
   }
 
   /**
@@ -151,7 +161,8 @@ export class HrService {
         },
         teacherSubjects: {
           include: { subject: true }
-        }
+        },
+        payrollRecords: true
       }
     });
   }
@@ -200,7 +211,7 @@ export class HrService {
           specialization: data.specialization || null,
           baseSalary: data.baseSalary || 0,
           hourlyRate: data.hourlyRate || 0,
-          joiningDate: new Date(),
+          joiningDate: (data.joiningDate || data.joinDate) ? new Date(data.joiningDate || data.joinDate) : new Date(),
         }
       });
 

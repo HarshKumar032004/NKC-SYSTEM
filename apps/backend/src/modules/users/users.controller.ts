@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Patch, Body, Param, UseGuards, Req } from '@nestjs/common';
+import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { UsersService, CreateUserDto } from './users.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
@@ -12,8 +13,8 @@ export class UsersController {
 
   @Get()
   @CheckPolicies((ability) => ability.can(Action.Read, 'User'))
-  async findAll(@Req() req: any) {
-    return this.usersService.findAll(req.user.branchId);
+  async findAll(@ActiveBranch() branchId: string) {
+    return this.usersService.findAll(branchId);
   }
 
   @Get('roles')
@@ -24,15 +25,15 @@ export class UsersController {
 
   @Post()
   @CheckPolicies((ability) => ability.can(Action.Manage, 'User'))
-  async create(@Req() req: any, @Body() dto: CreateUserDto) {
+  async create(@ActiveBranch() branchId: string, @Body() dto: CreateUserDto) {
     // Force the branchId to be the one the admin is currently managing
-    dto.branchId = req.user.branchId;
+    dto.branchId = branchId;
     return this.usersService.create(dto);
   }
 
   @Patch(':id/status')
   @CheckPolicies((ability) => ability.can(Action.Manage, 'User'))
-  async toggleStatus(@Req() req: any, @Param('id') id: string) {
-    return this.usersService.toggleStatus(id, req.user.branchId);
+  async toggleStatus(@ActiveBranch() branchId: string, @Param('id') id: string) {
+    return this.usersService.toggleStatus(id, branchId);
   }
 }

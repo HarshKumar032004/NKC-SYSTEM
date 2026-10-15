@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Body, Param, UseGuards, Req, Headers, BadRequestException, Inject } from '@nestjs/common';
+import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { FeesService } from './fees.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
@@ -18,26 +19,26 @@ export class FeesController {
 
   @Get('structures')
   @CheckPolicies((ability) => ability.can(Action.Read, 'FeeStructure'))
-  getFeeStructures(@Req() req: any) {
-    return this.feesService.getFeeStructures(req.user.branchId);
+  getFeeStructures(@ActiveBranch() branchId: string) {
+    return this.feesService.getFeeStructures(branchId);
   }
 
   @Post('structures')
   @CheckPolicies((ability) => ability.can(Action.Create, 'FeeStructure'))
-  createFeeStructure(@Body() body: { name: string; totalAmount: number }, @Req() req: any) {
-    return this.feesService.createFeeStructure(req.user.branchId, body);
+  createFeeStructure(@Body() body: { name: string; totalAmount: number }, @ActiveBranch() branchId: string) {
+    return this.feesService.createFeeStructure(branchId, body);
   }
 
   @Get()
   @CheckPolicies((ability) => ability.can(Action.Read, 'FeeInstallment'))
-  getLedger(@Req() req: any) {
-    return this.feesService.getFeeLedger(req.user.branchId);
+  getLedger(@ActiveBranch() branchId: string) {
+    return this.feesService.getFeeLedger(branchId);
   }
 
   @Get('student/:studentId')
   @CheckPolicies((ability) => ability.can(Action.Read, 'FeeInstallment'))
-  getStudentLedger(@Param('studentId') studentId: string, @Req() req: any) {
-    return this.feesService.getStudentLedger(studentId, req.user.branchId);
+  getStudentLedger(@Param('studentId') studentId: string, @ActiveBranch() branchId: string) {
+    return this.feesService.getStudentLedger(studentId, branchId);
   }
 
   @Post('student/:studentId/installments/:installmentId/pay')

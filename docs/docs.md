@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-09-27
+> Last verified against codebase: 2026-10-15
 > Update this file when: a new page is added, an endpoint is added/changed, or a business rule changes.
 
 # NKC IMS — Frontend & Backend Reference
@@ -9,7 +9,7 @@ For DB details referenced here, see [schema.md](schema.md). For non-negotiable c
 
 ## Part 1 — Frontend Pages
 
-All authenticated pages live under `apps/frontend/app/(dashboard)/`. The shared layout (`layout.tsx`) provides the sidebar, header, branch-switcher, and notification bell. Public pages: `/login`, `/forgot-password`, `/reset-password`.
+All authenticated pages live under `apps/frontend/app/(dashboard)/`. The shared layout (`layout.tsx`) provides the sidebar, header, branch-switcher, and notification bell. Public pages: `/login`, `/login/mfa`, `/forgot-password`, `/reset-password`.
 
 **Global data flow pattern:**
 
@@ -20,12 +20,11 @@ All authenticated pages live under `apps/frontend/app/(dashboard)/`. The shared 
 
 ---
 
-### `/login`
+### `/login` & `/login/mfa`
 
-**File:** `app/login/page.tsx`  
-**Purpose:** Staff login.  
-**Calls:** `POST /auth/login` → on success the backend sets HttpOnly access/refresh cookies and the frontend stores only the returned user profile in Zustand, then redirects to `/`.
-**MFA gap:** If response contains `mfa_required: true`, the page shows an error message ("not yet implemented") and stops — the MFA token entry UI does not exist.  
+**Files:** `app/login/page.tsx`, `app/login/mfa/page.tsx`  
+**Purpose:** Staff authentication with multi-factor TOTP support.  
+**Calls:** `POST /auth/login` → on success the backend sets HttpOnly access/refresh cookies and the frontend stores user profile in Zustand, then redirects to `/`. If response indicates `mfa_required: true`, user is redirected to `/login/mfa` where entering the 6-digit TOTP code calls `POST /auth/mfa/verify` before redirecting to `/`.  
 **Auth:** Public — middleware redirects to `/` if already authenticated.
 
 ### `/forgot-password`, `/reset-password`

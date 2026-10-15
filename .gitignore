@@ -43,3 +43,7 @@ docker-data
 
 # Playwright CLI output (may contain credentials)
 .playwright-cli/
+playwright-report/
+test-results/
+**/playwright-report/
+**/test-results/

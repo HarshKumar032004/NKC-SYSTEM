@@ -5,5 +5,5 @@ test('has title', async ({ page }) => {
 
   // Expect a title "to contain" a substring.
   // NKC IMS usually redirects to login if unauthenticated, so we just expect the page to load
-  await expect(page).toHaveTitle(/NKC IMS/i);
+  await expect(page).toHaveTitle(/NKC Institute Management System/i);
 });

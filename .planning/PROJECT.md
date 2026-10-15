@@ -25,12 +25,13 @@ NKC IMS is a multi-branch, multi-tenant SaaS platform for coaching institutes (K
 For deep documentation, refer to the `docs/` folder, specifically `docs/brain.md`, `docs/schema.md`, and `docs/known-issues.md`.
 
 ## Current State
-- **v2.0 (Phase 8.0 Frontend Completeness & E2E Verification)**: Shipped and verified. The frontend is fully connected to the backend API, RBAC/CASL is strictly enforced in the UI, and all hardcoded mocks across Admissions, HR, Timetable, and Exams have been successfully eliminated.
+- **v3.0 (Phase 9.0 Production Stability & E2E Reliability)**: Shipped and verified. Full-suite automated Playwright E2E test coverage across all core domains (Admissions CRM, Student Lifecycle, Timetable Conflicts, HR/Payroll, Exams Grading) running against an isolated PostgreSQL test environment with live TOTP MFA authentication. Non-destructive Guardian upserts with ownership validation enforced.
 
 <details>
 <summary>Archived States</summary>
+- **v2.0 (Phase 8.0 Frontend Completeness & E2E Verification)**: Shipped and verified. The frontend is fully connected to the backend API, RBAC/CASL is strictly enforced in the UI, and all hardcoded mocks across Admissions, HR, Timetable, and Exams have been successfully eliminated.
 - **v1.0 (Phase 7.2 Backend Modernization)**: Shipped and verified. Critical data integrity constraints, storage security, queue-based data exports, and backend architecture hardening are completed.
 </details>
 
 ## Next Milestone Goals
-*(To be defined in the next milestone planning session)*
+- Run `/gsd-new-milestone` to define the goals and requirements for the next release cycle.

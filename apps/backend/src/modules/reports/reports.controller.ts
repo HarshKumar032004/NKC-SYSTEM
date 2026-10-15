@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Body, UseGuards, Req, Query, BadRequestException } from '@nestjs/common';
+import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { ReportsService } from './reports.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
@@ -13,17 +14,14 @@ export class ReportsController {
 
   @Get('kpis')
   @CheckPolicies((ability: AppAbility) => ability.can(Action.Read, 'Branch')) // Only Admins usually have widespread Read on Branch or specific Report domain
-  async getDashboardKpis(@Req() req: any, @Query('branchId') queryBranchId?: string) {
-    const isSuperAdmin = req.user.role === 'SUPER_ADMIN';
-    const branchId = isSuperAdmin && queryBranchId ? queryBranchId : req.user.branchId;
+  async getDashboardKpis(@ActiveBranch() branchId: string) {
     if (!branchId) throw new BadRequestException('Branch ID is required');
     return this.reportsService.getDashboardKpis(branchId);
   }
 
   @Post('export')
   @CheckPolicies((ability: AppAbility) => ability.can(Action.Read, 'Branch'))
-  async triggerExport(@Req() req: any, @Body() exportDto: any) {
-    const branchId = req.user.branchId;
+  async triggerExport(@Req() req: any, @Body() exportDto: any, @ActiveBranch() branchId: string) {
     const userId = req.user.sub;
     
     // trigger background export job

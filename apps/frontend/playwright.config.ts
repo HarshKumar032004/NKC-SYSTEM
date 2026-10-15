@@ -4,7 +4,10 @@ import { defineConfig, devices } from '@playwright/test';
  * See https://playwright.dev/docs/test-configuration.
  */
 export default defineConfig({
+  timeout: 60 * 1000,
   testDir: './e2e',
+  globalSetup: require.resolve('./e2e/global.setup'),
+  globalTeardown: require.resolve('./e2e/global.teardown'),
   /* Run tests in files in parallel */
   fullyParallel: true,
   /* Fail the build on CI if you accidentally left test.only in the source code. */

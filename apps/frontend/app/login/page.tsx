@@ -24,16 +24,18 @@ export default function LoginPage() {
     try {
       setError('');
       const response = await apiClient.post('/auth/login', { email, password });
+      console.log('LOGIN RESPONSE:', response.data);
       
       if (response.data.user) {
         useAuthStore.getState().setAuth(response.data.user);
         router.push('/');
         router.refresh();
       } else if (response.data.mfa_required) {
-        setError('MFA is required but not yet implemented in UI.');
+        router.push(`/login/mfa?userId=${response.data.userId}`);
       }
     } catch (err: any) {
-      console.error('Login failed', err);
+      console.error('LOGIN ERROR:', err);
+      console.log('LOGIN ERROR RESPONSE:', err.response?.data);
       setError(err.response?.data?.message || 'Invalid credentials. Please try again.');
     } finally {
       setLoading(false);

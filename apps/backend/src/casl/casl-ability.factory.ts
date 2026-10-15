@@ -45,6 +45,7 @@ type AppSubjects = 'all' | Subjects<{
   InventoryItem: Prisma.InventoryItemDelegate;
   StockTransaction: Prisma.StockTransactionDelegate;
   MaterialIssue: Prisma.MaterialIssueDelegate;
+  MaintenanceExpense: Prisma.MaintenanceExpenseDelegate;
   AuditLog: Prisma.AuditLogDelegate;
 }>;
 
@@ -78,12 +79,12 @@ export class CaslAbilityFactory {
           const action = rolePerm.permission.action as Action;
           const resourceString = rolePerm.permission.resource;
           
-          // Map DB resource strings (plural, lowercase) to CASL Subjects (PascalCase singular)
-          const resourceMap: Record<string, string> = {
+          const resourceMap: Record<string, string | string[]> = {
             'users': 'User',
             'roles': 'Role',
             'permissions': 'Permission',
             'branches': 'Branch',
+            'leads': 'Lead',
             'students': 'Student',
             'guardians': 'Guardian',
             'documents': 'Document',
@@ -91,22 +92,36 @@ export class CaslAbilityFactory {
             'batches': 'Batch',
             'enrollments': 'Enrollment',
             'attendance': 'AttendanceRecord',
+            'exams': 'Exam',
             'grades': 'ExamResult',
-            'fees': 'FeeInvoice',
+            'fees': ['FeeInvoice', 'FeeStructure', 'FeeInstallment', 'PaymentTransaction', 'Receipt'],
+            'payments': 'PaymentTransaction',
+            'rooms': 'Room',
+            'timetable': 'TimetableSession',
             'notices': 'Notice',
+            'notifications': 'Notification',
+            'subjects': 'Subject',
+            'teachers': 'TeacherProfile',
+            'payroll': 'PayrollRecord',
+            'inventory': ['InventoryItem', 'StockTransaction', 'MaterialIssue'],
+            'stock': 'StockTransaction',
+            'expenses': 'MaintenanceExpense',
             'audit_logs': 'AuditLog',
           };
           
           const mappedResource = resourceMap[resourceString] || resourceString;
-          const resource = mappedResource as Exclude<AppSubjects, 'all'>;
+          const resources = Array.isArray(mappedResource) ? mappedResource : [mappedResource];
 
           // Tenant Isolation: Attach branchId for isolated access
           // We omit 'Branch' entity itself from branch isolation to avoid circular edge cases 
           // or we can allow them to read their own branch
-          if (resource === 'Branch') {
-            can(action, resource, { id: user.branchId } as any);
-          } else {
-            can(action, resource, { branchId: user.branchId } as any);
+          for (const res of resources) {
+            const resource = res as Exclude<AppSubjects, 'all'>;
+            if (resource === 'Branch') {
+              can(action, resource, { id: user.branchId } as any);
+            } else {
+              can(action, resource, { branchId: user.branchId } as any);
+            }
           }
         }
       }

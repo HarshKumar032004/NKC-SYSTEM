@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
 import { apiClient } from '@/lib/api/client';
 
 export interface UserProfile {
@@ -18,26 +19,33 @@ interface AuthState {
   logout: () => Promise<void>;
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
-  user: null,
-  activeBranchId: null,
+export const useAuthStore = create<AuthState>()(
+  persist(
+    (set) => ({
+      user: null,
+      activeBranchId: null,
 
-  setAuth: (user) => {
-    document.cookie = `activeBranchId=${user.branchId}; path=/; max-age=604800; SameSite=Lax`;
-    set({ user, activeBranchId: user.branchId });
-  },
-  setBranchId: (branchId) => {
-    document.cookie = `activeBranchId=${branchId}; path=/; max-age=604800; SameSite=Lax`;
-    set({ activeBranchId: branchId });
-  },
-  logout: async () => {
-    try {
-      await apiClient.post('/auth/logout');
-    } catch (error) {
-      console.warn('Logout API call failed:', error);
-    } finally {
-      document.cookie = 'activeBranchId=; path=/; max-age=0;';
-      set({ user: null, activeBranchId: null });
+      setAuth: (user) => {
+        set({ user, activeBranchId: user.branchId });
+      },
+      setBranchId: (branchId) => {
+        set({ activeBranchId: branchId });
+      },
+      logout: async () => {
+        try {
+          await apiClient.post('/auth/logout');
+        } catch (error) {
+          console.warn('Logout API call failed:', error);
+        } finally {
+          set({ user: null, activeBranchId: null });
+          if (typeof window !== 'undefined') {
+            window.location.href = '/login';
+          }
+        }
+      },
+    }),
+    {
+      name: 'auth-storage', // key in localStorage
     }
-  },
-}));
+  )
+);

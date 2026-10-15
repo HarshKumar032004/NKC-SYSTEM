@@ -225,7 +225,8 @@ export class ExamsService {
             passingMarks: s.passingMarks
           }))
         }
-      }
+      },
+      include: { subjects: true }
     });
   }
 

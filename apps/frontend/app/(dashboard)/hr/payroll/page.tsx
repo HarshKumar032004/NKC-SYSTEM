@@ -20,10 +20,11 @@ import {
 
 interface Teacher {
   id: string;
-  user: { email: string };
+  name?: string;
+  user?: { email: string } | null;
   baseSalary: number;
   hourlyRate: number;
-  payrollRecords: Array<{
+  payrollRecords?: Array<{
     id: string;
     month: number;
     year: number;
@@ -34,7 +35,11 @@ interface Teacher {
   }>;
 }
 
+import { useAuthStore } from '@/store/auth-store';
+
 export default function PayrollProcessingPage() {
+  const userRole = useAuthStore(s => s.user?.role);
+  const canManageHR = userRole === 'SUPER_ADMIN' || userRole === 'HR_ADMIN' || userRole === 'BRANCH_MANAGER';
   const queryClient = useQueryClient();
   const [targetMonth, setTargetMonth] = useState(new Date().getMonth() + 1);
   const [targetYear, setTargetYear] = useState(new Date().getFullYear());
@@ -72,6 +77,10 @@ export default function PayrollProcessingPage() {
     }
   });
 
+  if (!canManageHR) {
+    return <div className="p-8 text-center text-red-500 font-medium">You do not have permission to access Payroll.</div>;
+  }
+
   const handleGenerate = async () => {
     setIsGenerating(true);
     try {
@@ -87,7 +96,7 @@ export default function PayrollProcessingPage() {
 
   // Filter payroll records for the current target month/year
   const getRecordForTarget = (teacher: Teacher) => {
-    return teacher.payrollRecords.find(
+    return teacher.payrollRecords?.find(
       (r) => r.month === targetMonth && r.year === targetYear
     );
   };
@@ -163,7 +172,7 @@ export default function PayrollProcessingPage() {
                 if (!record) {
                   return (
                     <TableRow key={teacher.id}>
-                      <TableCell className="font-medium">{teacher.user.email}</TableCell>
+                      <TableCell className="font-medium">{teacher.name || teacher.user?.email || 'Teacher'}</TableCell>
                       <TableCell>{teacher.hourlyRate > 0 ? 'Hourly' : 'Fixed Salary'}</TableCell>
                       <TableCell colSpan={6} className="text-muted-foreground italic text-center">
                         No payroll generated for {format(new Date(targetYear, targetMonth - 1), 'MMM yyyy')}. Click Auto-Generate.
@@ -176,7 +185,7 @@ export default function PayrollProcessingPage() {
 
                 return (
                   <TableRow key={teacher.id}>
-                    <TableCell className="font-medium">{teacher.user.email}</TableCell>
+                    <TableCell className="font-medium">{teacher.name || teacher.user?.email || 'Teacher'}</TableCell>
                     <TableCell>
                       <span className="text-xs bg-slate-100 text-slate-700 px-2 py-1 rounded">
                         {teacher.hourlyRate > 0 ? 'Hourly' : 'Fixed'}

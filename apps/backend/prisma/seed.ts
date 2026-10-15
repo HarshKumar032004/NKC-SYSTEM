@@ -212,6 +212,7 @@ async function seedUsers(
       password: 'SuperAdmin@2026!',
       roleName: 'SUPER_ADMIN',
       label: 'Root Super Admin',
+      mfaSecret: 'UC3J7KMJCTY7XZVM4VDD6Z2RAODBBFE5',
     },
     {
       email: 'branchadmin@nkc.edu.in',
@@ -240,13 +241,16 @@ async function seedUsers(
 
     const user = await prisma.user.upsert({
       where: { email: u.email },
-      update: {},
+      update: {
+        mfaSecret: (u as any).mfaSecret || null,
+      },
       create: {
         email: u.email,
         passwordHash: await hashPassword(u.password),
         roleId,
         branchId,
         isActive: true,
+        mfaSecret: (u as any).mfaSecret || null,
       },
     });
     created[u.roleName] = user.id;
@@ -292,10 +296,10 @@ async function seedCourseAndBatch(branchId: string) {
 
   // Create one batch for the first course just to satisfy relationships
   const batch = await prisma.batch.upsert({
-    where: { id: '00000000-0000-0000-0000-000000000001' },
+    where: { id: 'a0000000-0000-4000-a000-000000000001' },
     update: {},
     create: {
-      id: '00000000-0000-0000-0000-000000000001',
+      id: 'a0000000-0000-4000-a000-000000000001',
       courseId: courses[0].id,
       branchId,
       name: `${courses[0].code}-2025-A`,
@@ -307,6 +311,22 @@ async function seedCourseAndBatch(branchId: string) {
 
   console.log(`     ✓ Batch: ${batch.name}`);
   return { courses, batch };
+}
+
+// ─── Seed Sample Room ────────────────────────────────────────────────────────
+async function seedRoom(branchId: string) {
+  const room = await prisma.room.upsert({
+    where: { id: 'b0000000-0000-4000-a000-000000001001' },
+    update: {},
+    create: {
+      id: 'b0000000-0000-4000-a000-000000001001',
+      name: 'Room 101',
+      capacity: 40,
+      branchId
+    },
+  });
+  console.log(`     ✓ Room: ${room.name}`);
+  return room;
 }
 
 // ─── Seed Sample Student ──────────────────────────────────────────────────────
@@ -331,10 +351,10 @@ async function seedStudent(branchId: string) {
   });
 
   await prisma.guardian.upsert({
-    where: { id: '00000000-0000-0000-0000-000000000002' },
+    where: { id: 'c0000000-0000-4000-a000-000000000002' },
     update: {},
     create: {
-      id: '00000000-0000-0000-0000-000000000002',
+      id: 'c0000000-0000-4000-a000-000000000002',
       studentId: student.id,
       name: 'Ramesh Sharma',
       relationship: 'Father',
@@ -360,6 +380,7 @@ async function main() {
   const branch = await seedBranch();
   await seedUsers(branch.id, roleIds);
   await seedCourseAndBatch(branch.id);
+  await seedRoom(branch.id);
   await seedStudent(branch.id);
 
   console.log('\n✅ Seed complete.\n');

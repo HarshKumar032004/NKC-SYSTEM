@@ -28,6 +28,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
+import { useAuthStore } from '@/store/auth-store';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Plus, Calculator, ExternalLink } from 'lucide-react';
@@ -100,6 +101,8 @@ const columns: ColumnDef<Teacher>[] = [
 ];
 
 export default function TeacherDirectoryPage() {
+  const userRole = useAuthStore(s => s.user?.role);
+  const canManageHR = userRole === 'SUPER_ADMIN' || userRole === 'HR_ADMIN' || userRole === 'BRANCH_MANAGER';
   const queryClient = useQueryClient();
   const [isOpen, setIsOpen] = useState(false);
   
@@ -164,20 +167,22 @@ export default function TeacherDirectoryPage() {
           <p className="text-muted-foreground">Manage teaching staff and HR profiles.</p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" asChild>
-            <Link href="/hr/payroll">
-              <Calculator className="mr-2 h-4 w-4" />
-              Payroll Processing
-            </Link>
-          </Button>
-
-          <Dialog open={isOpen} onOpenChange={setIsOpen}>
-            <DialogTrigger asChild>
-              <Button>
-                <Plus className="mr-2 h-4 w-4" />
-                Add Teacher
+          {canManageHR && (
+            <>
+              <Button variant="outline" asChild>
+                <Link href="/hr/payroll">
+                  <Calculator className="mr-2 h-4 w-4" />
+                  Payroll Processing
+                </Link>
               </Button>
-            </DialogTrigger>
+
+              <Dialog open={isOpen} onOpenChange={setIsOpen}>
+                <DialogTrigger asChild>
+                  <Button>
+                    <Plus className="mr-2 h-4 w-4" />
+                    Add Teacher
+                  </Button>
+                </DialogTrigger>
             <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
               <DialogHeader>
                 <DialogTitle>Add New Teacher</DialogTitle>
@@ -294,6 +299,8 @@ export default function TeacherDirectoryPage() {
               </form>
             </DialogContent>
           </Dialog>
+            </>
+          )}
         </div>
       </div>
 
