@@ -505,6 +505,34 @@ Queues a BullMQ `data-export` job. All BullMQ queues (`data-export`, `attendance
 
 ---
 
+### Realtime Gateways — Socket.IO WebSockets
+
+**Base Path:** `/socket.io`  
+**Transport:** WebSocket (with polling fallback)  
+**CORS:** Configured with origins from `CORS_ORIGIN` / `FRONTEND_URL` and `credentials: true`.  
+**Handshake Authentication:**
+- All namespaces enforce HttpOnly cookie authentication via namespace middleware (`server.use(createWsAuthMiddleware(jwtService, logger))`).
+- Parses `socket.handshake.headers.cookie` for Fastify's `accessToken`.
+- Validates JWT signature and expiry using `JwtService` (`JWT_ACCESS_SECRET`).
+- Validates typed claims: `sub` (UUID string), `email` (string), `role` (string), `branchId` (string or optional).
+- Fallback rejection: Clients attempting to pass credentials via `handshake.auth.token` or `headers.authorization` without cookies are strictly rejected.
+- Rejection behavior: Calls `next(err)` with error data `{ code: 4001, reason: 'MISSING_COOKIE' | 'MISSING_TOKEN' | 'TOKEN_EXPIRED' | 'INVALID_TOKEN' | 'INVALID_CLAIMS' }`. Socket.IO transmits a `CONNECT_ERROR` packet (`type: 44`), triggering client-side `socket.on('connect_error')`. The connection is never established on the server.
+
+#### Namespaces & Room Isolation
+
+1. **Notifications Gateway (`/notifications`)**:
+   - Connection automatically binds the socket to private user room `user_${user.sub}`.
+   - Outbound events:
+     - `notification.received`: Emitted to `user_${recipientUserId}` for in-app alert delivery.
+
+2. **Attendance Gateway (`/attendance`)**:
+   - Inbound events:
+     - `joinBranch` (`branchId: string`): Validates UUID format (`/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i`). Enforces authorization: allows join if `user.role === 'SUPER_ADMIN' || user.branchId === branchId`. If authorized, joins room `branch_${branchId}` and emits `joinedRoom`. If unauthorized, emits `error` (`code: FORBIDDEN`).
+   - Outbound events:
+     - `attendance.updated`: Broadcasts real-time attendance status changes to `branch_${branchId}` room subscribers.
+
+---
+
 ## Part 3 — Core Business Logic
 
 ### Fee Installment Calculation (at enrolment)
@@ -604,7 +632,7 @@ Other roles →
 
 ---
 
-## Part 3 — Health Probes, Observability & Shutdown
+## Part 4 — Health Probes, Observability & Shutdown
 
 ### Health Probes
 The backend exposes dual-path health endpoints accessible at both root (`/health*`) and API prefix (`/api/v1/health*`):

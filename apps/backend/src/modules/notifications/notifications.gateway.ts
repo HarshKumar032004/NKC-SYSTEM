@@ -1,18 +1,28 @@
 import {
   WebSocketGateway,
   WebSocketServer,
+  OnGatewayInit,
   OnGatewayConnection,
   OnGatewayDisconnect,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { JwtService } from '@nestjs/jwt';
 import { Logger } from '@nestjs/common';
+import { createWsAuthMiddleware } from '../../common/websockets/ws-cookie-auth.util';
+
+const FRONTEND_ORIGINS = process.env.CORS_ORIGIN
+  ? process.env.CORS_ORIGIN.split(',').map((s) => s.trim()).filter(Boolean)
+  : [process.env.FRONTEND_URL || 'http://localhost:3000', 'http://127.0.0.1:3000'];
 
 @WebSocketGateway({
-  cors: { origin: '*' },
-  namespace: '/notifications'
+  path: '/socket.io',
+  namespace: '/notifications',
+  cors: {
+    origin: FRONTEND_ORIGINS,
+    credentials: true,
+  },
 })
-export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class NotificationsGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer()
   server!: Server;
 
@@ -20,51 +30,23 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
 
   constructor(private readonly jwtService: JwtService) {}
 
-  async handleConnection(client: Socket) {
-    try {
-      let token = client.handshake.auth?.token || client.handshake.headers?.authorization?.split(' ')[1];
-      
-      if (!token && client.handshake.headers?.cookie) {
-        const cookies = client.handshake.headers.cookie.split(';');
-        for (const cookie of cookies) {
-          const [name, val] = cookie.trim().split('=');
-          if (name === 'accessToken') {
-            token = val;
-            break;
-          }
-        }
-      }
-
-      if (!token) {
-        this.disconnectWithCode(client, 4001, 'Unauthorized: No token provided');
-        return;
-      }
-
-      const decoded = this.jwtService.verify(token);
-      client.data.user = decoded;
-      
-      // Join a room specific to this user to receive direct IN_APP notifications
-      const userRoom = `user_${decoded.sub}`;
-      client.join(userRoom);
-      
-      this.logger.log(`Client connected to notifications: ${client.id} (User: ${decoded.sub})`);
-    } catch (err) {
-      this.logger.error(`Connection failed: ${(err as any).message}`);
-      this.disconnectWithCode(client, 4001, 'Unauthorized: Invalid token');
-    }
+  afterInit(server: Server) {
+    server.use(createWsAuthMiddleware(this.jwtService, this.logger));
+    this.logger.log('NotificationsGateway initialized with HttpOnly cookie namespace authentication');
   }
 
-  private disconnectWithCode(client: Socket, code: number, reason: string) {
-    if (client.conn && typeof (client.conn as any).close === 'function') {
-      try {
-        (client.conn as any).close(code, reason);
-      } catch (e) {
-        client.disconnect(true);
-      }
-    } else {
-      client.emit('error', reason);
+  handleConnection(client: Socket) {
+    const user = client.data?.user;
+    if (!user || !user.sub) {
+      this.logger.warn(`Rejected unauthenticated connection attempt in handleConnection: ${client.id}`);
       client.disconnect(true);
+      return;
     }
+
+    // Join private room specific to this user to receive direct IN_APP notifications
+    const userRoom = `user_${user.sub}`;
+    client.join(userRoom);
+    this.logger.log(`Client authenticated and connected to notifications: ${client.id} (User: ${user.sub})`);
   }
 
   handleDisconnect(client: Socket) {

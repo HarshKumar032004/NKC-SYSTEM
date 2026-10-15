@@ -8,9 +8,7 @@
     "start": "nest start",
     "start:prod": "node dist/main.js",
     "lint": "eslint \"{src,test}/**/*.ts\"",
-    "lint:fix": "eslint \"{src,test}/**/*.ts\" --fix",
-    "test": "ts-node --project tsconfig.spec.json src/modules/notifications/processors/fee-reminders.processor.spec.ts && ts-node --project tsconfig.spec.json src/modules/reports/reports.service.spec.ts && ts-node --project tsconfig.spec.json src/modules/notifications/bullmq-config.spec.ts",
-    "clean": "rm -rf dist .turbo",
+    "test": "ts-node --project tsconfig.spec.json src/modules/notifications/processors/fee-reminders.processor.spec.ts && ts-node --project tsconfig.spec.json src/modules/reports/reports.service.spec.ts && ts-node --project tsconfig.spec.json src/modules/notifications/bullmq-config.spec.ts && ts-node --project tsconfig.spec.json src/modules/notifications/notifications.gateway.spec.ts && ts-node --project tsconfig.spec.json src/modules/attendance/attendance.gateway.spec.ts && ts-node --project tsconfig.spec.json src/modules/notifications/ws-gateway.integration.spec.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:migrate:deploy": "prisma migrate deploy",
@@ -79,6 +77,7 @@
     "eslint": "^9.17.0",
     "fastify": "^4.29.0",
     "prisma": "6.19.3",
+    "socket.io-client": "^4.8.3",
     "ts-node": "^10.9.2",
     "typescript": "^5.5.4"
   }

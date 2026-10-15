@@ -112,10 +112,11 @@
 - **Verification:** Replaced mock outputs with a scalable, cursor-paginated Prisma loop piping to `fast-csv` concurrently with AWS SDK uploads. Memory leak risks from unbound streams are handled safely.
 
 ### STUB-006 — WebSocket gateways require a client-readable JWT
-- **Status:** UNKNOWN
-- **File:** `apps/backend/src/modules/notifications/notifications.gateway.ts`, `apps/backend/src/modules/attendance/attendance.gateway.ts`
-- **Detail:** Both Socket.IO gateways currently read a JWT from the client handshake. The frontend authentication architecture intentionally keeps access tokens in HttpOnly cookies, so the frontend must not read or copy an access token into JavaScript. Realtime notification/attendance socket connections remain disabled until cookie-based handshake authentication is intentionally designed and approved.
-- **Decision required:** Confirm whether WebSocket authentication should parse the existing HttpOnly cookie or whether realtime updates should use a different approved transport.
+- **Status:** FIXED 2026-10-15
+- **File:** `apps/backend/src/modules/notifications/notifications.gateway.ts`, `apps/backend/src/modules/attendance/attendance.gateway.ts`, `apps/backend/src/common/websockets/ws-cookie-auth.util.ts`
+- **Detail:** Socket.IO gateways authenticate exclusively using Fastify's HttpOnly `accessToken` cookie parsed via namespace middleware (`server.use(createWsAuthMiddleware(...))`). Unauthenticated handshakes (missing cookie, missing token, expired token, malformed claims) are rejected before connection acceptance with error data `{ code: 4001, reason: '...' }`. Non-cookie fallbacks (`handshake.auth.token` or `Authorization` header) are strictly rejected.
+- **Verification:** Verified via unit tests (`notifications.gateway.spec.ts`, `attendance.gateway.spec.ts`) and live integration tests using real `socket.io-client` (`ws-gateway.integration.spec.ts`), testing `connect_error` rejection with code `4001`, absence of fallback, expired token rejection, user room isolation (`user_${sub}`), and branch-scoped attendance room authorization (`branch_${branchId}`).
+
 
 ### STUB-004 — Privacy module is present but unread/unexplored
 - **Status:** UNKNOWN
