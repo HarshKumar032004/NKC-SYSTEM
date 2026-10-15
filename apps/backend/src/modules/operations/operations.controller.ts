@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, Req, Res, UseGuards, Query } from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { AllowGlobalBranchAccess } from '../../common/decorators/allow-global-branch-access.decorator';
 import { InventoryService } from './inventory.service';

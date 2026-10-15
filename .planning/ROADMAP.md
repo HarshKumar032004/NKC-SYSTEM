@@ -9,10 +9,10 @@
 ---
 
 ## Phase 11.0: Security, Student Lifecycle Integrity & Multi-Branch Correctness
-
-**Status**: In Progress  
+ 
+**Status**: Completed (2026-10-15)  
 **Milestone**: v5.0
-
+ 
 ### 11.0.1: WebSocket Security & Fastify HttpOnly-Cookie Authentication (STUB-006)
 - **Status**: Completed (2026-10-15)
 - **Goal**: Enforce RFC-compliant WebSocket authentication extracting `accessToken` from Fastify HttpOnly cookies in Socket.IO handshake headers. Ban client-readable token fallbacks, configure strict origin CORS with `credentials: true`, reject unauthorized attempts with close code `4001`, and scope room subscriptions to authenticated user rooms and authorized branch rooms.  
@@ -32,6 +32,7 @@
 - **Dependencies**: 11.0.2
 
 ### 11.0.4: End-to-End Verification & Zero-Regression Safety
-**Goal**: Execute comprehensive unit tests for WebSocket auth, branch isolation, batch transfers, and student status changes. Retain 100% green status across all 17 existing backend unit tests and 6 existing Playwright E2E suites, and implement new Playwright E2E test specs verifying WebSocket HttpOnly cookie connection, SuperAdmin branch switching with query cache isolation, and student batch/status updates.  
-**Requirements**: `REG-01`, `REG-02`, `REG-03`  
-**Dependencies**: 11.0.1, 11.0.2, 11.0.3
+- **Status**: Completed (2026-10-15)
+- **Goal**: Execute comprehensive unit tests for WebSocket auth, branch isolation, batch transfers, and student status changes. Retain 100% green status across all 17 existing backend unit tests and 6 existing Playwright E2E suites, and implement new Playwright E2E test specs verifying WebSocket HttpOnly cookie connection, SuperAdmin branch switching with query cache isolation, and student batch/status updates.  
+- **Requirements**: `REG-01`, `REG-02`, `REG-03`  
+- **Dependencies**: 11.0.1, 11.0.2, 11.0.3
