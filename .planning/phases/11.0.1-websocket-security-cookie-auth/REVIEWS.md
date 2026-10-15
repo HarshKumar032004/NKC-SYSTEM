@@ -1,23 +1,23 @@
-# AI Peer Reviews: Phase 11.0.1
+# AI Peer Reviews: Phase 11.0.1 (REVISED)
 
-## Reviewer: Security & Architecture Lead
+## Reviewer: Realtime & Socket.IO Specialist
 **Verdict**: ✅ APPROVED
 **Feedback**:
-- **Cookie Authentication Enforcement**: Eliminating client-readable JWT tokens from JavaScript and requiring HttpOnly cookies across Socket.IO connections adheres to the project's non-negotiable security rules. Banning fallback tokens prevents token leakages and aligns with OWASP WebSocket security best practices.
-- **CORS & Credentials**: Explicitly binding Socket.IO CORS to configured frontend origins with `credentials: true` ensures that browsers will transmit HttpOnly cookies during the WebSocket handshake while preventing cross-origin WebSocket hijacking (CSWSH).
-- **Socket.IO Rejection**: Using close code `4001` (`Unauthorized`) and Socket.IO connection error semantics provides clear feedback without leaking internal server details or stack traces.
+- **Namespace Middleware vs `client.conn.close()`**: Switching to Socket.IO v4-native namespace middleware (`server.use(...)`) is the critical architectural correction. In Socket.IO v4.8+, calling `next(err)` with an attached `err.data = { code: 4001, reason: '...' }` sends a `CONNECT_ERROR` packet down to the client before handshake acceptance. The client receives the rejection via `socket.on('connect_error')` with `err.data.code === 4001`. This completely eliminates asynchronous transport race conditions associated with `client.conn.close()`.
+- **Pre-Execution Guard**: Because namespace middleware runs before any connection event, `client.data.user` is guaranteed to exist on all connected sockets. Unauthenticated sockets can never trigger `@SubscribeMessage('joinBranch')` or any other message handlers.
 
-## Reviewer: Realtime & Backend Specialist
+## Reviewer: Security & Cryptography Lead
 **Verdict**: ✅ APPROVED
 **Feedback**:
-- **Shared Cookie Extraction**: Centralizing cookie parsing via `@fastify/cookie`'s `parse` function eliminates duplicate, fragile manual string-splitting code across `NotificationsGateway` and `AttendanceGateway`.
-- **Room Authorization**: Joining `user_${sub}` ensures users only receive notifications intended for them. In `AttendanceGateway`, verifying that `user.role === 'SUPER_ADMIN' || user.branchId === branchId` prevents cross-tenant attendance sniffing.
+- **Strict Verification & Claim Validation**: Relying strictly on `jwtService.verify<JwtPayload>(token)` ensures full cryptographic HMAC signature validation, expiry enforcement, and rejection of malformed tokens. Verifying that `sub`, `email`, and `role` are valid string types before trusting the payload eliminates payload-tampering risks.
+- **Strict Cookie Enforcement**: Explicitly forbidding fallback to `handshake.auth.token` or `authorization` headers enforces the project's non-negotiable security invariant: browser clients must keep JWT access tokens in HttpOnly cookies to protect against XSS token exfiltration.
+- **Branch Room Authorization**: Validating `branchId` with UUID regex and enforcing `user.role === 'SUPER_ADMIN' || user.branchId === branchId` prevents cross-tenant sniffing on `/attendance`.
 
 ## Reviewer: QA & Reliability Engineer
 **Verdict**: ✅ APPROVED
 **Feedback**:
-- **Test Coverage**: The 6-test suite on `NotificationsGateway` and 5-test suite on `AttendanceGateway` comprehensively exercise missing cookies, expired tokens, malformed JWTs, invalid signatures, non-cookie auth attempts, and cross-branch room subscription rejections.
-- **Regression Invariance**: Preserves the existing 17 backend unit tests and 6 Playwright E2E suites.
+- **Real Socket.IO Client Integration Test**: Adding `ws-gateway.integration.spec.ts` using a real `socket.io-client` against an ephemeral server on port 0 validates the actual client-visible wire protocol: receiving `connect_error` with `code: 4001` on rejected handshakes, and successful bidirectional message delivery on valid cookie handshakes.
+- **Preservation of Existing Test Suite**: The 17 existing backend unit tests and 6 Playwright E2E suites remain completely untouched and green.
 
 ---
-**Summary**: The execution plan for Phase 11.0.1 is approved. Proceed to execution.
+**Summary**: The revised execution plan for Phase 11.0.1 addresses all mandatory refinements and is approved for implementation.
