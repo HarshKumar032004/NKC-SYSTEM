@@ -14,14 +14,16 @@
 **Milestone**: v5.0
 
 ### 11.0.1: WebSocket Security & Fastify HttpOnly-Cookie Authentication (STUB-006)
-**Goal**: Enforce RFC-compliant WebSocket authentication extracting `accessToken` from Fastify HttpOnly cookies in Socket.IO handshake headers. Ban client-readable token fallbacks, configure strict origin CORS with `credentials: true`, reject unauthorized attempts with close code `4001`, and scope room subscriptions to authenticated user rooms and authorized branch rooms.  
-**Requirements**: `WS-01`, `WS-02`, `WS-03`, `WS-04`, `WS-05`  
-**Dependencies**: None (builds directly on Fastify cookie authentication)
+- **Status**: Completed (2026-10-15)
+- **Goal**: Enforce RFC-compliant WebSocket authentication extracting `accessToken` from Fastify HttpOnly cookies in Socket.IO handshake headers. Ban client-readable token fallbacks, configure strict origin CORS with `credentials: true`, reject unauthorized attempts with close code `4001`, and scope room subscriptions to authenticated user rooms and authorized branch rooms.  
+- **Requirements**: `WS-01`, `WS-02`, `WS-03`, `WS-04`, `WS-05`  
+- **Dependencies**: None (builds directly on Fastify cookie authentication)
 
 ### 11.0.2: SuperAdmin Active-Branch Isolation & Tenancy Context (GAP-006)
-**Goal**: Require explicit, validated active-branch context for all SuperAdmin mutations while restricting "All Branches" mode to approved read-only aggregate views. Support `x-branch-id` in `@ActiveBranch()`, populate `tenantAls` with transaction-scoped RLS for SuperAdmin in `TenantInterceptor`, propagate `x-branch-id` in frontend `apiClient` across all HTTP verbs, and invalidate React Query caches on branch switch to eliminate cross-tenant data flashes.  
-**Requirements**: `BR-01`, `BR-02`, `BR-03`, `BR-04`, `BR-05`, `BR-06`  
-**Dependencies**: 11.0.1
+- **Status**: Completed (2026-10-15)
+- **Goal**: Require explicit, validated active-branch context for all SuperAdmin mutations while restricting "All Branches" mode to approved read-only aggregate views. Support `x-branch-id` in `@ActiveBranch()`, populate `tenantAls` with transaction-scoped RLS for SuperAdmin in `TenantInterceptor`, propagate `x-branch-id` in frontend `apiClient` across all HTTP verbs, and invalidate React Query caches on branch switch to eliminate cross-tenant data flashes.  
+- **Requirements**: `BR-01`, `BR-02`, `BR-03`, `BR-04`, `BR-05`, `BR-06`  
+- **Dependencies**: 11.0.1
 
 ### 11.0.3: Student Lifecycle Integrity, Dedicated Endpoints & Guardian Upserts (BUG-006)
 **Goal**: Implement dedicated endpoints for student batch transfers (`POST /students/:id/transfer-batch`) with branch validation and `@@unique([studentId, batchId])` upsert logic, and student status transitions (`PATCH /students/:id/status`) with enrollment cascades. Preserve all historical financial invoices and ledger records, cancel only eligible pending fee reminder jobs safely, enforce non-destructive guardian updates in `PATCH /students/:id`, and deliver comprehensive UI controls on student edit and detail pages.  

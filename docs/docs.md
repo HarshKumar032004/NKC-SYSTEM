@@ -15,8 +15,9 @@ All authenticated pages live under `apps/frontend/app/(dashboard)/`. The shared 
 
 - API calls go through `lib/api/client.ts` (Axios) — always use this, not raw fetch.
 - Auth token automatically attached via request interceptor.
+- For `SUPER_ADMIN`, `x-branch-id` header is automatically attached across all HTTP requests (GET, POST, PUT, PATCH, DELETE) when `activeBranchId` is set.
 - On 401: interceptor calls `POST /auth/refresh`, updates Zustand store, retries original request.
-- Query keys that include `activeBranchId` automatically re-fetch when the branch is switched.
+- Branch switching via `useAuthStore.setBranchId()` cancels in-flight queries (`cancelQueries()`) and purges the TanStack Query cache (`clear()`) before updating the store, preventing cross-tenant data leakage. Query keys including `activeBranchId` re-fetch fresh tenant data.
 
 ---
 
@@ -661,4 +662,36 @@ The backend exposes dual-path health endpoints accessible at both root (`/health
   - BullMQ workers drain and pause active processors.
   - `PrismaService` disconnects the PostgreSQL connection pool.
   - `RedisModule` gracefully closes client connections via `redis.quit()`.
+
+---
+
+## Part 5 — Multi-Branch Tenancy, Row-Level Security & SuperAdmin Context
+
+### Tenancy Context Architecture
+Tenant context is established per-request via `TenantInterceptor` using `AsyncLocalStorage` (`tenantAls`), binding PostgreSQL Row-Level Security (`set_config('app.current_branch_id', ..., true)`).
+
+1. **Authoritative Branch Resolution**:
+   - `TenantInterceptor` evaluates candidate branch IDs across all HTTP channels: `x-branch-id` header, `req.query.branchId`, `req.body.branchId`, and `req.params.branchId`.
+   - **Conflict Detection (Zero Silent Precedence)**: If multiple candidate branch IDs are provided and differ, the request is immediately rejected with `400 Bad Request`.
+   - **Syntax & Database Validation**: Active branch IDs are validated against UUID format regex (`/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i`) and verified to exist in the database via `PrismaService.branch.findUnique`. Malformed or non-existent IDs throw `400 Bad Request`.
+
+2. **Role Scoping & Tenant Isolation**:
+   - **Non-SuperAdmin Roles** (Branch Admin, Staff, Counselor, Accountant, etc.):
+     - Bound strictly to `req.user.branchId`.
+     - Attempting to supply a different branch ID via headers, query, or body is rejected with `403 Forbidden`.
+     - `tenantAls` runs with `{ branchId: req.user.branchId, bypassRls: false }`.
+   - **SuperAdmin Role**:
+     - Can switch context by providing a valid `x-branch-id` header or branch parameters.
+     - With active branch: `tenantAls` runs with `{ branchId: activeBranchId, bypassRls: false }`, enforcing branch-level isolation and RLS.
+     - **No Inferred Global Mode**: SuperAdmin cannot omit the active branch on branch-scoped endpoints. Missing active branch throws `400 Bad Request`.
+
+3. **Global Branchless Access (`@AllowGlobalBranchAccess`)**:
+   - Routes that legitimately require cross-branch visibility or system-wide configuration (e.g. `GET /branches`, `GET /operations/branches`, `GET /operations/courses`, `GET /operations/batches`, `GET /students`) are explicitly annotated with `@AllowGlobalBranchAccess()`.
+   - On these routes, a SuperAdmin is permitted to omit branch context, which runs `tenantAls` with `{ bypassRls: true }`.
+   - Untrusted request inputs or general endpoints cannot trigger `bypassRls: true`.
+
+4. **Controller Consumption (`@ActiveBranch`)**:
+   - Controllers access the verified branch context via the `@ActiveBranch()` parameter decorator.
+   - `@ActiveBranch()` retrieves `request.activeBranchId` pre-populated by `TenantInterceptor` and guarantees non-null branch context for SuperAdmin on branch-scoped operations (`requiredForSuperAdmin: true` by default).
+
 

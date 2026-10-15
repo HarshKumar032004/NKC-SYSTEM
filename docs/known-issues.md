@@ -153,5 +153,7 @@
 - **Detail:** The standard batch order (`7th, 8th, 9th, 10th, 11th, 12th, NEET, JEE`) is defined in a JS array and used to sort the response, not enforced at DB level. Adding non-standard batches may cause ordering surprises.
 
 ### GAP-006 — CASL SUPER_ADMIN Isolation Bypass
-- **File:** `apps/backend/src/casl/casl-ability.factory.ts`
-- **Detail:** `SUPER_ADMIN` is granted `can('manage', 'all')` without branch conditions. While super admins should see everything, omitting branch conditions entirely in queries can lead to massive cross-tenant data leaks in the UI if not segregated properly.
+- **Status:** FIXED 2026-10-15
+- **File:** `apps/backend/src/casl/casl-ability.factory.ts`, `apps/backend/src/common/tenant/tenant.interceptor.ts`, `apps/backend/src/common/decorators/active-branch.decorator.ts`
+- **Detail:** Resolved by establishing authoritative active-branch tenancy enforcement. SuperAdmin is strictly required to provide an explicit, validated active branch for all branch-scoped mutations and queries. `TenantInterceptor` validates UUID syntax, verifies branch existence in PostgreSQL, rejects conflicting branch identifiers across headers/query/body/params with 400 Bad Request, rejects non-superadmin cross-branch spoofing with 403 Forbidden, and binds `tenantAls` with `bypassRls: false` and `branchId: activeBranchId` to enforce database Row-Level Security. Global branchless mode is permitted exclusively on explicitly approved routes decorated with `@AllowGlobalBranchAccess()`. On the frontend, `useAuthStore.setBranchId` cancels in-flight queries and clears the TanStack Query cache, while `apiClient` sends `x-branch-id` on all HTTP methods for SuperAdmin.
+

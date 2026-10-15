@@ -1,7 +1,7 @@
 import * as crypto from 'crypto';
 import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { NestFactory } from '@nestjs/core';
+import { NestFactory, Reflector } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import helmet from '@fastify/helmet';
 import fastifyCookie from '@fastify/cookie';
@@ -11,6 +11,7 @@ import type { EnvVars } from './config/env.schema';
 import { TenantInterceptor } from './common/tenant/tenant.interceptor';
 import { SanitizeUserInterceptor } from './common/interceptors/sanitize-user.interceptor';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
+import { PrismaService } from './prisma/prisma.service';
 
 // Prisma returns BigInt for raw queries which breaks Fastify JSON serialization
 (BigInt.prototype as any).toJSON = function () {
@@ -89,9 +90,12 @@ async function bootstrap(): Promise<void> {
     done();
   });
 
+  const prisma = app.get(PrismaService);
+  const reflector = app.get(Reflector);
+
   app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalInterceptors(
-    new TenantInterceptor(),
+    new TenantInterceptor(prisma, reflector),
     new SanitizeUserInterceptor()
   );
 

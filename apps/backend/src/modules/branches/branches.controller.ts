@@ -7,8 +7,11 @@ import { Action } from '../../casl/action.enum';
 import { CreateBranchDto, UpdateBranchDto, CreateBranchSchema, UpdateBranchSchema } from '@nkc/shared-types';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 
+import { AllowGlobalBranchAccess } from '../../common/decorators/allow-global-branch-access.decorator';
+
 @Controller('branches')
 @UseGuards(JwtAuthGuard, PoliciesGuard)
+@AllowGlobalBranchAccess()
 export class BranchesController {
   constructor(private readonly branchesService: BranchesService) {}
 

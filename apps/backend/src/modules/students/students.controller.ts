@@ -1,5 +1,6 @@
 import { Controller, Get, Post, Body, Patch, Param, Delete, Query, UseGuards, Req, BadRequestException, ParseUUIDPipe } from '@nestjs/common';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
+import { AllowGlobalBranchAccess } from '../../common/decorators/allow-global-branch-access.decorator';
 import { StudentsService } from './students.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
@@ -23,6 +24,7 @@ export class StudentsController {
   }
 
   @Get()
+  @AllowGlobalBranchAccess()
   @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
   @UsePipes(new ZodValidationPipe(StudentFilterQuerySchema))
   findAll(@Query() query: StudentFilterQueryDto, @ActiveBranch({ requiredForSuperAdmin: false }) branchId: string) {

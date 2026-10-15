@@ -1,6 +1,6 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, Req, Res, UseGuards, Query } from '@nestjs/common';
-import { FastifyReply } from 'fastify';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
+import { AllowGlobalBranchAccess } from '../../common/decorators/allow-global-branch-access.decorator';
 import { InventoryService } from './inventory.service';
 import { IdCardService } from './id-card.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -22,6 +22,7 @@ export class OperationsController {
   // --- Generic Lookups --- //
 
   @Get('branches')
+  @AllowGlobalBranchAccess()
   async getBranches() {
     return this.prisma.branch.findMany({
       where: { isActive: true },
@@ -31,6 +32,7 @@ export class OperationsController {
   }
 
   @Get('courses')
+  @AllowGlobalBranchAccess()
   async getCourses() {
     return this.prisma.course.findMany({
       orderBy: { name: 'asc' },
@@ -53,6 +55,7 @@ export class OperationsController {
   // --- Batches Endpoints --- //
   
   @Get('batches')
+  @AllowGlobalBranchAccess()
   async getBatches(@ActiveBranch({ requiredForSuperAdmin: false }) branchId?: string) {
     const allBatches = await this.prisma.batch.findMany({
       where: branchId ? { branchId } : undefined,

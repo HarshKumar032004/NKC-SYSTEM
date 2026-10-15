@@ -29,12 +29,17 @@ const processQueue = (error: unknown, token: string | null = null) => {
 // Request Interceptor
 apiClient.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
-    // Append branchId if user is SUPER_ADMIN
+    // Append x-branch-id header and branchId param if user is SUPER_ADMIN
     const state = useAuthStore.getState();
     const isSuperAdmin = state.user?.role === 'SUPER_ADMIN';
     const activeBranchId = state.activeBranchId;
     
     if (isSuperAdmin && activeBranchId) {
+      if (!config.headers) {
+        config.headers = new axios.AxiosHeaders();
+      }
+      config.headers.set('x-branch-id', activeBranchId);
+
       // Check if it's already in params
       const hasInParams = config.params && config.params.branchId;
       // Check if it's already in url

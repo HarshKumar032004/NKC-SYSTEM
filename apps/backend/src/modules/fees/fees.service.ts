@@ -82,9 +82,15 @@ export class FeesService {
     method: PaymentMethod,
     referenceNumber: string | null,
     user: User,
-    auditContext?: { ip?: string; userAgent?: string }
+    auditContext?: { ip?: string; userAgent?: string },
+    activeBranchId?: string
   ) {
     if (amount <= 0) throw new BadRequestException('Amount must be greater than 0');
+
+    const effectiveBranchId = activeBranchId || user.branchId;
+    if (!effectiveBranchId) {
+      throw new BadRequestException('Branch ID is required for payment processing');
+    }
 
     let retries = 3;
     while (retries > 0) {
@@ -92,7 +98,11 @@ export class FeesService {
         const paymentResult = await this.prisma.$transaction(async (tx) => {
           // 1. Fetch Installment
           const installment = await tx.feeInstallment.findFirst({
-            where: { id: installmentId, studentId, student: { branchId: user.branchId } }
+            where: {
+              id: installmentId,
+              studentId,
+              student: { branchId: effectiveBranchId, deletedAt: null },
+            },
           });
 
           if (!installment) throw new NotFoundException('Fee Installment not found');
@@ -114,7 +124,7 @@ export class FeesService {
           const transaction = await tx.paymentTransaction.create({
             data: {
               studentId,
-              branchId: user.branchId,
+              branchId: effectiveBranchId,
               amount,
               paymentMethod: method,
               referenceNumber,
@@ -139,7 +149,7 @@ export class FeesService {
 
           // 5. Generate Receipt Sequence using Redis Atomic Counter
           const currentYear = new Date().getFullYear();
-          const seqKey = `seq:receipt:${user.branchId}:${currentYear}`;
+          const seqKey = `seq:receipt:${effectiveBranchId}:${currentYear}`;
           let seqNumber = await this.redis.incr(seqKey);
           
           if (seqNumber === 1) {
@@ -155,7 +165,7 @@ export class FeesService {
           }
           
           const seq = seqNumber.toString().padStart(4, '0');
-          const branchCode = user.branchId.substring(0, 4).toUpperCase();
+          const branchCode = effectiveBranchId.substring(0, 4).toUpperCase();
           const receiptNumber = `REC/${branchCode}/${currentYear}/${seq}`;
 
           // 6. Create Receipt DB entry (documentUrl will be populated after PDF generation)
@@ -173,7 +183,7 @@ export class FeesService {
               action: AuditAction.CREATE,
               entity: 'PaymentTransaction',
               entityId: transaction.id,
-              newData: JSON.stringify({ amount, receiptNumber }),
+              newData: JSON.stringify({ amount, receiptNumber, branchId: effectiveBranchId }),
               ipAddress: auditContext?.ip || null,
               userAgent: auditContext?.userAgent || null,
             }
@@ -183,7 +193,7 @@ export class FeesService {
         }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
         try {
-          this.eventEmitter.emit('dashboard.kpis.invalidate', { branchId: user.branchId });
+          this.eventEmitter.emit('dashboard.kpis.invalidate', { branchId: effectiveBranchId });
         } catch {
           // Non-fatal cache invalidation error
         }

@@ -48,7 +48,8 @@ export class FeesController {
     @Param('installmentId') installmentId: string,
     @Headers('Idempotency-Key') idempotencyKey: string,
     @Body() body: { amount: number; paymentMethod: PaymentMethod; referenceNumber?: string },
-    @Req() req: any
+    @Req() req: any,
+    @ActiveBranch() activeBranchId: string
   ) {
     if (!idempotencyKey) {
       throw new BadRequestException('Idempotency-Key header is required for payment processing');
@@ -82,7 +83,8 @@ export class FeesController {
         body.paymentMethod,
         body.referenceNumber || null,
         req.user,
-        { ip: req.ip, userAgent: req.headers['user-agent'] }
+        { ip: req.ip, userAgent: req.headers['user-agent'] },
+        activeBranchId
       );
 
       // Fire and forget PDF generation or await it (awaiting here so URL is returned to frontend immediately)

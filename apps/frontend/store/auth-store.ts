@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { apiClient } from '@/lib/api/client';
+import { getQueryClient } from '@/lib/query-client';
 
 export interface UserProfile {
   id: string;
@@ -30,6 +31,15 @@ export const useAuthStore = create<AuthState>()(
       },
       setBranchId: (branchId) => {
         set({ activeBranchId: branchId });
+        if (typeof window !== 'undefined') {
+          try {
+            const qc = getQueryClient();
+            qc.cancelQueries();
+            qc.clear();
+          } catch (e) {
+            console.warn('Failed to clear query cache on branch change:', e);
+          }
+        }
       },
       logout: async () => {
         try {
@@ -39,6 +49,11 @@ export const useAuthStore = create<AuthState>()(
         } finally {
           set({ user: null, activeBranchId: null });
           if (typeof window !== 'undefined') {
+            try {
+              const qc = getQueryClient();
+              qc.cancelQueries();
+              qc.clear();
+            } catch { /* silent */ }
             window.location.href = '/login';
           }
         }

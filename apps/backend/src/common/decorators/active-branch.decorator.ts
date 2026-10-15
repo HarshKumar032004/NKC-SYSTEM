@@ -1,32 +1,58 @@
 import { createParamDecorator, ExecutionContext, ForbiddenException, BadRequestException } from '@nestjs/common';
 
-export const ActiveBranch = createParamDecorator(
-  (data: { requiredForSuperAdmin?: boolean } | undefined, ctx: ExecutionContext) => {
-    const request = ctx.switchToHttp().getRequest();
-    const user = request.user;
-    
-    if (!user) {
-      throw new ForbiddenException('User not authenticated');
-    }
+export function getActiveBranchFromContext(
+  data: { requiredForSuperAdmin?: boolean } | undefined,
+  ctx: ExecutionContext,
+): string | undefined {
+  const request = ctx.switchToHttp().getRequest();
+  const user = request.user;
+  
+  if (!user) {
+    throw new ForbiddenException('User not authenticated');
+  }
 
-    const isSuperAdmin = user.role === 'SUPER_ADMIN';
-    const reqBranchId = request.query?.branchId || request.body?.branchId || request.params?.branchId;
-    
-    if (isSuperAdmin) {
-      // Prompt requirement: "SuperAdmin must use an explicit active branch context when operating on branch-scoped data. Prevent accidental mixed-branch responses when branchId is omitted."
-      if (!reqBranchId && data?.requiredForSuperAdmin !== false) {
-        throw new BadRequestException('SUPER_ADMIN must explicitly provide a branchId in query, body, or params context');
-      }
-      // If it's explicitly not required, they can get undefined (global query)
-      return reqBranchId;
+  const isSuperAdmin = user.role === 'SUPER_ADMIN';
+
+  // Prioritize authoritative request.activeBranchId set by TenantInterceptor
+  let resolvedBranchId = request.activeBranchId;
+
+  if (!resolvedBranchId) {
+    const candidates = [
+      request.headers?.['x-branch-id'],
+      request.query?.branchId,
+      request.body?.branchId,
+      request.params?.branchId,
+    ]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .map((v) => v.trim());
+
+    const distinct = Array.from(new Set(candidates));
+    if (distinct.length > 1) {
+      throw new BadRequestException(
+        'Conflicting branch identifiers supplied in request (header, query, body, or params)',
+      );
     }
-    
-    // Normal users are restricted to their assigned branch.
-    // If they attempt to explicitly request a different branch, reject it.
-    if (reqBranchId && reqBranchId !== user.branchId) {
-      throw new ForbiddenException('You cannot access data outside your assigned branch');
+    if (distinct.length === 1) {
+      resolvedBranchId = distinct[0];
     }
-    
-    return user.branchId;
-  },
-);
+  }
+  
+  if (isSuperAdmin) {
+    if (!resolvedBranchId && data?.requiredForSuperAdmin !== false) {
+      throw new BadRequestException(
+        'SUPER_ADMIN must explicitly provide an active branch for this operation via x-branch-id header or request context',
+      );
+    }
+    return resolvedBranchId;
+  }
+  
+  // Normal users are restricted to their assigned branch.
+  // If they attempt to explicitly request a different branch, reject it.
+  if (resolvedBranchId && resolvedBranchId !== user.branchId) {
+    throw new ForbiddenException('You cannot access data outside your assigned branch');
+  }
+  
+  return user.branchId;
+}
+
+export const ActiveBranch = createParamDecorator(getActiveBranchFromContext);

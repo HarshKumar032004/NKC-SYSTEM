@@ -65,9 +65,12 @@ export class AdmissionsService {
     });
   }
 
-  async updateLeadStatus(id: string, newStatus: LeadStatus, user: User) {
+  async updateLeadStatus(id: string, newStatus: LeadStatus, user: User, activeBranchId?: string) {
+    const effectiveBranchId = activeBranchId || user.branchId;
+    if (!effectiveBranchId) throw new BadRequestException('Branch ID is required');
+
     const lead = await this.prisma.lead.findFirst({
-      where: { id, branchId: user.branchId }
+      where: { id, branchId: effectiveBranchId }
     });
 
     if (!lead) throw new NotFoundException('Lead not found');
@@ -84,9 +87,12 @@ export class AdmissionsService {
     });
   }
 
-  async logFollowUp(leadId: string, data: { notes: string; contactMethod: string; outcome?: string; nextFollowUpDate?: Date }, user: User) {
+  async logFollowUp(leadId: string, data: { notes: string; contactMethod: string; outcome?: string; nextFollowUpDate?: Date }, user: User, activeBranchId?: string) {
+    const effectiveBranchId = activeBranchId || user.branchId;
+    if (!effectiveBranchId) throw new BadRequestException('Branch ID is required');
+
     const lead = await this.prisma.lead.findFirst({
-      where: { id: leadId, branchId: user.branchId }
+      where: { id: leadId, branchId: effectiveBranchId }
     });
 
     if (!lead) throw new NotFoundException('Lead not found');
@@ -100,9 +106,12 @@ export class AdmissionsService {
     });
   }
 
-  async convertLeadToStudent(leadId: string, dto: ConvertLeadDto, user: User, auditContext?: { ip?: string; userAgent?: string }) {
+  async convertLeadToStudent(leadId: string, dto: ConvertLeadDto, user: User, auditContext?: { ip?: string; userAgent?: string }, activeBranchId?: string) {
+    const effectiveBranchId = activeBranchId || user.branchId;
+    if (!effectiveBranchId) throw new BadRequestException('Branch ID is required');
+
     const lead = await this.prisma.lead.findFirst({
-      where: { id: leadId, branchId: user.branchId }
+      where: { id: leadId, branchId: effectiveBranchId }
     });
 
     if (!lead) throw new NotFoundException('Lead not found');
@@ -124,16 +133,16 @@ export class AdmissionsService {
           const firstName = nameParts[0];
           const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
           
-          const seqKey = `seq:student:${user.branchId}`;
+          const seqKey = `seq:student:${effectiveBranchId}`;
           let seqNumber = await this.redis.incr(seqKey);
           
           if (seqNumber === 1) {
-            const dbCount = await tx.student.count({ where: { branchId: user.branchId } });
+            const dbCount = await tx.student.count({ where: { branchId: effectiveBranchId } });
             await this.redis.set(seqKey, dbCount + 1);
             seqNumber = dbCount + 1;
           }
           
-          const enrollmentNumber = `NKC-${user.branchId.substring(0, 4)}-${new Date().getFullYear()}-${seqNumber.toString().padStart(4, '0')}`;
+          const enrollmentNumber = `NKC-${effectiveBranchId.substring(0, 4)}-${new Date().getFullYear()}-${seqNumber.toString().padStart(4, '0')}`;
 
           const student = await tx.student.create({
             data: {
@@ -142,7 +151,7 @@ export class AdmissionsService {
               lastName,
               dob: new Date(dto.dob),
               gender: dto.gender,
-              branchId: user.branchId,
+              branchId: effectiveBranchId,
               guardians: {
                 create: {
                   name: dto.parentName,
@@ -172,7 +181,7 @@ export class AdmissionsService {
         });
 
         try {
-          this.eventEmitter.emit('dashboard.kpis.invalidate', { branchId: user.branchId });
+          this.eventEmitter.emit('dashboard.kpis.invalidate', { branchId: effectiveBranchId });
         } catch {
           // Non-fatal cache invalidation error
         }

@@ -32,20 +32,35 @@ export class AdmissionsController {
 
   @Patch(':id/status')
   @CheckPolicies((ability) => ability.can(Action.Update, 'Lead'))
-  updateStatus(@Param('id') id: string, @Body() body: UpdateLeadStatusDto, @Req() req: any) {
-    return this.admissionsService.updateLeadStatus(id, body.status, req.user);
+  updateStatus(
+    @Param('id') id: string,
+    @Body() body: UpdateLeadStatusDto,
+    @Req() req: any,
+    @ActiveBranch() branchId: string
+  ) {
+    return this.admissionsService.updateLeadStatus(id, body.status, req.user, branchId);
   }
 
   @Post(':id/follow-up')
   @CheckPolicies((ability) => ability.can(Action.Update, 'Lead'))
-  logFollowUp(@Param('id') id: string, @Body() body: LogFollowUpDto, @Req() req: any) {
-    return this.admissionsService.logFollowUp(id, body, req.user);
+  logFollowUp(
+    @Param('id') id: string,
+    @Body() body: LogFollowUpDto,
+    @Req() req: any,
+    @ActiveBranch() branchId: string
+  ) {
+    return this.admissionsService.logFollowUp(id, body, req.user, branchId);
   }
 
   @Post(':id/convert')
   @CheckPolicies((ability) => ability.can(Action.Update, 'Lead'))
-  convertLead(@Param('id') id: string, @Body() body: ConvertLeadDto, @Req() req: any) {
+  convertLead(
+    @Param('id') id: string,
+    @Body() body: ConvertLeadDto,
+    @Req() req: any,
+    @ActiveBranch() branchId: string
+  ) {
     const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
-    return this.admissionsService.convertLeadToStudent(id, body, req.user, auditContext);
+    return this.admissionsService.convertLeadToStudent(id, body, req.user, auditContext, branchId);
   }
 }
