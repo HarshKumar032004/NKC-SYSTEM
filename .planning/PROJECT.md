@@ -35,4 +35,4 @@ For deep documentation, refer to the `docs/` folder, specifically `docs/brain.md
 </details>
 
 ## Next Milestone Goals
-- Plan the next milestone via `/gsd-new-milestone`.
+- **v5.0 (Phase 11.0 Security, Student Lifecycle Integrity & Multi-Branch Correctness)**: Deliver enterprise-grade WebSocket authentication via HttpOnly cookies (`STUB-006`), non-destructive student guardian/batch/status update lifecycle with dedicated endpoints (`BUG-006`), and strict SuperAdmin active-branch isolation and tenancy context (`GAP-006`), verified by automated unit and Playwright regression suites.
