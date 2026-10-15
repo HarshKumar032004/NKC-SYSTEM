@@ -46,10 +46,10 @@
 
 ### BUG-006 — Student guardian / enrollment / batch cannot be updated via PATCH
 - **Severity:** MEDIUM
-- **Status:** OPEN
-- **File:** `apps/backend/src/modules/students/students.service.ts` (`update` method ~L275)
-- **Detail:** The update service strips `guardians`, `enrollments`, and `batchId` from the DTO before running the Prisma update. These fields are silently ignored if sent. No endpoint exists to update guardians or change a student's batch.
-- **Do NOT assume:** PATCH /students/:id can change a student's batch or guardian info.
+- **Status:** FIXED 2026-10-15
+- **File:** `apps/backend/src/modules/students/students.service.ts`, `students.controller.ts`, `apps/frontend/app/(dashboard)/students/[id]/page.tsx`, `apps/frontend/app/(dashboard)/students/[id]/edit/page.tsx`
+- **Detail:** Previously, the update service stripped `guardians`, `enrollments`, and `batchId` from the DTO, silently ignoring changes. In Phase 11.0.3, guardian updates are fully supported via in-place upsert preserving existing UUIDs and enforcing a single primary guardian; batch transfers are handled via dedicated `POST /students/:id/transfer-batch` with cross-branch defense, `@@unique([studentId, batchId])` safe reactivation, and `enrolledAt` timestamp preservation; and student lifecycle transitions are handled via `PATCH /students/:id/status` with non-destructive enrollment cascades and safe re-admission.
+- **Verification:** Verified by 21 unit tests in `students.service.spec.ts`, Playwright E2E test `student-lifecycle.spec.ts` (guardian UUID preservation and update), and frontend TypeScript check.
 
 ### BUG-007 — `reset_token_hash` / `reset_token_expires` columns are unused
 - **Severity:** LOW

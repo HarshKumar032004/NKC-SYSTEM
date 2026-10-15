@@ -106,11 +106,13 @@ export default function EditStudentPage() {
 
       await apiClient.patch(`/students/${id}`, payload);
       await queryClient.invalidateQueries({ queryKey: ['student', id] });
+      toast.success('Student details updated successfully.');
       router.push(`/students/${id}`);
-    } catch (error) {
+    } catch (error: any) {
       console.error('Failed to update student:', error);
       setIsUploading(false);
-      toast.error('Failed to update student. Please check inputs.');
+      const msg = error.response?.data?.message || 'Failed to update student. Please check inputs.';
+      toast.error(typeof msg === 'string' ? msg : msg[0]);
     }
   };
 

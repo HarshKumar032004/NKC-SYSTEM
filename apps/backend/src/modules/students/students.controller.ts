@@ -6,7 +6,18 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
 import { CheckPolicies } from '../../casl/check-policies.decorator';
 import { Action } from '../../casl/action.enum';
-import { CreateStudentDto, StudentFilterQueryDto, CreateStudentSchema, StudentFilterQuerySchema, UpdateStudentDto, UpdateStudentSchema } from '@nkc/shared-types';
+import {
+  CreateStudentDto,
+  StudentFilterQueryDto,
+  CreateStudentSchema,
+  StudentFilterQuerySchema,
+  UpdateStudentDto,
+  UpdateStudentSchema,
+  TransferBatchDto,
+  TransferBatchSchema,
+  UpdateStudentStatusDto,
+  UpdateStudentStatusSchema,
+} from '@nkc/shared-types';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { UsePipes } from '@nestjs/common';
 
@@ -43,6 +54,32 @@ export class StudentsController {
   update(@Param('id', new ParseUUIDPipe()) id: string, @Body() updateStudentDto: UpdateStudentDto, @Req() req: any, @ActiveBranch() branchId: string) {
     const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
     return this.studentsService.update(id, updateStudentDto, branchId, req.user, auditContext);
+  }
+
+  @Post(':id/transfer-batch')
+  @CheckPolicies((ability) => ability.can(Action.Update, 'Student'))
+  @UsePipes(new ZodValidationPipe(TransferBatchSchema))
+  transferBatch(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() transferBatchDto: TransferBatchDto,
+    @Req() req: any,
+    @ActiveBranch() branchId: string
+  ) {
+    const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
+    return this.studentsService.transferBatch(id, transferBatchDto, branchId, req.user, auditContext);
+  }
+
+  @Patch(':id/status')
+  @CheckPolicies((ability) => ability.can(Action.Update, 'Student'))
+  @UsePipes(new ZodValidationPipe(UpdateStudentStatusSchema))
+  updateStatus(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() updateStudentStatusDto: UpdateStudentStatusDto,
+    @Req() req: any,
+    @ActiveBranch() branchId: string
+  ) {
+    const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
+    return this.studentsService.updateStatus(id, updateStudentStatusDto, branchId, req.user, auditContext);
   }
 
   @Post(':id/documents/upload-intent')

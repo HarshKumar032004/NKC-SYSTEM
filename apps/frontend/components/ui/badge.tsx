@@ -70,6 +70,7 @@ export function StatusBadge({ status }: { status: string }) {
     ACTIVE:            { label: "Active",         variant: "success"  },
     ALUMNI:            { label: "Alumni",         variant: "info"     },
     SUSPENDED:         { label: "Suspended",      variant: "warning"  },
+    TRANSFERRED:       { label: "Transferred",    variant: "warning"  },
     WITHDRAWN:         { label: "Withdrawn",      variant: "inactive" },
     DROPPED:           { label: "Dropped",        variant: "inactive" },
     INACTIVE:          { label: "Inactive",       variant: "inactive" },

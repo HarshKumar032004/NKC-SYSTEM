@@ -29,7 +29,23 @@ export class FeeRemindersProcessor extends WorkerHost {
       include: { guardians: true }
     });
 
-    if (!student || !student.guardians.length) {
+    if (!student || Boolean(student.deletedAt)) {
+      this.logger.warn(`Student ${studentId} not found or soft-deleted in job ${job.id}`);
+      return { skipped: true, reason: 'STUDENT_NOT_FOUND' };
+    }
+
+    // Guard: only active enrolled students should receive automated fee reminders.
+    // Note on distributed race condition: There is an unavoidable sub-millisecond network window
+    // between this database status check and the external SMS provider HTTP call below. Absolute
+    // zero-latency atomicity across a database read and an external third-party API is impossible
+    // without 2PC on the provider. Checking status immediately before iterating over guardians, combined
+    // with queue-level cancellation of delayed/waiting jobs upon student status change, reduces this window.
+    if (student.status && student.status !== 'ENROLLED') {
+      this.logger.log(`Skipping fee reminder for student ${studentId} with non-enrolled status: ${student.status} (job ${job.id})`);
+      return { skipped: true, reason: 'STUDENT_NOT_ENROLLED', status: student.status };
+    }
+
+    if (!student.guardians.length) {
       this.logger.warn(`No guardians found for student ${studentId} in job ${job.id}`);
       return { skipped: true, reason: 'NO_GUARDIANS' };
     }

@@ -57,3 +57,15 @@ export const StudentFilterQuerySchema = z.object({
 });
 
 export type StudentFilterQueryDto = z.infer<typeof StudentFilterQuerySchema>;
+
+export const TransferBatchSchema = z.object({
+  targetBatchId: z.string().uuid('Invalid target batch ID'),
+  remarks: z.string().max(500).optional(),
+});
+export type TransferBatchDto = z.infer<typeof TransferBatchSchema>;
+
+export const UpdateStudentStatusSchema = z.object({
+  status: z.enum(['ENROLLED', 'SUSPENDED', 'ALUMNI', 'WITHDRAWN']),
+  remarks: z.string().max(500).optional(),
+});
+export type UpdateStudentStatusDto = z.infer<typeof UpdateStudentStatusSchema>;

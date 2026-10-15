@@ -26,9 +26,10 @@
 - **Dependencies**: 11.0.1
 
 ### 11.0.3: Student Lifecycle Integrity, Dedicated Endpoints & Guardian Upserts (BUG-006)
-**Goal**: Implement dedicated endpoints for student batch transfers (`POST /students/:id/transfer-batch`) with branch validation and `@@unique([studentId, batchId])` upsert logic, and student status transitions (`PATCH /students/:id/status`) with enrollment cascades. Preserve all historical financial invoices and ledger records, cancel only eligible pending fee reminder jobs safely, enforce non-destructive guardian updates in `PATCH /students/:id`, and deliver comprehensive UI controls on student edit and detail pages.  
-**Requirements**: `STU-01`, `STU-02`, `STU-03`, `STU-04`, `STU-05`  
-**Dependencies**: 11.0.2
+- **Status**: Completed (2026-10-15)
+- **Goal**: Implement dedicated endpoints for student batch transfers (`POST /students/:id/transfer-batch`) with branch validation and `@@unique([studentId, batchId])` upsert logic, and student status transitions (`PATCH /students/:id/status`) with enrollment cascades. Preserve all historical financial invoices and ledger records, cancel only eligible pending fee reminder jobs safely, enforce non-destructive guardian updates in `PATCH /students/:id`, and deliver comprehensive UI controls on student edit and detail pages.  
+- **Requirements**: `STU-01`, `STU-02`, `STU-03`, `STU-04`, `STU-05`  
+- **Dependencies**: 11.0.2
 
 ### 11.0.4: End-to-End Verification & Zero-Regression Safety
 **Goal**: Execute comprehensive unit tests for WebSocket auth, branch isolation, batch transfers, and student status changes. Retain 100% green status across all 17 existing backend unit tests and 6 existing Playwright E2E suites, and implement new Playwright E2E test specs verifying WebSocket HttpOnly cookie connection, SuperAdmin branch switching with query cache isolation, and student batch/status updates.  

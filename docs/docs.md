@@ -80,10 +80,10 @@ Multi-step form → `POST /students` with personal info + guardians + batchId + 
 ### `/students/[id]`
 
 **Data:** `GET /students/:id` (includes guardians, enrollments, documents, exam results, last 20 audit logs).  
-**Actions:** Edit scalar fields (PATCH — guardians/enrollments cannot be edited via this endpoint, see known issues); upload docs to secure R2 via intent/confirm flow; link to `/fees/[studentId]`.
+**Actions:** Edit scalar fields and guardians (PATCH `/students/:id`); Transfer Batch modal (`POST /students/:id/transfer-batch`); Change Status modal (`PATCH /students/:id/status`); upload docs to secure R2 via intent/confirm flow; link to `/fees/[studentId]`.
 **Errors:** Malformed IDs are rejected as `400` by the route validation and valid but missing students return `404`; the profile renders separate controlled messages for each.
 **Decimal display:** The frontend formats the Prisma `discountPercent` Decimal representation with the shared lossless decimal formatter before rendering or editing it.
-**Phase 5.3 status:** Stage 5 is implemented. The profile preserves the existing overview, enrollments, exams, documents, and audit tabs while using the shared page-header, card, status, loading, error, and empty-state primitives with responsive contact, enrollment, guardian, document, and exam-result presentation.
+**Lifecycle & Transfer UI:** Action buttons in the header open modals for Transfer Batch and Change Status with live validation, status badge display in `EnrollmentsTab` (including `TRANSFERRED`), and prompt updates.
 
 ### `/attendance` → `/attendance/[batchId]`
 
@@ -229,7 +229,36 @@ Includes guardians, enrollments+batch+course, documents, examResults+exam+subjec
 
 ### Students — `PATCH /students/:id`
 
-Updates scalar fields only. Guardians, enrollments, batchId, skills are **stripped from DTO before update** by the backend. The frontend explicitly disables relational edits on the Edit page to match this backend limitation.
+Updates student scalar fields and performs in-place atomic upsert of `guardians`:
+- Validates all provided guardian IDs belong to the target student, rejecting foreign IDs with `400 Bad Request`.
+- Enforces single primary guardian invariant.
+- Updates existing guardians in-place, preserving their database UUIDs.
+- Creates newly added guardians (omitting ID).
+- Atomically deletes guardians omitted from the payload within the transaction.
+- Omits `enrollments` and `batchId` (which must be modified via `POST /students/:id/transfer-batch`).
+
+### Students — `POST /students/:id/transfer-batch`
+
+Transfers a student from their current active batch to a target batch within the active branch:
+- Validates student is currently active (`ENROLLED`).
+- Rejects cross-branch transfers (`400 Bad Request`) if target batch belongs to another branch.
+- Rejects transfer if target batch was previously `COMPLETED` by the student.
+- Deactivates current active enrollment to `TRANSFERRED`.
+- If re-entering a previously attended batch (`TRANSFERRED` or `DROPPED`), reactivates enrollment to `ACTIVE` under `@@unique([studentId, batchId])` and **preserves the original `enrolledAt` timestamp**.
+- If entering a new batch, creates an `ACTIVE` enrollment record.
+- Records audit log entry with `action: UPDATE` detailing previous and new batch IDs.
+
+### Students — `PATCH /students/:id/status`
+
+Transitions student status between `ENROLLED`, `SUSPENDED`, `ALUMNI`, and `WITHDRAWN`:
+- Validates allowable status transitions (e.g. rejects `SUSPENDED` -> `ALUMNI` or transitioning to current status).
+- Cascades active enrollments non-destructively:
+  - `WITHDRAWN`: updates active enrollments to `DROPPED`.
+  - `ALUMNI`: updates active enrollments to `COMPLETED`.
+  - `SUSPENDED`: preserves active enrollments intact.
+  - Re-admission (`WITHDRAWN`/`ALUMNI` -> `ENROLLED`): updates status to `ENROLLED` without silently reactivating historical enrollments.
+- Financial immutability: all `FeeInvoice`, `FeeInstallment`, and `PaymentTransaction` records remain 100% immutable.
+- Cancels pending automated fee-reminder jobs in BullMQ via a standalone `try/catch` block outside the database transaction. Worker checks student status immediately before external provider dispatch.
 
 ### Students — Document Management
 

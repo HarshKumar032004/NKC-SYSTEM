@@ -1,9 +1,11 @@
-import { Injectable, NotFoundException, BadRequestException, Inject } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Inject, Optional, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
 import { PrismaService } from '../../prisma/prisma.service';
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { CreateStudentDto, UpdateStudentDto, StudentFilterQueryDto } from '@nkc/shared-types';
+import { CreateStudentDto, UpdateStudentDto, StudentFilterQueryDto, TransferBatchDto, UpdateStudentStatusDto } from '@nkc/shared-types';
 import { User, AuditAction } from '@prisma/client';
 import { STORAGE_CLIENT } from '../storage/storage.module';
 import { Redis } from 'ioredis';
@@ -13,6 +15,7 @@ import * as crypto from 'crypto';
 
 @Injectable()
 export class StudentsService {
+  private readonly logger = new Logger(StudentsService.name);
   private readonly bucketName: string;
 
   constructor(
@@ -21,6 +24,7 @@ export class StudentsService {
     private readonly configService: ConfigService,
     @Inject('REDIS_CLIENT') private readonly redis: Redis,
     private readonly eventEmitter: EventEmitter2,
+    @Optional() @InjectQueue('fee-reminders') private readonly feeRemindersQueue?: Queue,
   ) {
     this.bucketName = this.configService.get('R2_BUCKET_NAME') || 'nkc-ims-vault';
   }
@@ -333,16 +337,16 @@ export class StudentsService {
   async update(id: string, dto: UpdateStudentDto, activeBranchId: string, user: User, auditContext?: { ip?: string; userAgent?: string }) {
     const student = await this.prisma.student.findFirst({
       where: { id, branchId: activeBranchId, deletedAt: null },
+      include: { guardians: true },
     });
 
     if (!student) {
-      throw new NotFoundException(`Student not found`);
+      throw new NotFoundException(`Student not found in your branch`);
     }
 
     return await this.prisma.$transaction(async (tx) => {
       const dataToUpdate = { ...dto } as any;
       const incomingGuardians = dataToUpdate.guardians;
-      const incomingBatchId = dataToUpdate.batchId;
       
       delete dataToUpdate.guardians;
       delete dataToUpdate.enrollments;
@@ -350,84 +354,324 @@ export class StudentsService {
       delete dataToUpdate.skills;
       
       if (incomingGuardians && Array.isArray(incomingGuardians)) {
-        const existingGuardians = await tx.guardian.findMany({ where: { studentId: id } });
-        const existingIds = existingGuardians.map((g: any) => g.id);
-        
-        const incomingIds = incomingGuardians.filter((g: any) => g.id).map((g: any) => g.id);
-        
-        // Ownership validation: reject if incoming ID doesn't belong to this student
-        const invalidIds = incomingIds.filter((id: string) => !existingIds.includes(id));
-        if (invalidIds.length > 0) {
-          throw new BadRequestException(`Invalid guardian IDs provided: ${invalidIds.join(', ')}`);
+        if (incomingGuardians.length === 0) {
+          throw new BadRequestException('A student must have at least one guardian.');
         }
 
-        const toCreate = incomingGuardians.filter((g: any) => !g.id);
-        const toUpdate = incomingGuardians.filter((g: any) => g.id && existingIds.includes(g.id));
-        const toDeleteIds = existingIds.filter((extId: string) => !incomingIds.includes(extId));
+        const existingGuardians = await tx.guardian.findMany({ where: { studentId: id } });
+        const existingIds = existingGuardians.map((g: any) => g.id);
+        const incomingWithId = incomingGuardians.filter((g: any) => g.id);
         
-        dataToUpdate.guardians = {
-          ...(toDeleteIds.length > 0 && { deleteMany: { id: { in: toDeleteIds } } }),
-          ...(toCreate.length > 0 && {
-            create: toCreate.map((g: any) => ({
-              name: g.name,
-              relationship: g.relationship,
-              phone: g.phone,
-              email: g.email,
-              occupation: g.occupation,
+        // Ownership validation: reject if incoming ID doesn't belong to this student
+        const invalidIds = incomingWithId.filter((g: any) => !existingIds.includes(g.id)).map((g: any) => g.id);
+        if (invalidIds.length > 0) {
+          throw new BadRequestException(`Guardian with ID ${invalidIds[0]} does not belong to this student.`);
+        }
+
+        // Validate primary guardian invariant: exactly one primary guardian
+        const primaryCount = incomingGuardians.filter((g: any) => Boolean(g.isPrimary)).length;
+        if (primaryCount > 1) {
+          throw new BadRequestException('Only one guardian can be designated as the primary guardian.');
+        }
+
+        // If none is marked primary, auto-default the first guardian
+        const normalizedGuardians = incomingGuardians.map((g: any, index: number) => ({
+          ...g,
+          isPrimary: primaryCount === 1 ? Boolean(g.isPrimary) : index === 0,
+        }));
+
+        const toCreate = normalizedGuardians.filter((g: any) => !g.id);
+        const toUpdate = normalizedGuardians.filter((g: any) => g.id && existingIds.includes(g.id));
+        const incomingIdsSet = new Set(toUpdate.map((g: any) => g.id));
+        const toDeleteIds = existingIds.filter((extId: string) => !incomingIdsSet.has(extId));
+
+        if (toDeleteIds.length > 0) {
+          await tx.guardian.deleteMany({
+            where: { id: { in: toDeleteIds }, studentId: id },
+          });
+        }
+
+        for (const g of toUpdate) {
+          await tx.guardian.update({
+            where: { id: g.id },
+            data: {
+              name: g.name.trim(),
+              relationship: g.relationship.trim(),
+              phone: g.phone.trim(),
+              email: g.email?.trim() || null,
+              occupation: g.occupation?.trim() || null,
               isPrimary: g.isPrimary,
-            })),
-          }),
-          ...(toUpdate.length > 0 && {
-            update: toUpdate.map((g: any) => ({
-              where: { id: g.id },
-              data: {
-                name: g.name,
-                relationship: g.relationship,
-                phone: g.phone,
-                email: g.email,
-                occupation: g.occupation,
-                isPrimary: g.isPrimary,
-              },
-            })),
-          }),
-        };
-      }
-      
-      if (incomingBatchId) {
-        // Find current active enrollment
-        const currentActive = await tx.enrollment.findFirst({
-          where: { studentId: id, status: 'ACTIVE' }
-        });
-        
-        if (!currentActive || currentActive.batchId !== incomingBatchId) {
-          if (currentActive) {
-            // Deactivate old
-            await tx.enrollment.update({
-              where: { id: currentActive.id },
-              data: { status: 'TRANSFERRED' }
-            });
-          }
-          // Create new enrollment
-          dataToUpdate.enrollments = {
-            create: {
-              batchId: incomingBatchId,
-              status: 'ACTIVE'
-            }
-          };
+            },
+          });
+        }
+
+        for (const g of toCreate) {
+          await tx.guardian.create({
+            data: {
+              studentId: id,
+              name: g.name.trim(),
+              relationship: g.relationship.trim(),
+              phone: g.phone.trim(),
+              email: g.email?.trim() || null,
+              occupation: g.occupation?.trim() || null,
+              isPrimary: g.isPrimary,
+            },
+          });
         }
       }
 
       const updatedStudent = await tx.student.update({
         where: { id },
         data: dataToUpdate,
-        include: { guardians: true, enrollments: true }
+        include: { guardians: true, enrollments: true },
       });
 
-      await this.logAudit(tx, user.id, 'UPDATE', student.id, student, updatedStudent, auditContext);
+      await this.logAudit(tx, user.id, AuditAction.UPDATE, student.id, student, updatedStudent, auditContext);
       updatedStudent.photoUrl = await this.signPhotoUrl(updatedStudent.photoUrl);
       return updatedStudent;
     });
   }
+
+  async transferBatch(
+    studentId: string,
+    dto: TransferBatchDto,
+    activeBranchId: string,
+    user: User,
+    auditContext?: { ip?: string; userAgent?: string }
+  ) {
+    const student = await this.prisma.student.findFirst({
+      where: { id: studentId, branchId: activeBranchId, deletedAt: null },
+      include: { enrollments: true },
+    });
+
+    if (!student) {
+      throw new NotFoundException(`Student not found in your branch`);
+    }
+
+    if (student.status !== 'ENROLLED') {
+      throw new BadRequestException(`Cannot transfer batch for inactive student (${student.status}). Reactivate student first.`);
+    }
+
+    const targetBatch = await this.prisma.batch.findUnique({
+      where: { id: dto.targetBatchId },
+    });
+
+    if (!targetBatch) {
+      throw new NotFoundException(`Target batch not found`);
+    }
+
+    // Cross-branch check: Target batch must belong to the active branch
+    if (targetBatch.branchId !== activeBranchId) {
+      throw new BadRequestException('Target batch belongs to a different branch. Cross-branch batch transfers are not permitted.');
+    }
+
+    if (!targetBatch.isActive) {
+      throw new BadRequestException('Cannot transfer to an inactive batch.');
+    }
+
+    // Check if student is already active in this batch
+    const currentActiveEnrollment = student.enrollments.find((e) => e.status === 'ACTIVE' && e.deletedAt === null);
+    if (currentActiveEnrollment && currentActiveEnrollment.batchId === dto.targetBatchId) {
+      throw new BadRequestException('Student is already actively enrolled in this batch.');
+    }
+
+    // Check existing target batch enrollment to handle @@unique([studentId, batchId])
+    const existingTargetEnrollment = await this.prisma.enrollment.findUnique({
+      where: {
+        studentId_batchId: {
+          studentId,
+          batchId: dto.targetBatchId,
+        },
+      },
+    });
+
+    if (existingTargetEnrollment && existingTargetEnrollment.status === 'COMPLETED') {
+      throw new BadRequestException('Student has already completed this batch. Re-enrollment into a completed batch is not allowed.');
+    }
+
+    return await this.prisma.$transaction(async (tx) => {
+      // 1. Deactivate old active enrollment
+      if (currentActiveEnrollment) {
+        await tx.enrollment.update({
+          where: { id: currentActiveEnrollment.id },
+          data: { status: 'TRANSFERRED' },
+        });
+      }
+
+      // 2. Safely activate target batch enrollment
+      let targetEnrollment: any;
+      if (existingTargetEnrollment) {
+        // Re-enrolling in previously attended (TRANSFERRED/DROPPED) batch:
+        // PRESERVE original enrolledAt timestamp!
+        targetEnrollment = await tx.enrollment.update({
+          where: { id: existingTargetEnrollment.id },
+          data: {
+            status: 'ACTIVE',
+            deletedAt: null,
+          },
+        });
+      } else {
+        // Brand-new batch enrollment
+        targetEnrollment = await tx.enrollment.create({
+          data: {
+            studentId,
+            batchId: dto.targetBatchId,
+            status: 'ACTIVE',
+            enrolledAt: new Date(),
+          },
+        });
+      }
+
+      // 3. Append-only Audit Log
+      await this.logAudit(
+        tx,
+        user.id,
+        AuditAction.UPDATE,
+        student.id,
+        {
+          operation: 'TRANSFER_BATCH',
+          previousBatchId: currentActiveEnrollment?.batchId || null,
+          previousEnrollmentStatus: currentActiveEnrollment?.status || null,
+        },
+        {
+          operation: 'TRANSFER_BATCH',
+          targetBatchId: dto.targetBatchId,
+          reEnrolledInPriorBatch: Boolean(existingTargetEnrollment),
+          originalEnrolledAt: targetEnrollment.enrolledAt,
+          remarks: dto.remarks || null,
+        },
+        auditContext
+      );
+
+      return await tx.student.findUnique({
+        where: { id: studentId },
+        include: {
+          enrollments: {
+            include: { batch: { include: { course: true } } },
+            orderBy: { enrolledAt: 'desc' },
+          },
+        },
+      });
+    });
+  }
+
+  async updateStatus(
+    studentId: string,
+    dto: UpdateStudentStatusDto,
+    activeBranchId: string,
+    user: User,
+    auditContext?: { ip?: string; userAgent?: string }
+  ) {
+    const student = await this.prisma.student.findFirst({
+      where: { id: studentId, branchId: activeBranchId, deletedAt: null },
+      include: { enrollments: true },
+    });
+
+    if (!student) {
+      throw new NotFoundException(`Student not found in your branch`);
+    }
+
+    if (student.status === dto.status) {
+      throw new BadRequestException(`Student is already in ${dto.status} status.`);
+    }
+
+    // Allowed transition validation
+    const allowedTransitions: Record<string, string[]> = {
+      ENROLLED: ['SUSPENDED', 'ALUMNI', 'WITHDRAWN'],
+      SUSPENDED: ['ENROLLED', 'WITHDRAWN'],
+      ALUMNI: ['ENROLLED'],
+      WITHDRAWN: ['ENROLLED'],
+    };
+
+    const permitted = allowedTransitions[student.status] || [];
+    if (!permitted.includes(dto.status)) {
+      throw new BadRequestException(`Transition from ${student.status} to ${dto.status} is not allowed.`);
+    }
+
+    const updatedStudent = await this.prisma.$transaction(async (tx) => {
+      // 1. Update student status
+      const updated = await tx.student.update({
+        where: { id: studentId },
+        data: { status: dto.status },
+        include: { enrollments: true, guardians: true },
+      });
+
+      // 2. Cascade enrollments non-destructively:
+      // Invariant: Historical financial records (FeeInvoice, FeeInstallment, PaymentTransaction) are completely untouched.
+      if (dto.status === 'WITHDRAWN') {
+        // Cascade all active enrollments to DROPPED
+        await tx.enrollment.updateMany({
+          where: { studentId, status: 'ACTIVE', deletedAt: null },
+          data: { status: 'DROPPED' },
+        });
+      } else if (dto.status === 'ALUMNI') {
+        // Cascade all active enrollments to COMPLETED
+        await tx.enrollment.updateMany({
+          where: { studentId, status: 'ACTIVE', deletedAt: null },
+          data: { status: 'COMPLETED' },
+        });
+      }
+      // Note: When transitioning to SUSPENDED, enrollments remain intact.
+      // When transitioning to ENROLLED from WITHDRAWN or ALUMNI (re-admission),
+      // historical DROPPED/COMPLETED enrollments are strictly preserved and NOT reactivated.
+
+      // 3. Append-only Audit Log
+      await this.logAudit(
+        tx,
+        user.id,
+        AuditAction.UPDATE,
+        student.id,
+        {
+          operation: 'STATUS_UPDATE',
+          previousStatus: student.status,
+        },
+        {
+          operation: 'STATUS_UPDATE',
+          newStatus: dto.status,
+          remarks: dto.remarks || null,
+        },
+        auditContext
+      );
+
+      return updated;
+    });
+
+    // 4. Cancel pending automated fee reminders if student is suspended or withdrawn.
+    // Independence guarantee: executed outside the database transaction in a standalone try/catch.
+    // Any Redis or queue error is logged as a warning and cannot fail or roll back the committed status transition.
+    if (dto.status === 'SUSPENDED' || dto.status === 'WITHDRAWN') {
+      try {
+        await this.cancelPendingFeeReminders(studentId);
+      } catch (queueErr: any) {
+        this.logger.warn(`Failed to cancel pending fee-reminder jobs for student ${studentId}: ${queueErr?.message}`);
+      }
+    }
+
+    updatedStudent.photoUrl = await this.signPhotoUrl(updatedStudent.photoUrl);
+    return updatedStudent;
+  }
+
+  async cancelPendingFeeReminders(studentId: string): Promise<number> {
+    if (!this.feeRemindersQueue) return 0;
+    try {
+      const jobs = await this.feeRemindersQueue.getJobs(['delayed', 'waiting']);
+      let cancelledCount = 0;
+      for (const job of jobs) {
+        if (job.data?.studentId === studentId) {
+          await job.remove();
+          cancelledCount++;
+        }
+      }
+      if (cancelledCount > 0) {
+        this.logger.log(`Cancelled ${cancelledCount} pending fee reminder job(s) for student ${studentId}`);
+      }
+      return cancelledCount;
+    } catch (err: any) {
+      this.logger.warn(`Error scanning fee-reminders queue for student ${studentId}: ${err?.message}`);
+      return 0;
+    }
+  }
+
 
   async generateUploadIntent(studentId: string, fileMeta: { fileName: string; mimeType: string; sizeBytes: number }, activeBranchId: string, isPhoto = false) {
     // Verify student exists and belongs to branch
