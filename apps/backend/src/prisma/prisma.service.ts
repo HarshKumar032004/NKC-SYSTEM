@@ -1,5 +1,5 @@
 import { Injectable, OnModuleDestroy, OnModuleInit, Logger } from '@nestjs/common';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, Prisma } from '@prisma/client';
 import { tenantAls } from '../common/tenant/tenant.context';
 import { maskPii } from '../utils/mask-pii.util';
 
@@ -22,26 +22,58 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     const prismaInstance = this;
     const logger = this.logger;
     const isDev = process.env.NODE_ENV !== 'production';
+    const initializedItxIds = new Set<string>();
 
     const extended = this.$extends({
       query: {
         $allModels: {
-          async $allOperations({ args, query }) {
+          async $allOperations(params: any) {
+            const { args, query, __internalParams } = params;
             const context = tenantAls.getStore();
 
-            if (context?.branchId) {
-              await prismaInstance.$executeRawUnsafe(
-                `SET LOCAL app.current_branch_id = '${context.branchId}'`
-              );
-            }
-            if (context?.bypassRls) {
-              await prismaInstance.$executeRawUnsafe(`SET LOCAL app.bypass_rls = 'true'`);
-            }
+            const executeWithContext = async () => {
+              if (context?.branchId || context?.bypassRls) {
+                const configs: Prisma.PrismaPromise<any>[] = [];
+                if (context.branchId) {
+                  configs.push(
+                    prismaInstance.$queryRaw`SELECT set_config('app.current_branch_id', ${context.branchId}, true)`
+                  );
+                }
+                if (context.bypassRls) {
+                  configs.push(
+                    prismaInstance.$queryRaw`SELECT set_config('app.bypass_rls', 'true', true)`
+                  );
+                }
+
+                // If executing within an active interactive transaction, set config once per transaction
+                const itxId = __internalParams?.transaction?.id;
+                if (__internalParams?.transaction) {
+                  if (!itxId || !initializedItxIds.has(itxId)) {
+                    for (const config of configs) {
+                      await (config as any).requestTransaction(__internalParams.transaction);
+                    }
+                    if (itxId) {
+                      initializedItxIds.add(itxId);
+                      if (initializedItxIds.size > 2000) {
+                        initializedItxIds.clear();
+                      }
+                    }
+                  }
+                  return query(args);
+                }
+
+                // Otherwise, execute configs and query in the same transaction
+                const results = await prismaInstance.$transaction([...configs, query(args)]);
+                return results[results.length - 1];
+              }
+
+              return query(args);
+            };
 
             // Slow-query logging (replaces the removed $on('query') API)
             if (isDev) {
               const start = Date.now();
-              const result = await query(args);
+              const result = await executeWithContext();
               const duration = Date.now() - start;
               if (duration > 1000) {
                 logger.warn(`Slow query (${duration}ms)`);
@@ -49,7 +81,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
               return result;
             }
 
-            return query(args);
+            return executeWithContext();
           },
         },
         auditLog: {

@@ -9,6 +9,7 @@ import { AppModule } from './app.module';
 import type { EnvVars } from './config/env.schema';
 import { TenantInterceptor } from './common/tenant/tenant.interceptor';
 import { SanitizeUserInterceptor } from './common/interceptors/sanitize-user.interceptor';
+import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 
 // Prisma returns BigInt for raw queries which breaks Fastify JSON serialization
 (BigInt.prototype as any).toJSON = function () {
@@ -39,6 +40,7 @@ async function bootstrap(): Promise<void> {
   const corsOrigin = config.get('CORS_ORIGIN', { infer: true });
 
   app.setGlobalPrefix(prefix);
+  app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalInterceptors(
     new TenantInterceptor(),
     new SanitizeUserInterceptor()
@@ -69,7 +71,14 @@ async function bootstrap(): Promise<void> {
     origin: origins,
     credentials: true,
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'Idempotency-Key',
+      'x-branch-id',
+      'x-request-id',
+    ],
+    exposedHeaders: ['x-request-id'],
   });
 
   app.useGlobalPipes(

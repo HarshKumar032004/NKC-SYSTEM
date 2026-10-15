@@ -27,16 +27,18 @@ This phase initiates Milestone v4.0 ("Production Readiness & Operational Reliabi
    - Lines ~33-39 currently use `$executeRawUnsafe` with string interpolation:
      `SET LOCAL app.current_branch_id = '${context.branchId}'`
 2. **Refactor to Parameterized SQL**:
-   - Replace `$executeRawUnsafe` with parameterized PostgreSQL `set_config` function using Prisma's `$executeRaw` template literal:
+   - Replace `$executeRawUnsafe` with parameterized PostgreSQL `set_config` function using Prisma's `$queryRaw` template literal:
      ```ts
      if (context?.branchId) {
-       await prismaInstance.$executeRaw`SELECT set_config('app.current_branch_id', ${context.branchId}, true)`;
+       await prismaInstance.$queryRaw`SELECT set_config('app.current_branch_id', ${context.branchId}, true)`;
      }
      if (context?.bypassRls) {
-       await prismaInstance.$executeRaw`SELECT set_config('app.bypass_rls', 'true', true)`;
+       await prismaInstance.$queryRaw`SELECT set_config('app.bypass_rls', 'true', true)`;
      }
      ```
-   - This prevents SQL injection through `branchId` context while preserving RLS functionality.
+   - Prisma's `$queryRaw` is used instead of `$executeRaw` because `SELECT set_config(...)` is a SELECT query returning a scalar value.
+   - `set_config(..., true)` runs within the active transaction scope (`is_local = true`), preserving RLS context across queries without cross-connection leakage or SQL injection vulnerability.
+   - Ensure existing RLS behavior, AsyncLocalStorage (`tenantAls`) context, and CASL branch isolation remain unchanged.
 
 ---
 

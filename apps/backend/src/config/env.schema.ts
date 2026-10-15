@@ -12,13 +12,34 @@ export const envValidationSchema = Joi.object({
   DATABASE_HOST: Joi.string().hostname().default('localhost'),
   DATABASE_PORT: Joi.number().port().default(6432),
   DATABASE_USER: Joi.string().default('nkc_user'),
-  DATABASE_PASSWORD: Joi.string().default('changeme'),
+  DATABASE_PASSWORD: Joi.string()
+    .when('NODE_ENV', {
+      is: 'production',
+      then: Joi.string().invalid('changeme').required().messages({
+        'any.invalid': 'DATABASE_PASSWORD cannot use default "changeme" in production',
+      }),
+      otherwise: Joi.string().default('changeme'),
+    }),
   DATABASE_NAME: Joi.string().default('nkc_db'),
   REDIS_HOST: Joi.string().hostname().default('localhost'),
   REDIS_PORT: Joi.number().port().default(6379),
   REDIS_URL: Joi.string().uri({ scheme: ['redis', 'rediss'] }).optional(),
-  JWT_ACCESS_SECRET: Joi.string().required(),
-  JWT_REFRESH_SECRET: Joi.string().required(),
+  JWT_ACCESS_SECRET: Joi.string()
+    .when('NODE_ENV', {
+      is: 'production',
+      then: Joi.string().min(32).required().messages({
+        'string.min': 'JWT_ACCESS_SECRET must be at least 32 characters long in production',
+      }),
+      otherwise: Joi.string().required(),
+    }),
+  JWT_REFRESH_SECRET: Joi.string()
+    .when('NODE_ENV', {
+      is: 'production',
+      then: Joi.string().min(32).required().messages({
+        'string.min': 'JWT_REFRESH_SECRET must be at least 32 characters long in production',
+      }),
+      otherwise: Joi.string().required(),
+    }),
   COOKIE_SECRET: Joi.string().optional(),
   // Storage (Cloudflare R2 or Supabase/AWS S3)
   S3_ENDPOINT: Joi.string().optional(),

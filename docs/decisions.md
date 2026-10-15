@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-09-13
+> Last verified against codebase: 2026-10-15
 > Update this file when: a significant architectural choice is made or changed.
 
 # NKC IMS — Architectural Decisions
@@ -48,3 +48,8 @@
 ## 11. Why Explicit Prisma Selects over Interceptor DTOs?
 - **Decision:** Sensitive fields (like `aadharNumber`, full `guardians` profiles) are stripped at the Prisma `select` or `map` level in backend services, rather than using NestJS Serialization Interceptors.
 - **Reason:** Explicitly defining exactly which fields are sent over the wire prevents accidental data leaks on Next.js Server-to-Client boundaries (where `__NEXT_DATA__` embeds the full JSON). Doing it at the query level is faster and saves database bandwidth compared to fetching everything and stripping it later.
+
+## 12. Why Parameterized $queryRaw with Transaction-Scoped set_config for RLS?
+- **Decision:** In `PrismaService`, tenant context (`app.current_branch_id` and `app.bypass_rls`) is passed via parameterized `SELECT set_config(..., true)` using `$queryRaw` executed within the active transaction scope.
+- **Reason:** `set_config` is a SELECT expression returning the configured scalar value (not an UPDATE/INSERT row count). Specifying `is_local = true` ensures the GUC parameter is scoped strictly to the current transaction, preventing configuration leakage across pooled PgBouncer connections. Using `$queryRaw` template literals ensures parameterized inputs and closes SQL injection surfaces without altering existing CASL branch isolation or multi-tenancy policies.
+
