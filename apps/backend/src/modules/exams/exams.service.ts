@@ -133,10 +133,10 @@ export class ExamsService {
   }
 
   async generateReportCardPdf(branchId: string, examId: string, studentId: string) {
-    const student = await this.prisma.student.findUnique({
-      where: { id: studentId, branchId }
+    const student = await this.prisma.student.findFirst({
+      where: { id: studentId, branchId, deletedAt: null }
     });
-    const exam = await this.prisma.exam.findUnique({
+    const exam = await this.prisma.exam.findFirst({
       where: { id: examId, branchId },
       include: { subjects: true }
     });
@@ -240,7 +240,7 @@ export class ExamsService {
   }
 
   async getExam(branchId: string, examId: string) {
-    const exam = await this.prisma.exam.findUnique({
+    const exam = await this.prisma.exam.findFirst({
       where: { id: examId, branchId },
       include: { batch: true, subjects: true }
     });

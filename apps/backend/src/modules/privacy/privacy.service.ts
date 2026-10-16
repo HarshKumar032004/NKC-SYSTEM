@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { Cron } from '@nestjs/schedule';
 
@@ -61,8 +61,12 @@ export class PrivacyService {
   async exportStudentPii(studentId: string, branchId: string) {
     this.logger.log(`Exporting PII for student ${studentId}`);
     
-    const student = await this.prisma.student.findUnique({
-      where: { id: studentId, branchId },
+    const student = await this.prisma.student.findFirst({
+      where: {
+        id: studentId,
+        branchId,
+        deletedAt: null,
+      },
       include: {
         guardians: true,
         enrollments: {
@@ -80,7 +84,7 @@ export class PrivacyService {
     });
 
     if (!student) {
-      throw new Error('Student not found or access denied.');
+      throw new NotFoundException('Student not found or access denied.');
     }
 
     return {

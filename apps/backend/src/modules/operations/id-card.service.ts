@@ -87,8 +87,8 @@ export class IdCardService {
    * Returns a Buffer containing the PDF data.
    */
   async generateIdCard(branchId: string, studentId: string): Promise<Buffer> {
-    const student = await this.prisma.student.findUnique({
-      where: { id: studentId, branchId },
+    const student = await this.prisma.student.findFirst({
+      where: { id: studentId, branchId, deletedAt: null },
       include: {
         enrollments: {
           include: { batch: true },

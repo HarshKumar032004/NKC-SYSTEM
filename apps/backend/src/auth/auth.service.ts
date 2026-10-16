@@ -103,6 +103,12 @@ export class AuthService {
     if (user.mfaSecret) {
       return { mfa_required: true, userId: user.id };
     }
+
+    await this.prisma.user.update({
+      where: { id: user.id },
+      data: { lastLoginAt: new Date() },
+    });
+
     return this.generateTokens(user);
   }
 
@@ -173,13 +179,16 @@ export class AuthService {
     }
 
     if (!isBackupCode) {
-      const isValid = otplib.verifySync({ token, secret: secretToVerify! });
+      const verifyResult: any = otplib.verifySync({ token, secret: secretToVerify! });
+      const isValid = typeof verifyResult === 'boolean' ? verifyResult : verifyResult?.valid === true;
       if (!isValid) {
         throw new UnauthorizedException('Invalid MFA token');
       }
     }
 
-    const updateData: any = {};
+    const updateData: any = {
+      lastLoginAt: new Date(),
+    };
     if (user.mfaPendingSecret) {
       updateData.mfaSecret = user.mfaPendingSecret;
       updateData.mfaPendingSecret = null;
@@ -189,12 +198,10 @@ export class AuthService {
       updateData.backupCodes = user.backupCodes.filter((_, i) => i !== matchedHashIndex);
     }
 
-    if (Object.keys(updateData).length > 0) {
-      await this.prisma.user.update({
-        where: { id: userId },
-        data: updateData,
-      });
-    }
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: updateData,
+    });
 
     // Clear MFA attempts on success
     await this.redisClient.del(`mfa_attempts:${userId}`);

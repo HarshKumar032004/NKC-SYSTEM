@@ -1,5 +1,6 @@
 import { Controller, Get, Post, Patch, Body, Param, UseGuards, Req } from '@nestjs/common';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
+import { AllowGlobalBranchAccess } from '../../common/decorators/allow-global-branch-access.decorator';
 import { UsersService, CreateUserDto } from './users.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
@@ -18,6 +19,7 @@ export class UsersController {
   }
 
   @Get('roles')
+  @AllowGlobalBranchAccess()
   @CheckPolicies((ability) => ability.can(Action.Read, 'Role'))
   async getRoles() {
     return this.usersService.getRoles();

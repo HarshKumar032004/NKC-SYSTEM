@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-10-15
+> Last verified against codebase: 2026-10-16
 > Update this file when: a new page is added, an endpoint is added/changed, or a business rule changes.
 
 # NKC IMS — Frontend & Backend Reference
@@ -149,7 +149,7 @@ Standard CRUD / analytics pages. See Section 2 for API details.
 4. `argon2.verify(hash, password)` — fail → increment counter, throw 401; success → DEL counter
 5. Device fingerprint: `device:<userId>` Redis key — if IP+UA changed → `alertsService.sendSecurityAlert()` async
 6. SUPER_ADMIN: additional security alert email on every login
-7. If `user.mfaSecret` set → return `{ mfa_required: true, userId }` (no tokens issued)
+7. If `user.mfaSecret` set → return `{ mfa_required: true, userId }` (no tokens issued; `last_login_at` remains unchanged). Otherwise, atomically update `users.last_login_at = now()`.
 8. `generateTokens()` → set HttpOnly `refreshToken` cookie (7d, sameSite: lax, secure in prod)  
    **Response:** `{ accessToken, user: { id, email, role, branchId } }` OR `{ mfa_required: true, userId }`
    **DB:** `users`, `roles`
@@ -164,7 +164,7 @@ Standard CRUD / analytics pages. See Section 2 for API details.
 2. Redis `GET refresh_token:<userId>:<jti>` — if missing → 401 (replay/rotation protection)
 3. `argon2.verify(storedHash, refreshToken)` — if mismatch → 401
 4. Redis `DEL refresh_token:<userId>:<jti>` — invalidate old token
-5. `generateTokens()` → new pair, set new cookie  
+5. `generateTokens()` → new pair, set new cookie (does NOT modify `last_login_at`)  
    **Response:** `{ accessToken, user }`
 
 ### Auth — `POST /auth/logout` _(JwtAuthGuard)_
@@ -179,7 +179,8 @@ Generate TOTP secret (otplib) → save to `user.mfaPendingSecret` → return `{ 
 ### Auth — `POST /auth/mfa/verify`
 
 **Rate:** 5 req/min per IP. Redis counter `mfa_attempts:<userId>` — max 5 in 15 min → security alert.  
-Verify TOTP against `mfaPendingSecret || mfaSecret`. If pending → promote to `mfaSecret`.  
+Verify TOTP against `mfaPendingSecret || mfaSecret` (or backup codes). If pending → promote to `mfaSecret`.  
+Upon successful verification, atomically update `users.last_login_at = now()`.  
 Return full token pair.
 
 ### Auth — `POST /auth/forgot-password`
@@ -506,6 +507,15 @@ Sets `status: RESOLVED`, `resolvedAt: now()`, creates audit log.
 ### Users — `GET /users`, `GET /users/roles`, `POST /users`, `PATCH /users/:id/status`
 
 Standard user management. Create forces `branchId = req.user.branchId`. Toggle active status.
+`GET /users/roles` is decorated with `@AllowGlobalBranchAccess()`, permitting `SUPER_ADMIN` to query all system roles without specifying an active branch (`bypassRls: true`). Non-SuperAdmin staff requesting this endpoint remain strictly bound to their assigned branch (`bypassRls: false`).
+
+---
+
+### Privacy — `GET /privacy/export/:studentId`
+
+**Permission:** `Read` on `Student` (`PoliciesGuard` + `@CheckPolicies`)  
+**Validation:** `ParseUUIDPipe` on `studentId`, branch injected via `@ActiveBranch()`  
+**Behavior:** Executes DPDP student data portability export. Queries `student.findFirst` scoped by `{ id: studentId, branchId, deletedAt: null }`. If the student is not found, belongs to a different branch, or is soft-deleted, throws `NotFoundException` (404). Returns sanitized JSON containing personal information, guardian contacts, enrolled batch names, attendance history, and exam results.
 
 ---
 

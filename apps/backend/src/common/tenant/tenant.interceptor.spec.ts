@@ -241,4 +241,70 @@ describe('TenantInterceptor & Multi-Branch Tenancy Context', () => {
     assert.strictEqual(capturedContext.branchId, branchA);
     assert.strictEqual(capturedContext.bypassRls, false);
   });
+
+  it('binds SuperAdmin providing active branch on approved global route with bypassRls: false and requested branchId', async () => {
+    const { context, request, reflector } = createMockContext({
+      user: { id: 'u1', role: 'SUPER_ADMIN' },
+      headers: { 'x-branch-id': branchA },
+      isGlobalRoute: true,
+    });
+    const interceptor = new TenantInterceptor(mockPrisma, reflector);
+
+    let capturedContext: any;
+    const next: CallHandler = {
+      handle: () => {
+        capturedContext = tenantAls.getStore();
+        return of({ ok: true });
+      },
+    };
+
+    const result$ = await interceptor.intercept(context, next);
+    await result$.toPromise();
+
+    assert.strictEqual(request.activeBranchId, branchA);
+    assert.strictEqual(capturedContext.branchId, branchA);
+    assert.strictEqual(capturedContext.bypassRls, false);
+  });
+
+  it('binds non-SuperAdmin accessing approved global route strictly to their assigned branchId with bypassRls: false', async () => {
+    const { context, request, reflector } = createMockContext({
+      user: { id: 'staff-1', role: 'BRANCH_ADMIN', branchId: branchA },
+      isGlobalRoute: true,
+    });
+    const interceptor = new TenantInterceptor(mockPrisma, reflector);
+
+    let capturedContext: any;
+    const next: CallHandler = {
+      handle: () => {
+        capturedContext = tenantAls.getStore();
+        return of({ ok: true });
+      },
+    };
+
+    const result$ = await interceptor.intercept(context, next);
+    await result$.toPromise();
+
+    assert.strictEqual(request.activeBranchId, branchA);
+    assert.strictEqual(capturedContext.branchId, branchA);
+    assert.strictEqual(capturedContext.bypassRls, false);
+  });
+
+  it('rejects non-SuperAdmin attempting header spoofing on approved global route with 403 Forbidden', async () => {
+    const { context, reflector } = createMockContext({
+      user: { id: 'staff-1', role: 'BRANCH_ADMIN', branchId: branchA },
+      headers: { 'x-branch-id': branchB },
+      isGlobalRoute: true,
+    });
+    const interceptor = new TenantInterceptor(mockPrisma, reflector);
+
+    await assert.rejects(
+      async () => interceptor.intercept(context, mockNext),
+      (err: any) => {
+        assert(err instanceof ForbiddenException);
+        assert(err.message.includes('You cannot access data outside your assigned branch'));
+        return true;
+      },
+    );
+  });
 });
+

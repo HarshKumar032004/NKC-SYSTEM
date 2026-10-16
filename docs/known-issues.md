@@ -39,10 +39,10 @@
 
 ### BUG-005 — `last_login_at` column is never populated
 - **Severity:** LOW
-- **Status:** OPEN
-- **File:** `apps/backend/src/auth/auth.service.ts` (`generateTokens` method)
-- **Detail:** The `users` table has a `last_login_at Timestamptz?` column, but no code ever writes to it — not on login, not on token refresh.
-- **Do NOT assume:** `last_login_at` reflects when a user last logged in.
+- **Status:** FIXED 2026-10-16
+- **File:** `apps/backend/src/auth/auth.service.ts` (`login` and `verifyMfa` methods)
+- **Detail:** Previously, the `users.last_login_at` column was never written to. In Phase 12.0.1, `last_login_at` is atomically updated upon complete authentication: on direct password login (when MFA is not required) and on successful TOTP/backup-code MFA verification in `verifyMfa()`. Failed attempts, pending MFA states, and background token refreshes (`refreshTokens`) never update `last_login_at`.
+- **Verification:** Verified by 5 comprehensive unit tests in `auth.service.spec.ts`.
 
 ### BUG-006 — Student guardian / enrollment / batch cannot be updated via PATCH
 - **Severity:** MEDIUM
@@ -119,10 +119,10 @@
 
 
 ### STUB-004 — Privacy module is present but unread/unexplored
-- **Status:** UNKNOWN
-- **File:** `apps/backend/src/modules/privacy/`
-- **Detail:** A `privacy` module directory exists in the backend modules. Its controller and service were not read during documentation extraction. Its purpose and completeness are unknown — may be a GDPR data-deletion handler or a PII masking endpoint.
-- **Action:** Read `privacy.controller.ts` and `privacy.service.ts` to determine scope.
+- **Status:** FIXED 2026-10-16
+- **File:** `apps/backend/src/modules/privacy/privacy.controller.ts`, `apps/backend/src/modules/privacy/privacy.service.ts`
+- **Detail:** The privacy module implements DPDP data portability (`GET /privacy/export/:studentId`) and scheduled retention cleanup. In Phase 12.0.1, `exportPii` was fully secured with `JwtAuthGuard`, `PoliciesGuard` requiring `can(Action.Read, 'Student')`, and `ParseUUIDPipe`. The underlying query was refactored to `student.findFirst` scoped by `{ id, branchId, deletedAt: null }` and throws `NotFoundException` (404) for missing, cross-branch, or soft-deleted records.
+- **Verification:** Verified by unit tests in `privacy.controller.spec.ts` (7 tests) and `privacy.service.spec.ts` (3 tests).
 
 ### STUB-005 — Attendance-alerts BullMQ processor exists but trigger is unknown
 - **Status:** UNKNOWN

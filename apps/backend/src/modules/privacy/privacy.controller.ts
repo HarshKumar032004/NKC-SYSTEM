@@ -1,17 +1,23 @@
-import { Controller, Get, Param, UseGuards, Req } from '@nestjs/common';
+import { Controller, Get, Param, UseGuards, ParseUUIDPipe } from '@nestjs/common';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { PrivacyService } from './privacy.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { PoliciesGuard } from '../../casl/policies.guard';
+import { CheckPolicies } from '../../casl/check-policies.decorator';
+import { Action } from '../../casl/action.enum';
+import { AppAbility } from '../../casl/casl-ability.factory';
 
 @Controller('privacy')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PoliciesGuard)
 export class PrivacyController {
   constructor(private readonly privacyService: PrivacyService) {}
 
   @Get('export/:studentId')
-  async exportPii(@Param('studentId') studentId: string, @ActiveBranch() branchId: string) {
-    // Only branch admins or the specific user should be able to export
-    // Assuming policy guard checks are implemented
+  @CheckPolicies((ability: AppAbility) => ability.can(Action.Read, 'Student'))
+  async exportPii(
+    @Param('studentId', new ParseUUIDPipe()) studentId: string,
+    @ActiveBranch() branchId: string,
+  ) {
     return this.privacyService.exportStudentPii(studentId, branchId);
   }
 }
