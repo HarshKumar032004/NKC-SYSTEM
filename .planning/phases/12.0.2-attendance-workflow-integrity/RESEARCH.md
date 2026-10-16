@@ -3,7 +3,7 @@
 **Phase**: `12.0.2`  
 **Milestone**: `v6.0 (Production Completeness & Business Workflow Integrity)`  
 **Requirements**: `ATT-01`, `ATT-02`, `ATT-03`  
-**Status**: Final Review & Revision (Recipient-Aware Reconciliation, BullMQ Job Lifecycle & Operational Authorization)  
+**Status**: Final Consistency & Concurrency Review (QUEUED Policy Reconciliation, Redis Mutex Concurrency & Strict Input Validation)  
 **Date**: 2026-10-16  
 
 ---
@@ -40,56 +40,102 @@
          For every absent, enrolled student on date `D`:
          1. Resolve student's guardians ordered by `isPrimary: desc`, `createdAt: asc`.
          2. Apply phone normalization and primary-phone deduplication (only the primary guardian is retained if multiple guardians share the same normalized phone number).
-         3. For each eligible guardian, query `Notification` for this `branchId`, `guardian.id`, and `metadata.date === date`:
-            A guardian is **COVERED** if a notification exists with:
-            - `status === 'DELIVERED'`
-            - OR `status === 'SENT'` with `metadata.deliveryStatus === 'SIMULATED'`
-            - OR `status === 'QUEUED'` (in-flight)
-            A guardian is **UNCOVERED** if no notification exists or only a `status === 'FAILED'` notification exists.
+         3. For each eligible guardian, query `Notification` for this `branchId`, `guardian.id`, and `metadata.date === date`.
          4. **Coverage Rule**: One guardian's successful delivery must **never** suppress alerts for another guardian whose delivery failed or never occurred.
             If **at least one eligible guardian is uncovered**, the student requires an alert job!
             If all eligible guardians are covered, the student is skipped.
-     - *BullMQ Deterministic Job-ID Lifecycle Across Waiting, Active, Failed & Completed States*:
-       - BullMQ stores jobs in Redis sets and hashes keyed by `bull:attendance-alerts:<jobId>`.
-       - **Lifecycle Analysis**:
-         - `waiting` / `active` / `delayed`: The job is currently in queue or processing. `queue.add` with the same `jobId` will be ignored/dropped by BullMQ.
-         - `failed`: In `DEFAULT_BULLMQ_JOB_OPTIONS`, failed jobs are retained for 7 days (`removeOnFail: { count: 5000, age: 604800 }`). A failed job retains its ID in Redis; calling `queue.add` with the same `jobId` will NOT re-run the job!
-         - `completed`: Completed jobs are retained for 24 hours (`removeOnComplete: { count: 1000, age: 86400 }`). A completed job retains its ID in Redis; calling `queue.add` with the same `jobId` will be rejected by BullMQ!
-       - **Safe Recovery Strategy**:
-         Before enqueuing, check existing BullMQ job state:
-         ```typescript
-         const existingJob = await this.attendanceAlertsQueue.getJob(jobId);
-         if (existingJob) {
-           const state = await existingJob.getState();
-           if (state === 'active' || state === 'waiting' || state === 'delayed') {
-             // In-flight job; preserve without interference
-             continue;
-           }
-           if (state === 'failed' || state === 'completed') {
-             // Stale retained job prevents re-adding the deterministic ID.
-             // Remove the stale entry so BullMQ allows re-enqueuing.
-             await existingJob.remove();
-           }
+
+  6. **Reconciling the QUEUED Status Policy (Active In-Flight vs. Stale Orphaned Record)**:
+     - *The Problem*: A genuinely in-flight BullMQ job must prevent duplicate enqueueing. However, a database `Notification` record in `status: 'QUEUED'` could be orphaned/stale (e.g., worker crashed mid-execution, process killed, Redis flushed, or job timed out hours ago). If reconciliation treated any `QUEUED` database row as covered, alerts for that recipient would be permanently lost.
+     - *The Solution — State Verification via BullMQ*:
+       When a notification record for a guardian on date $D$ has `status === 'QUEUED'`:
+       1. Reconciliation queries BullMQ for the backing job: `const existingJob = await this.attendanceAlertsQueue.getJob(jobId);`
+       2. **Genuinely Active Job**:
+          If `existingJob` exists and `await existingJob.getState()` is `'active'`, `'waiting'`, or `'delayed'`:
+          $\rightarrow$ The job is genuinely alive in the queue. The guardian is **COVERED / IN-FLIGHT**. Reconciliation does not interfere.
+       3. **Stale / Orphaned QUEUED Record**:
+          If `existingJob` is `null` OR its state is `'failed'` or `'completed'`:
+          $\rightarrow$ The database `QUEUED` record is stale (the worker never completed it, or the job was lost). The guardian is **UNCOVERED**.
+          Reconciliation treats the guardian as needing delivery, removes any stale BullMQ job entry, and re-enqueues the job!
+       4. When the re-enqueued job executes in `AttendanceAlertsProcessor`, it queries for positive terminal delivery (`DELIVERED` or `SIMULATED`). Since the record is `QUEUED`, it proceeds to dispatch, and updates the stale record to `DELIVERED` (or `SENT`+`SIMULATED`).
+
+  7. **BullMQ Deterministic Job-ID Lifecycle Management Across All States**:
+     - BullMQ stores jobs in Redis sets and hashes keyed by `bull:attendance-alerts:<jobId>`.
+     - **Lifecycle Analysis**:
+       - `waiting` / `active` / `delayed`: The job is currently in queue or processing. `queue.add` with the same `jobId` will be ignored/dropped by BullMQ.
+       - `failed`: In `DEFAULT_BULLMQ_JOB_OPTIONS`, failed jobs are retained for 7 days (`removeOnFail: { count: 5000, age: 604800 }`). A failed job retains its ID in Redis; calling `queue.add` with the same `jobId` will NOT re-run the job!
+       - `completed`: Completed jobs are retained for 24 hours (`removeOnComplete: { count: 1000, age: 86400 }`). A completed job retains its ID in Redis; calling `queue.add` with the same `jobId` will be rejected by BullMQ!
+     - **Safe Recovery Strategy**:
+       Before enqueuing, check existing BullMQ job state:
+       ```typescript
+       const existingJob = await this.attendanceAlertsQueue.getJob(jobId);
+       if (existingJob) {
+         const state = await existingJob.getState();
+         if (state === 'active' || state === 'waiting' || state === 'delayed') {
+           // In-flight job; preserve without interference
+           continue;
          }
-         await this.attendanceAlertsQueue.add('send-absent-alert', jobData, {
-           jobId,
-           ...DEFAULT_BULLMQ_JOB_OPTIONS,
-         });
-         ```
-       - **Zero Duplicate Risk**:
-         When the recovered job executes in `AttendanceAlertsProcessor`, the processor checks PostgreSQL delivery records per recipient. Any guardian already marked `DELIVERED` or `SIMULATED` is skipped with 0 WhatsApp provider calls! Only uncovered guardians receive messages.
-  6. **Operational Mechanisms & Authorization**:
+         if (state === 'failed' || state === 'completed') {
+           // Stale retained job prevents re-adding the deterministic ID.
+           // Remove the stale entry so BullMQ allows re-enqueuing.
+           await existingJob.remove();
+         }
+       }
+       await this.attendanceAlertsQueue.add('send-absent-alert', jobData, {
+         jobId,
+         ...DEFAULT_BULLMQ_JOB_OPTIONS,
+       });
+       ```
+     - **Zero Duplicate Risk**:
+       When the recovered job executes in `AttendanceAlertsProcessor`, the processor checks PostgreSQL delivery records per recipient. Any guardian already marked `DELIVERED` or `SIMULATED` is skipped with 0 WhatsApp provider calls! Only uncovered guardians receive messages.
+
+  8. **Concurrent Reconciliation Safety via Redis Mutex Lock**:
+     - *The Concurrency Risk*: If a scheduled cron and an administrative user invoke reconciliation concurrently for the same `(branchId, date)`, both could attempt to inspect and remove/re-enqueue jobs at the same time, risking race conditions.
+     - *The Solution (Simplest Safe Approach via Existing Infrastructure)*:
+       `AttendanceService` already has `@Inject('REDIS_CLIENT') private readonly redis: Redis` injected.
+       Reconciliation acquires an atomic single-key lock with a 30-second TTL:
+       ```typescript
+       const lockKey = `lock:attendance_reconciliation:${branchId}:${targetDate}`;
+       const acquired = await this.redis.set(lockKey, 'locked', 'EX', 30, 'NX');
+       if (!acquired) {
+         this.logger.warn(`Reconciliation already in progress for branch ${branchId} on date ${targetDate}. Skipping concurrent run.`);
+         return { checked: 0, enqueued: 0, skipped: 0, errors: 0, concurrentSkipped: true };
+       }
+       try {
+         // Run reconciliation loop...
+       } finally {
+         await this.redis.del(lockKey);
+       }
+       ```
+       - Uses existing `ioredis` instance (zero new dependencies, zero database migrations).
+       - Enforces strict mutual exclusion per `(branchId, date)`.
+       - Automatic 30-second expiration prevents deadlocks in the event of an unexpected process crash.
+       - Inside the locked section, `state === 'active' || state === 'waiting'` checks provide a secondary guarantee that active jobs are never disturbed.
+
+  9. **Operational Mechanisms, Registration & Input Validation**:
      - *Administrative Invocation (`POST /attendance/reconcile-alerts`)*:
-       - Controlled by `AttendanceController` with class-level `@UseGuards(JwtAuthGuard, PoliciesGuard)`.
+       - Registered in `AttendanceController` with class-level `@UseGuards(JwtAuthGuard, PoliciesGuard)`.
        - Protected by `@CheckPolicies((ability) => ability.can(Action.Update, 'AttendanceRecord'))`.
        - Branch isolation enforced by `@ActiveBranch() branchId: string`:
          - SuperAdmin can target any branch via `x-branch-id`.
          - Non-SuperAdmin staff is strictly locked to their assigned `branchId` (cross-branch attempts rejected with 403 Forbidden).
          - Unauthenticated requests rejected with 401 Unauthorized.
-       - Accepts `{ date?: string }` (defaults to today's date in IST).
+       - **Strict Input Validation**:
+         Uses a dedicated DTO with `class-validator` and service-level validation:
+         ```typescript
+         export class ReconcileAlertsDto {
+           @IsOptional()
+           @IsDateString({}, { message: 'date must be a valid ISO-8601 date string (YYYY-MM-DD)' })
+           @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'date must match format YYYY-MM-DD' })
+           date?: string;
+         }
+         ```
+         Rejects invalid date strings (e.g., `'not-a-date'`, `'2026-99-99'`) with `400 Bad Request`.
+         If omitted, defaults to the current date in IST (`Asia/Kolkata`).
        - Returns `{ success: true, branchId, date, checked, enqueued, skipped, errors }`.
      - *Scheduled Invocation (`handleScheduledReconciliation`)*:
-       - Leverages existing `ScheduleModule.forRoot()` already loaded in `ReportsModule` / `AppModule`. Zero new scheduler packages or background daemons introduced.
+       - Module registration compatibility:
+         `ScheduleModule.forRoot()` is registered in `ReportsModule`, which is loaded in `AppModule`. To ensure full explicit compatibility across modules, `ScheduleModule` is imported in `AttendanceModule`.
        - Configured with `@Cron('0 15,18 * * *', { timeZone: 'Asia/Kolkata' })` (runs at 3:00 PM and 6:00 PM IST daily).
        - Queries active branches (`status: 'ACTIVE'`) and iterates each branch independently. Each branch is reconciled in complete isolation.
 
@@ -196,16 +242,18 @@
 ## 2. Affected Files & Deliverables
 
 1. `apps/backend/src/modules/attendance/attendance.module.ts`:
-   - Import `BullModule.registerQueue({ name: 'attendance-alerts', defaultJobOptions: DEFAULT_BULLMQ_JOB_OPTIONS })`.
+   - Import `ScheduleModule` and `BullModule.registerQueue({ name: 'attendance-alerts', defaultJobOptions: DEFAULT_BULLMQ_JOB_OPTIONS })`.
 2. `apps/backend/src/modules/attendance/attendance.controller.ts`:
-   - Add administrative operational endpoint: `POST /attendance/reconcile-alerts` with `@CheckPolicies(Action.Update, 'AttendanceRecord')` and `@ActiveBranch()`.
+   - Add administrative operational endpoint: `POST /attendance/reconcile-alerts` with `ReconcileAlertsDto` date validation, `@CheckPolicies(Action.Update, 'AttendanceRecord')`, and `@ActiveBranch()`.
 3. `apps/backend/src/modules/attendance/attendance.service.ts`:
    - Inject `@Optional() @InjectQueue('attendance-alerts')`.
    - In `markBulkAttendance()`, extract records with `record.status === AttendanceStatus.ABSENT` post-transaction commit.
    - Enqueue deterministic BullMQ jobs with `jobId: attendance-alert:${branchId}:${studentId}:${date}`.
    - Catch queue errors gracefully, log structured `[ATTENDANCE_ALERT_ENQUEUE_FAILED]` warning, and return enqueue metrics.
    - Implement `reconcileAbsentAlerts(branchId, date)` recipient-aware natural outbox reconciliation engine.
+   - Implement Redis mutex lock (`SET lock:attendance_reconciliation:${branchId}:${date} locked EX 30 NX`) to prevent concurrent reconciliation execution.
    - Implement BullMQ job lifecycle management (`getJob(jobId)` check, stale failed/completed removal, in-flight preservation).
+   - Reconcile `QUEUED` notification status by verifying whether a live BullMQ job exists.
    - Implement scheduled reconciliation cron method `handleScheduledReconciliation()`.
 4. `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.ts`:
    - Refactor student query to scoped `findFirst({ where: { id: studentId, branchId, deletedAt: null } })`.
@@ -220,16 +268,19 @@
      2. Ignoring present, late, and excused records.
      3. Deterministic `jobId` formatting.
      4. Enqueue failure recovery: attendance commit succeeds even if queue throws.
-     5. **Partial guardian coverage during reconciliation**: Student with G1 (DELIVERED) and G2 (FAILED) is detected as uncovered and re-enqueued.
-     6. **Re-enqueue behavior with existing BullMQ job ID**: Stale `failed` or `completed` job is removed and re-added; `active`/`waiting` job is preserved.
-     7. **Reconciliation deduplication**: Fully covered student (all eligible guardians delivered/simulated) is skipped.
+     5. **Genuinely active job vs stale QUEUED notification**: Live waiting/active job is not re-enqueued; stale/orphaned `QUEUED` record without active job is detected as uncovered and re-enqueued.
+     6. **Concurrent reconciliation safety**: Redis mutex lock prevents concurrent execution, returning `concurrentSkipped: true` without removing or duplicating active jobs.
+     7. **Repeated sequential reconciliation**: Second sequential run skips cleanly because job is already waiting in queue.
+     8. **Partial guardian coverage during reconciliation**: Student with G1 (DELIVERED) and G2 (FAILED) is detected as uncovered and re-enqueued.
+     9. **Re-enqueue behavior with existing BullMQ job ID**: Stale `failed` or `completed` job is removed and re-added; `active`/`waiting` job is preserved.
+     10. **Reconciliation deduplication**: Fully covered student (all eligible guardians delivered/simulated) is skipped.
 6. `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.spec.ts`:
    - **NEW**: Unit tests verifying:
      1. Live delivery (`DELIVERED`).
      2. Simulated mock dispatch (`status: 'SENT'`, `metadata.deliveryStatus = 'SIMULATED'`).
      3. Provider failure (`FAILED`) and BullMQ error throw.
      4. **failed-notification retry**: prior `FAILED` record does not suppress retry; status updates to `DELIVERED` upon success.
-     5. **queued-notification handling**: prior `QUEUED` record does not suppress dispatch attempt.
+     5. **queued-notification handling**: prior `QUEUED` record does not suppress dispatch attempt; updates to `DELIVERED` upon success.
      6. **already-delivered recipient skipping**: `DELIVERED` or `SIMULATED` record skips provider dispatch (0 provider calls).
      7. **partial delivery followed by retry**: G1 succeeds, G2 fails on Attempt 1; on Attempt 2, G1 is skipped and G2 is retried and succeeds.
      8. Guardian phone deduplication (primary prioritized).
