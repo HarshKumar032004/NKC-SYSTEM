@@ -9,10 +9,10 @@
 ## v1 Requirements
 
 ### 1. Security & Tenant Correctness
-- [ ] **SEC-01**: Protect student PII export endpoint `GET /privacy/export/:studentId` with CASL policies guard (`@CheckPolicies((ability) => ability.can(Action.Read, 'Student'))`) and verify caller branch authorization or SuperAdmin role.
-- [ ] **SEC-02**: Fix invalid Prisma `findUnique` queries using non-unique composite filters `{ id, branchId }` across `privacy.service.ts` (`exportStudentPii`) and `exams.service.ts` (`generateReportCardPdf`, `getExam`), replacing them with `findFirst({ where: { id, branchId, deletedAt: null } })`.
-- [ ] **SEC-03**: Annotate `GET /users/roles` in `UsersController` with `@AllowGlobalBranchAccess()`, permitting SuperAdmin to retrieve global system roles without an active branch context.
-- [ ] **SEC-04**: Update `users.last_login_at` in PostgreSQL only upon successful full authentication (direct password login when MFA is not required, and successful TOTP / backup code verification in `verifyMfa()`).
+- [x] **SEC-01**: Protect student PII export endpoint `GET /privacy/export/:studentId` with CASL policies guard (`@CheckPolicies((ability) => ability.can(Action.Read, 'Student'))`) and verify caller branch authorization or SuperAdmin role.
+- [x] **SEC-02**: Fix invalid Prisma `findUnique` queries using non-unique composite filters `{ id, branchId }` across `privacy.service.ts` (`exportStudentPii`) and `exams.service.ts` (`generateReportCardPdf`, `getExam`), replacing them with `findFirst({ where: { id, branchId, deletedAt: null } })`.
+- [x] **SEC-03**: Annotate `GET /users/roles` in `UsersController` with `@AllowGlobalBranchAccess()`, permitting SuperAdmin to retrieve global system roles without an active branch context.
+- [x] **SEC-04**: Update `users.last_login_at` in PostgreSQL only upon successful full authentication (direct password login when MFA is not required, and successful TOTP / backup code verification in `verifyMfa()`).
 
 ### 2. Attendance Workflow Integrity (STUB-005)
 - [ ] **ATT-01**: In `AttendanceService.markBulkAttendance`, detect student records marked with `status: 'ABSENT'` within committed database transactions and enqueue corresponding branch-scoped jobs to BullMQ `attendance-alerts` queue.
@@ -51,10 +51,10 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| SEC-01 | Phase 12.0.1 | Pending |
-| SEC-02 | Phase 12.0.1 | Pending |
-| SEC-03 | Phase 12.0.1 | Pending |
-| SEC-04 | Phase 12.0.1 | Pending |
+| SEC-01 | Phase 12.0.1 | Complete |
+| SEC-02 | Phase 12.0.1 | Complete |
+| SEC-03 | Phase 12.0.1 | Complete |
+| SEC-04 | Phase 12.0.1 | Complete |
 | ATT-01 | Phase 12.0.2 | Pending |
 | ATT-02 | Phase 12.0.2 | Pending |
 | ATT-03 | Phase 12.0.2 | Pending |
