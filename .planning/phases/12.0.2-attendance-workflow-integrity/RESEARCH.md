@@ -3,7 +3,7 @@
 **Phase**: `12.0.2`  
 **Milestone**: `v6.0 (Production Completeness & Business Workflow Integrity)`  
 **Requirements**: `ATT-01`, `ATT-02`, `ATT-03`  
-**Status**: Revised (Addressing Deduplication, Per-Recipient Retry Safety & Queue Recovery)  
+**Status**: Final Review & Revision (Recipient-Aware Reconciliation, BullMQ Job Lifecycle & Operational Authorization)  
 **Date**: 2026-10-16  
 
 ---
@@ -28,27 +28,70 @@
      ```
   3. **Deterministic Job ID for Queue Deduplication**:
      `jobId: attendance-alert:${branchId}:${record.studentId}:${date}`.
-     BullMQ natively rejects duplicate jobs sharing the same `jobId` if a job is already waiting or active in the queue.
   4. **Transient Queue Failure Resilience**:
-     If Redis or BullMQ encounters a connection blip or downtime during `queue.add()`, `AttendanceService` must catch and log the error (`this.logger.error(...)`) rather than failing or rolling back the already-committed attendance submission.
-  5. **Queue Failure Recovery & Durable Natural Outbox (Zero Schema Changes)**:
-     - *Problem*: If Redis is down during attendance submission, jobs are not added to BullMQ. If left unhandled, alerts would be silently lost.
+     If Redis or BullMQ encounters a connection blip or downtime during `queue.add()`, `AttendanceService` must catch and log the error (`[ATTENDANCE_ALERT_ENQUEUE_FAILED]`) rather than failing or rolling back the already-committed attendance submission.
+  5. **Durable Natural Outbox Recovery (Zero Schema Changes)**:
      - *Existing Infrastructure Inspection*:
        - `apps/backend/prisma/schema.prisma` already defines `AttendanceRecord` (indexed on `[branchId, date]`), storing `studentId`, `batchId`, `branchId`, `date`, and `status` (`ABSENT`, `PRESENT`, `LATE`, `EXCUSED`).
        - `Notification` already records all alerts with `recipientId`, `branchId`, `status`, and JSONB `metadata` (`{ date, studentId, jobId, deliveryStatus }`).
        - Therefore, PostgreSQL's `AttendanceRecord` already serves as a **durable, committed natural outbox** of student absence state.
-     - *Reconciliation Engine (`AttendanceService.reconcileAbsentAlerts`)*:
-       - Queries `AttendanceRecord` where `status: 'ABSENT'` on date `D` for `branchId`.
-       - Anti-joins against `Notification`: checks whether any guardian has received a `DELIVERED` or `SIMULATED` notification for that date, or has an active `QUEUED` job.
-       - If no delivery or active job exists, re-enqueues `send-absent-alert` to `attendanceAlertsQueue` using the deterministic `jobId`.
-       - Exposes reconciliation both for scheduled execution (e.g., cron running at 15:00 and 18:00 IST daily) and on-demand administrator trigger.
-     - *Why Schema Changes Are Unnecessary*:
-       - Creating a separate `AttendanceOutbox` table would require a Prisma schema migration, dual-write overhead, and table cleanup logic.
-       - `AttendanceRecord` + `Notification` already capture 100% of the required domain state with existing indexes. Reusing them provides full crash resilience with zero schema migration risk.
-     - *Documented Limitation & Trade-Off*:
-       - If a student is initially marked `ABSENT` during a Redis outage, and a teacher subsequently corrects the record to `PRESENT` before reconciliation runs, reconciliation observes the updated status `PRESENT` and correctly suppresses the alert. This is intentional and desirable domain behavior.
-  6. **Module Injection**:
-     In `apps/backend/src/modules/attendance/attendance.module.ts`, register `BullModule.registerQueue({ name: 'attendance-alerts', defaultJobOptions: DEFAULT_BULLMQ_JOB_OPTIONS })`. In `AttendanceService`, inject `@Optional() @InjectQueue('attendance-alerts') private readonly attendanceAlertsQueue?: Queue`.
+     - *Recipient-Aware Reconciliation Engine (`AttendanceService.reconcileAbsentAlerts`)*:
+       - **Per-Recipient Coverage Evaluation**:
+         For every absent, enrolled student on date `D`:
+         1. Resolve student's guardians ordered by `isPrimary: desc`, `createdAt: asc`.
+         2. Apply phone normalization and primary-phone deduplication (only the primary guardian is retained if multiple guardians share the same normalized phone number).
+         3. For each eligible guardian, query `Notification` for this `branchId`, `guardian.id`, and `metadata.date === date`:
+            A guardian is **COVERED** if a notification exists with:
+            - `status === 'DELIVERED'`
+            - OR `status === 'SENT'` with `metadata.deliveryStatus === 'SIMULATED'`
+            - OR `status === 'QUEUED'` (in-flight)
+            A guardian is **UNCOVERED** if no notification exists or only a `status === 'FAILED'` notification exists.
+         4. **Coverage Rule**: One guardian's successful delivery must **never** suppress alerts for another guardian whose delivery failed or never occurred.
+            If **at least one eligible guardian is uncovered**, the student requires an alert job!
+            If all eligible guardians are covered, the student is skipped.
+     - *BullMQ Deterministic Job-ID Lifecycle Across Waiting, Active, Failed & Completed States*:
+       - BullMQ stores jobs in Redis sets and hashes keyed by `bull:attendance-alerts:<jobId>`.
+       - **Lifecycle Analysis**:
+         - `waiting` / `active` / `delayed`: The job is currently in queue or processing. `queue.add` with the same `jobId` will be ignored/dropped by BullMQ.
+         - `failed`: In `DEFAULT_BULLMQ_JOB_OPTIONS`, failed jobs are retained for 7 days (`removeOnFail: { count: 5000, age: 604800 }`). A failed job retains its ID in Redis; calling `queue.add` with the same `jobId` will NOT re-run the job!
+         - `completed`: Completed jobs are retained for 24 hours (`removeOnComplete: { count: 1000, age: 86400 }`). A completed job retains its ID in Redis; calling `queue.add` with the same `jobId` will be rejected by BullMQ!
+       - **Safe Recovery Strategy**:
+         Before enqueuing, check existing BullMQ job state:
+         ```typescript
+         const existingJob = await this.attendanceAlertsQueue.getJob(jobId);
+         if (existingJob) {
+           const state = await existingJob.getState();
+           if (state === 'active' || state === 'waiting' || state === 'delayed') {
+             // In-flight job; preserve without interference
+             continue;
+           }
+           if (state === 'failed' || state === 'completed') {
+             // Stale retained job prevents re-adding the deterministic ID.
+             // Remove the stale entry so BullMQ allows re-enqueuing.
+             await existingJob.remove();
+           }
+         }
+         await this.attendanceAlertsQueue.add('send-absent-alert', jobData, {
+           jobId,
+           ...DEFAULT_BULLMQ_JOB_OPTIONS,
+         });
+         ```
+       - **Zero Duplicate Risk**:
+         When the recovered job executes in `AttendanceAlertsProcessor`, the processor checks PostgreSQL delivery records per recipient. Any guardian already marked `DELIVERED` or `SIMULATED` is skipped with 0 WhatsApp provider calls! Only uncovered guardians receive messages.
+  6. **Operational Mechanisms & Authorization**:
+     - *Administrative Invocation (`POST /attendance/reconcile-alerts`)*:
+       - Controlled by `AttendanceController` with class-level `@UseGuards(JwtAuthGuard, PoliciesGuard)`.
+       - Protected by `@CheckPolicies((ability) => ability.can(Action.Update, 'AttendanceRecord'))`.
+       - Branch isolation enforced by `@ActiveBranch() branchId: string`:
+         - SuperAdmin can target any branch via `x-branch-id`.
+         - Non-SuperAdmin staff is strictly locked to their assigned `branchId` (cross-branch attempts rejected with 403 Forbidden).
+         - Unauthenticated requests rejected with 401 Unauthorized.
+       - Accepts `{ date?: string }` (defaults to today's date in IST).
+       - Returns `{ success: true, branchId, date, checked, enqueued, skipped, errors }`.
+     - *Scheduled Invocation (`handleScheduledReconciliation`)*:
+       - Leverages existing `ScheduleModule.forRoot()` already loaded in `ReportsModule` / `AppModule`. Zero new scheduler packages or background daemons introduced.
+       - Configured with `@Cron('0 15,18 * * *', { timeZone: 'Asia/Kolkata' })` (runs at 3:00 PM and 6:00 PM IST daily).
+       - Queries active branches (`status: 'ACTIVE'`) and iterates each branch independently. Each branch is reconciled in complete isolation.
 
 ---
 
@@ -83,21 +126,19 @@
      - If `!student`, return `{ skipped: true, reason: 'STUDENT_NOT_FOUND' }`.
      - If `student.status && student.status !== 'ENROLLED'`, return `{ skipped: true, reason: 'STUDENT_NOT_ENROLLED' }`.
      - If `!student.guardians.length`, return `{ skipped: true, reason: 'NO_GUARDIANS' }`.
-  3. Phone Normalization & Deduplication:
+  3. Phone Normalization & Primary-Phone Deduplication:
      - Normalize phone string (trim, remove non-numeric characters except leading `+`, verify minimum 10 digits).
      - Filter guardians ordered by `isPrimary: desc`. Track seen normalized phone numbers in a `Set<string>`.
-     - If multiple guardians share the same phone number (e.g., parents sharing home landline or identical mobile), only the primary guardian receives the message.
+     - If multiple guardians share the same phone number (e.g., parents sharing identical home/mobile numbers), only the primary guardian receives the message.
   4. **Deduplication Correctness — Precise Status Semantics**:
-     - *The Problem*: If deduplication naively checks for any existing notification or treats non-terminal statuses as "sent", a prior `FAILED` or still-`QUEUED` record will erroneously suppress retries.
-     - *Precise Status Policy*:
-       - **Successful Deduplication (Suppress External Dispatch)**:
-         1. `status === 'DELIVERED'` (confirmed delivery from provider in live mode).
-         2. `status === 'SENT'` AND `metadata.deliveryStatus === 'SIMULATED'` (successful mock/simulated delivery under zero-migration simulation architecture).
-       - **Retriable / Non-Suppressive Statuses (Must Proceed to Dispatch)**:
-         1. `status === 'FAILED'` (previous delivery attempt failed; guardian has NOT received the message).
-         2. `status === 'QUEUED'` (notification record created or pending, but delivery has not completed).
-         3. `status === 'SENT'` with `metadata.deliveryStatus !== 'SIMULATED'` (unconfirmed or non-terminal state).
-     - *Deduplication Query*:
+     - **Successful Deduplication (Suppress External Dispatch)**:
+       1. `status === 'DELIVERED'` (confirmed delivery from provider in live mode).
+       2. `status === 'SENT'` AND `metadata.deliveryStatus === 'SIMULATED'` (successful mock/simulated delivery under zero-migration simulation architecture).
+     - **Retriable / Non-Suppressive Statuses (Must Proceed to Dispatch)**:
+       1. `status === 'FAILED'` (previous delivery attempt failed; guardian has NOT received the message).
+       2. `status === 'QUEUED'` (notification record created or pending, but delivery has not completed).
+       3. `status === 'SENT'` with `metadata.deliveryStatus !== 'SIMULATED'` (unconfirmed or non-terminal state).
+     - **Deduplication Query**:
        ```typescript
        const successfulDelivery = await this.prisma.notification.findFirst({
          where: {
@@ -125,8 +166,7 @@
 
 ### C. Per-Recipient Retry Safety & Truthful Status Recording (`ATT-03`)
 - **Per-Recipient Retry Safety Mechanics**:
-  - A student may have multiple guardians with distinct phone numbers (e.g., Father and Mother).
-  - In `AttendanceAlertsProcessor`, each guardian is evaluated independently inside the dispatch loop:
+  - Each guardian is evaluated independently inside the dispatch loop:
     1. Check if `successfulDelivery` exists for `guardian.id` on `date`.
     2. If YES: Skip guardian (0 provider calls).
     3. If NO: Attempt external dispatch via `whatsappProvider.send()`.
@@ -135,8 +175,8 @@
     - If Guardian 1 succeeds (`DELIVERED`) and Guardian 2 fails (`FAILED`), the processor logs the failure, increments `failedCount`, and throws an error at the end of the batch.
     - BullMQ catches the exception and schedules Attempt 2 according to exponential backoff.
     - On Attempt 2:
-      - Guardian 1 has a `DELIVERED` notification in the database -> cleanly skipped! Zero duplicate messages sent.
-      - Guardian 2 has only a `FAILED` notification in the database -> retried!
+      - Guardian 1 has a `DELIVERED` notification in the database $\rightarrow$ **cleanly skipped** (0 provider calls; no duplicate message).
+      - Guardian 2 has only a `FAILED` notification in the database $\rightarrow$ **retried**.
       - If Guardian 2 succeeds on Attempt 2, its notification is updated to `DELIVERED`, `failedCount === 0`, and the job completes successfully.
     - **Decoupled from `attemptsMade`**: The retry evaluation is derived directly from the per-recipient database state for `(branchId, recipientId, date)`, not solely from `job.attemptsMade`. This ensures resilience across worker restarts, process crashes, and manual re-enqueues.
 - **Database Schema Constraints & Truthful Statuses**:
@@ -157,27 +197,33 @@
 
 1. `apps/backend/src/modules/attendance/attendance.module.ts`:
    - Import `BullModule.registerQueue({ name: 'attendance-alerts', defaultJobOptions: DEFAULT_BULLMQ_JOB_OPTIONS })`.
-2. `apps/backend/src/modules/attendance/attendance.service.ts`:
+2. `apps/backend/src/modules/attendance/attendance.controller.ts`:
+   - Add administrative operational endpoint: `POST /attendance/reconcile-alerts` with `@CheckPolicies(Action.Update, 'AttendanceRecord')` and `@ActiveBranch()`.
+3. `apps/backend/src/modules/attendance/attendance.service.ts`:
    - Inject `@Optional() @InjectQueue('attendance-alerts')`.
    - In `markBulkAttendance()`, extract records with `record.status === AttendanceStatus.ABSENT` post-transaction commit.
    - Enqueue deterministic BullMQ jobs with `jobId: attendance-alert:${branchId}:${studentId}:${date}`.
    - Catch queue errors gracefully, log structured `[ATTENDANCE_ALERT_ENQUEUE_FAILED]` warning, and return enqueue metrics.
-   - Implement `reconcileAbsentAlerts(branchId, date)` natural outbox reconciliation engine.
-3. `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.ts`:
+   - Implement `reconcileAbsentAlerts(branchId, date)` recipient-aware natural outbox reconciliation engine.
+   - Implement BullMQ job lifecycle management (`getJob(jobId)` check, stale failed/completed removal, in-flight preservation).
+   - Implement scheduled reconciliation cron method `handleScheduledReconciliation()`.
+4. `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.ts`:
    - Refactor student query to scoped `findFirst({ where: { id: studentId, branchId, deletedAt: null } })`.
    - Add active enrollment guard (`status === 'ENROLLED'`).
-   - Implement phone normalization and recipient deduplication.
+   - Implement phone normalization and primary-phone deduplication.
    - Implement recipient-aware date deduplication distinguishing terminal success (`DELIVERED`, `SIMULATED`) from retriable states (`FAILED`, `QUEUED`).
    - Record truthful delivery statuses (`DELIVERED`, `FAILED`, and `metadata.deliveryStatus = 'SIMULATED'`).
    - Implement per-recipient retry safety: skip already-delivered recipients, retry failed recipients.
-4. `apps/backend/src/modules/attendance/attendance.service.spec.ts`:
+5. `apps/backend/src/modules/attendance/attendance.service.spec.ts`:
    - **NEW**: Unit tests verifying:
      1. Post-commit alert enqueuing for absent records.
      2. Ignoring present, late, and excused records.
      3. Deterministic `jobId` formatting.
      4. Enqueue failure recovery: attendance commit succeeds even if queue throws.
-     5. Reconciliation engine: detects missing alerts and re-enqueues them, skipping already delivered alerts.
-5. `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.spec.ts`:
+     5. **Partial guardian coverage during reconciliation**: Student with G1 (DELIVERED) and G2 (FAILED) is detected as uncovered and re-enqueued.
+     6. **Re-enqueue behavior with existing BullMQ job ID**: Stale `failed` or `completed` job is removed and re-added; `active`/`waiting` job is preserved.
+     7. **Reconciliation deduplication**: Fully covered student (all eligible guardians delivered/simulated) is skipped.
+6. `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.spec.ts`:
    - **NEW**: Unit tests verifying:
      1. Live delivery (`DELIVERED`).
      2. Simulated mock dispatch (`status: 'SENT'`, `metadata.deliveryStatus = 'SIMULATED'`).
@@ -189,9 +235,9 @@
      8. Guardian phone deduplication (primary prioritized).
      9. Multi-session date deduplication.
      10. Inactive and soft-deleted student guards.
-6. `apps/backend/package.json`:
+7. `apps/backend/package.json`:
    - Register new spec files in backend `test` script.
-7. `docs/docs.md`:
-   - Document attendance alert queue coupling, job format, guardian resolution, deduplication status policy, and reconciliation engine.
-8. `docs/known-issues.md`:
+8. `docs/docs.md`:
+   - Document attendance alert queue coupling, job format, guardian resolution, deduplication status policy, reconciliation endpoint, and authorization.
+9. `docs/known-issues.md`:
    - Mark `STUB-005` (`attendance-alerts` BullMQ processor trigger) as `FIXED`.
