@@ -4,7 +4,7 @@
 **Milestone**: `v6.0 (Production Completeness & Business Workflow Integrity)`  
 **Requirements Addressed**: `ATT-01`, `ATT-02`, `ATT-03`  
 **Dependencies**: `12.0.1`  
-**Status**: Final Safety Review (Observable Lease Loss, Non-Overlapping Heartbeat, Provider Idempotency Reality & Enqueue Error Resilience)  
+**Status**: Final Correctness & Concurrency Review (Truthful Delivery Statuses, Lock Expiry/Reacquisition Race & Pre-Mutation Token Validation)  
 
 ---
 
@@ -38,13 +38,13 @@
     1. Resolve student's guardians ordered by `isPrimary: desc`, `createdAt: asc`.
     2. Normalize phone numbers and apply primary-phone deduplication (if multiple guardians share the same normalized phone, only the primary guardian is retained).
     3. For each eligible guardian, query `Notification` for `(branchId, recipientId, date)`:
-       - Guardian is **COVERED** if notification has `status: 'DELIVERED'`, `metadata.deliveryStatus === 'SIMULATED'`, or a verified active `QUEUED` job.
+       - Guardian is **COVERED** if notification has `status: 'SENT'` with `metadata.deliveryStatus === 'GATEWAY_ACCEPTED'`, `status: 'DELIVERED'`, `metadata.deliveryStatus === 'SIMULATED'`, or a verified active `QUEUED` job.
        - Guardian is **UNCOVERED** if no notification exists, if only a `FAILED` notification exists, or if a `QUEUED` notification exists without an active BullMQ job (stale record).
-    4. **Coverage Invariant**: One guardian's `DELIVERED` or `SIMULATED` notification must **never** suppress alerts for another guardian whose delivery failed or never occurred.
+    4. **Coverage Invariant**: One guardian's successful delivery must **never** suppress alerts for another guardian whose delivery failed or never occurred.
        If **at least one eligible guardian is uncovered**, the student requires an alert job!
        If all eligible guardians are covered, the student is skipped.
   - *Student-Level Job Coordination*:
-    One student-level deterministic BullMQ job safely coordinates delivery to all uncovered guardians of that student. In `AttendanceAlertsProcessor`, each guardian is independently checked against PostgreSQL: already-delivered guardians are skipped (0 provider calls), and failed or uncovered guardians are dispatched to.
+    One student-level deterministic BullMQ job safely coordinates delivery to all uncovered guardians of that student. In `AttendanceAlertsProcessor`, each guardian is independently checked against PostgreSQL: already-accepted guardians are skipped (0 provider calls), and failed or uncovered guardians are dispatched to.
   - *Per-Student Enqueue Error Resilience*:
     In `reconcileAbsentAlerts`, every individual student's `queue.add` operation is wrapped in a `try ... catch` block. If enqueuing fails for a student, the service logs `[ReconciliationEnqueueError]`, increments `errors++`, and continues processing the remaining absent students.
 - **Reconciled QUEUED Status Policy (Active In-Flight vs. Stale Orphaned Record)**:
@@ -55,7 +55,7 @@
     3. If `existingJob` is `null` OR its state is `'failed'` or `'completed'`:
        $\rightarrow$ **Stale Orphaned Record**: The BullMQ job was lost, pruned, or failed without completing notification delivery. The guardian is considered **UNCOVERED**.
        Reconciliation treats the guardian as needing delivery, removes any stale BullMQ job entry, and re-enqueues the job.
-    4. When `AttendanceAlertsProcessor` processes the re-enqueued job, it recognizes that terminal delivery has not occurred, sends the WhatsApp message, and updates the stale `QUEUED` notification record to `DELIVERED` (or `SENT`+`SIMULATED`).
+    4. When `AttendanceAlertsProcessor` processes the re-enqueued job, it recognizes that terminal delivery has not occurred, sends the WhatsApp message, and updates the stale `QUEUED` notification record upon gateway acceptance.
 - **BullMQ Deterministic Job-ID Lifecycle Management Across Waiting, Active, Failed & Completed States**:
   - In BullMQ, jobs with retained deterministic IDs in `failed` (7-day retention) or `completed` (24-hour retention) states prevent subsequent `queue.add` calls with the same ID from executing.
   - **Safe Recovery Strategy**:
@@ -78,29 +78,25 @@
       ...DEFAULT_BULLMQ_JOB_OPTIONS,
     });
     ```
-  - **Zero Duplicate Risk**: When the job executes, `AttendanceAlertsProcessor` checks PostgreSQL delivery state per recipient. Any guardian already marked `DELIVERED` or `SIMULATED` is skipped with 0 WhatsApp provider calls!
-- **Hardened Redis Mutex Locking (Observable Lease Loss & Non-Overlapping Heartbeat)**:
-  - *Unique Lock Token*: Each reconciliation run generates a unique UUID (`randomUUID()`).
-    Acquired via: `await this.redis.set(lockKey, lockToken, 'EX', 30, 'NX')`.
-  - *Safe Atomic Release via Lua Script*:
-    Releases the lock *only* if the stored token matches caller's token:
-    ```lua
-    if redis.call("get", KEYS[1]) == ARGV[1] then
-      return redis.call("del", KEYS[1])
-    else
-      return 0
-    end
+  - **Zero Duplicate Risk**: When the job executes, `AttendanceAlertsProcessor` checks PostgreSQL delivery state per recipient. Any guardian already marked `GATEWAY_ACCEPTED`, `DELIVERED`, or `SIMULATED` is skipped with 0 WhatsApp provider calls!
+- **Hardened Redis Mutex Locking & Expiry/Reacquisition Race Defense**:
+  - *The Race Scenario*: Worker 1 suffers an unexpected event-loop pause lasting longer than the 30-second TTL. The lock expires in Redis and Worker 2 acquires the lock with `token_2`. When Worker 1 unfreezes, it must not perform mutation side effects.
+  - *Pre-Mutation Token Verification*: Before processing each chunk and before enqueuing jobs, the worker verifies lock ownership directly in Redis:
+    ```typescript
+    const currentOwner = await this.redis.get(lockKey);
+    if (currentOwner !== lockToken) {
+      leaseLost = true;
+      this.logger.error(`[LockOwnershipLost] Pre-mutation check failed for ${lockKey}. Current owner is ${currentOwner}, expected ${lockToken}. Aborting reconciliation.`);
+      break;
+    }
     ```
-    Never unconditionally deletes a potentially expired or reacquired lock.
-  - *Non-Overlapping Heartbeat with Observable Lease Loss*:
-    - Heartbeat renewals are scheduled strictly sequentially using a recursive `setTimeout` loop (the next renewal is scheduled in the `finally` block of the current renewal). Overlapping asynchronous renewals are impossible.
-    - If the renewal Lua script returns 0 (the lock expired or was taken by another process) OR if Redis throws a network error:
-      The service sets an observable flag `leaseLost = true` and logs an error: `[ReconciliationLeaseLost] Lock lease lost. Aborting reconciliation to prevent split-brain work.`
-      The heartbeat loop halts immediately.
-  - *Bounded-Batch Processing & Work Halting*:
-    Absent records are processed in bounded batches (50 records per chunk). Before processing each chunk and before enqueuing each student, the service checks `if (leaseLost) break;`. If the lease was lost, all remaining work is halted immediately!
-  - *Safe Cleanup*:
-    In `finally`: the heartbeat timer is cleared (`clearTimeout`), and if `!leaseLost`, atomic compare-and-delete is executed.
+    If another worker acquired the lock, Worker 1 detects ownership loss immediately and halts.
+  - *Unique Lock Token*: Acquired via `await this.redis.set(lockKey, lockToken, 'EX', 30, 'NX')` with `randomUUID()`.
+  - *Safe Atomic Release via Lua Script*: Releases the lock *only* if `get(lockKey) == lockToken`. Never deletes a foreign lock.
+  - *Non-Overlapping Heartbeat*: Sequential `setTimeout` heartbeat loop scheduled in `finally` of the previous renewal, refreshing TTL via Lua script.
+  - *Bounded Chunks*: Records processed in chunks of 50, checking `if (leaseLost) break;` before each chunk and student.
+  - *Downstream Idempotency & Concurrency Limitation*:
+    Without storage-level fencing tokens, mutual exclusion under arbitrary VM pauses cannot be absolute. However, token-checked ownership verification combined with BullMQ deterministic job IDs and PostgreSQL recipient deduplication ensures that any concurrent execution is strictly idempotent and safe (0 duplicate alerts).
 - **Operational Mechanisms & Strict Date Validation**:
   - *Administrative Invocation (`POST /attendance/reconcile-alerts`)*:
     - Located in `AttendanceController` with class-level `@UseGuards(JwtAuthGuard, PoliciesGuard)`.
@@ -136,12 +132,12 @@
   - If multiple guardians share the same phone number, only the primary guardian receives the message.
 - **Deduplication Correctness — Precise Status Rules**:
   - *Statuses counting as Successful Deduplication (Suppress External Dispatch)*:
-    1. `status === 'DELIVERED'` (live provider delivery confirmed).
+    1. `status === 'SENT'` AND `metadata.deliveryStatus === 'GATEWAY_ACCEPTED'` (gateway accepted live dispatch).
     2. `status === 'SENT'` AND `metadata.deliveryStatus === 'SIMULATED'` (successful mock/simulation delivery).
+    3. `status === 'DELIVERED'` (confirmed handset receipt, if set by DLR or historical data).
   - *Statuses that DO NOT suppress retry (Must Proceed to Dispatch)*:
     1. `status === 'FAILED'` (prior attempt failed; guardian has NOT received the alert).
     2. `status === 'QUEUED'` (job is waiting/unprocessed; delivery has not completed).
-    3. `status === 'SENT'` with `metadata.deliveryStatus !== 'SIMULATED'` (unconfirmed or non-terminal).
   - *Deduplication Query*:
     ```typescript
     const successfulDelivery = await this.prisma.notification.findFirst({
@@ -157,7 +153,12 @@
           {
             AND: [
               { status: 'SENT' },
-              { metadata: { path: ['deliveryStatus'], equals: 'SIMULATED' } },
+              {
+                OR: [
+                  { metadata: { path: ['deliveryStatus'], equals: 'GATEWAY_ACCEPTED' } },
+                  { metadata: { path: ['deliveryStatus'], equals: 'SIMULATED' } },
+                ],
+              },
             ],
           },
         ],
@@ -168,51 +169,58 @@
 
 ---
 
-### C. Provider Idempotency Reality, Per-Recipient Retry Safety & Status Truthfulness (`ATT-03`)
-- **Inspection of WhatsApp Provider Adapter & API Behavior**:
-  - `WhatsAppProvider` in `apps/backend/src/modules/notifications/providers/whatsapp.provider.ts` is an asynchronous provider adapter (`send(payload: NotificationPayload): Promise<boolean>`).
-  - **The Idempotency Key Reality**:
-    Downstream WhatsApp HTTP APIs (Meta Cloud API, Gupshup, Interakt) do not support standard HTTP idempotency headers that guarantee transactional deduplication across HTTP dispatches. Passing `metadata: { correlationId: ... }` provides **correlation metadata only** for logging, tracing, and auditability. It does **not** provide provider-level deduplication.
-  - **The Distributed Crash Window & Residual Duplicate Risk**:
-    - If a worker crashes or loses DB connectivity in the microsecond window *after* the external provider accepts the HTTP message (HTTP 200) but *before* `prisma.notification.update/create` commits to PostgreSQL:
-      - The WhatsApp message was already accepted/delivered by the provider.
-      - PostgreSQL has no recorded `DELIVERED` status.
-      - Upon BullMQ retry or reconciliation, the system observes no `DELIVERED` record and re-attempts delivery.
-    - **Documented Boundary**: The system provides **at-least-once delivery**. A crash in this specific window can result in duplicate messages to guardians.
-  - **Status and Logging Truthfulness**:
-    - If provider and DB write succeed, status is marked `DELIVERED` (or `SIMULATED`).
-    - If provider returns false or throws, status is marked `FAILED` with the exact provider error.
-    - Every retry increments `attemptsMade` and timestamps `lastAttemptAt`, preserving a truthful audit trail.
+### C. Truthful Delivery Statuses, Provider API Acceptance vs. Handset Confirmation (`ATT-03`)
+- **Inspection of Adapter & Delivery-Receipt Capabilities**:
+  - `WhatsAppProvider` in `apps/backend/src/modules/notifications/providers/whatsapp.provider.ts`:
+    Provides `send(payload: NotificationPayload): Promise<boolean>`.
+  - In WhatsApp Business Platform (Meta Cloud API / Gupshup / Interakt):
+    - `POST /messages` synchronous response confirms only **provider API acceptance / gateway queuing** (HTTP 200/201).
+    - Confirmation that the recipient's handset actually received the message (two grey ticks) occurs strictly via **asynchronous delivery-receipt (DLR) webhook callbacks** (`statuses: [{ status: 'delivered' }]`).
+    - The backend currently possesses no incoming WhatsApp webhook controller or DLR event consumer.
+  - **Truthful Status Definitions**:
+    1. **`SENT` with `metadata.deliveryStatus = 'GATEWAY_ACCEPTED'` (Live Provider Dispatch)**:
+       The external provider accepted the HTTP request and queued the message for delivery.
+       *Truthfulness Rule*: We do **not** claim the recipient handset received the message (`DELIVERED`). Status is truthfully recorded as `SENT` with `metadata.deliveryStatus = 'GATEWAY_ACCEPTED'`.
+    2. **`SENT` with `metadata.deliveryStatus = 'SIMULATED'` (Mock / Simulation Dispatch)**:
+       The mock adapter simulated dispatch. Truthfully records `metadata.isSimulated = true` and `metadata.deliveryStatus = 'SIMULATED'`. Never claims live dispatch.
+    3. **`DELIVERED` (Confirmed Handset Receipt)**:
+       Reserved for handset delivery receipts confirmed by asynchronous webhook callbacks. Since no DLR webhook currently exists, live dispatches are recorded as `SENT` (`GATEWAY_ACCEPTED`). If a DLR webhook is introduced in a future milestone, it will transition `SENT` $\rightarrow$ `DELIVERED`.
+    4. **`FAILED` (Provider Failure / Exception)**:
+       Provider returned false, timed out, or threw an error. Stamped with `metadata.deliveryStatus = 'FAILED'` and `metadata.error`.
+    5. **`QUEUED` (Pending Dispatch)**:
+       Notification enqueued in BullMQ.
+  - **Documented At-Least-Once Delivery Boundary & Idempotency Reality**:
+    - Downstream WhatsApp HTTP APIs do not support transactional HTTP idempotency headers.
+    - Passing `correlationId` in `metadata` provides **correlation metadata only** for logging, tracing, and auditability.
+    - If a worker process crashes in the microsecond window *after* the external provider accepts the HTTP message (HTTP 200) but *before* PostgreSQL commits the `Notification` record:
+      The message was already accepted by the provider, but PostgreSQL has no record of `SENT`. Upon BullMQ retry or reconciliation, a duplicate message may be dispatched.
+    - *Documented Boundary*: The system guarantees **at-least-once delivery**. A crash in this specific window carries a residual risk of duplicate messages. Local audit logs and timestamps remain truthful.
+
 - **Per-Recipient Retry Safety**:
   - A single student-level BullMQ job safely coordinates dispatch to all guardians of that student:
     - The worker iterates each eligible guardian independently.
     - For each guardian, checks `successfulDelivery` in PostgreSQL on `date`.
-    - If already delivered or simulated: log skip and continue (0 provider calls).
+    - If already delivered or accepted: log skip and continue (0 provider calls).
     - If uncovered (`null`, `FAILED`, or stale `QUEUED`): attempt WhatsApp dispatch.
-    - Save delivery result (`DELIVERED`, `SENT`+`SIMULATED`, or `FAILED`).
+    - Save delivery result (`SENT` + `GATEWAY_ACCEPTED`, `SENT` + `SIMULATED`, or `FAILED`).
   - **Partial Delivery Handling**:
     - If Guardian 1 succeeds and Guardian 2 fails on Attempt 1:
-      - Guardian 1 notification = `DELIVERED`.
+      - Guardian 1 notification = `SENT` (`GATEWAY_ACCEPTED`).
       - Guardian 2 notification = `FAILED`.
       - Processor throws error -> BullMQ schedules Attempt 2.
     - On Attempt 2:
-      - Guardian 1 has `DELIVERED` $\rightarrow$ cleanly skipped (0 provider calls; no duplicate message).
+      - Guardian 1 has `GATEWAY_ACCEPTED` $\rightarrow$ cleanly skipped (0 provider calls; no duplicate message).
       - Guardian 2 has `FAILED` $\rightarrow$ retried! Provider is called.
-      - Guardian 2 succeeds -> notification updated to `DELIVERED`.
+      - Guardian 2 succeeds -> notification updated to `SENT` (`GATEWAY_ACCEPTED`).
       - Job completes with 0 errors.
     - **Decoupled from `attemptsMade`**: The evaluation relies on the per-recipient database state for `(branchId, recipientId, date)`, not solely from `job.attemptsMade`.
-- **Database Schema Immutability**:
-  - In PostgreSQL `nkc_test` and `schema.prisma`, `enum NotificationStatus` is strictly `{ QUEUED, SENT, DELIVERED, FAILED }`.
+- **Database Schema Constraints & Truthful Statuses**:
+  - PostgreSQL enum `NotificationStatus` is strictly `{ QUEUED, SENT, DELIVERED, FAILED }`.
   - Zero schema migrations will be executed.
-  - `SIMULATED` delivery status is tracked truthfully in `metadata.deliveryStatus = 'SIMULATED'` and `metadata.isSimulated = true`, setting DB `status = 'SENT'`.
-- **Status Mapping Rules**:
-  1. **Actual Provider Delivery**: `status: 'DELIVERED'`, `metadata: { deliveryStatus: 'DELIVERED', isSimulated: false, jobId, date, correlationId }`.
-  2. **Mock / Simulated Adapter Dispatch**: `status: 'SENT'`, `metadata: { deliveryStatus: 'SIMULATED', isSimulated: true, jobId, date, correlationId }`. Never claims `DELIVERED`.
-  3. **Provider Failure / Exception**: `status: 'FAILED'`, `metadata: { deliveryStatus: 'FAILED', error: providerError, jobId, date, correlationId }`.
-- **Updating Existing Retriable Records**:
-  When a retry succeeds, query for any existing notification for `(branchId, recipientId, date)`:
-  - If an existing record is in `FAILED` or `QUEUED` state, update it in-place to `DELIVERED` (or `SENT`+`SIMULATED`), updating `metadata.attemptsMade`, `metadata.lastAttemptAt`, and clearing errors.
-  - If no record exists, create a new `Notification` record.
+- **Audit Updating vs Insertion**:
+  - When a retry succeeds, query for any existing notification for `(branchId, recipientId, date)`:
+    - If an existing record is in `FAILED` or `QUEUED` state, update it in-place to `SENT` (`GATEWAY_ACCEPTED` or `SIMULATED`), updating `metadata.attemptsMade`, `metadata.lastAttemptAt`, and clearing/recording errors.
+    - If no record exists, create a new `Notification` record.
 
 ---
 
@@ -223,10 +231,10 @@
 | `apps/backend/src/modules/attendance/attendance.module.ts` | **MODIFIED** | Register `ScheduleModule` and BullMQ `attendance-alerts` queue with default job options. |
 | `apps/backend/src/modules/attendance/attendance.controller.ts` | **MODIFIED** | Add administrative `POST /attendance/reconcile-alerts` endpoint with `ReconcileAlertsDto` date validation, `@CheckPolicies`, and `@ActiveBranch`. |
 | `apps/backend/src/modules/attendance/dto/reconcile-alerts.dto.ts` | **NEW** | DTO with `class-validator` validating date format `YYYY-MM-DD`. |
-| `apps/backend/src/modules/attendance/attendance.service.ts` | **MODIFIED** | Inject `attendance-alerts` queue; extract `ABSENT` records post-commit; enqueue deterministic jobs; handle enqueue errors gracefully; implement recipient-aware `reconcileAbsentAlerts` natural outbox reconciliation; implement hardened Redis mutex lock with token, Lua script release, non-overlapping heartbeat, observable `leaseLost` flag, and bounded chunk halting; implement per-student queue enqueue error resilience; reconcile `QUEUED` status; implement BullMQ job lifecycle management; implement scheduled cron reconciliation. |
-| `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.ts` | **MODIFIED** | Scoped `findFirst` student lookup; active enrollment guard; phone normalization and primary-phone deduplication; recipient-aware date deduplication distinguishing terminal from retriable states; pass `correlationId` in provider payload metadata; per-recipient retry safety; truthful status recording. |
-| `apps/backend/src/modules/attendance/attendance.service.spec.ts` | **NEW** | Unit tests for `markBulkAttendance` verifying absent alert enqueuing, ignoring present/late records, queue error tolerance, recipient-aware reconciliation (partial guardian coverage), hardened Redis lock ownership (matching token deletes, mismatching token preserves), safe release after expiry, lease loss halting, non-overlapping heartbeat, per-student enqueue error resilience, active vs stale `QUEUED` status handling, and BullMQ job lifecycle handling (failed/completed re-enqueuing). |
-| `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.spec.ts` | **NEW** | Unit tests for `AttendanceAlertsProcessor` verifying live delivery, simulated mock dispatch, failed-notification retry, queued-notification handling, partial delivery followed by retry, already-delivered recipient skipping, correlation metadata forwarding, phone deduplication, and student guards. |
+| `apps/backend/src/modules/attendance/attendance.service.ts` | **MODIFIED** | Inject `attendance-alerts` queue; extract `ABSENT` records post-commit; enqueue deterministic jobs; handle enqueue errors gracefully; implement recipient-aware `reconcileAbsentAlerts` natural outbox reconciliation; implement hardened Redis mutex lock with token, Lua script release, non-overlapping heartbeat, pre-mutation token checks, and bounded chunk halting; implement per-student queue enqueue error resilience; reconcile `QUEUED` status; implement BullMQ job lifecycle management; implement scheduled cron reconciliation. |
+| `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.ts` | **MODIFIED** | Scoped `findFirst` student lookup; active enrollment guard; phone normalization and primary-phone deduplication; recipient-aware date deduplication distinguishing terminal success (`GATEWAY_ACCEPTED`, `SIMULATED`, `DELIVERED`) from retriable states (`FAILED`, `QUEUED`); pass `correlationId` in provider payload metadata; record truthful delivery statuses (`SENT` with `metadata.deliveryStatus = 'GATEWAY_ACCEPTED'` on live dispatch; `SENT` with `metadata.deliveryStatus = 'SIMULATED'` on mock dispatch; `FAILED` on provider error); per-recipient retry safety. |
+| `apps/backend/src/modules/attendance/attendance.service.spec.ts` | **NEW** | Unit tests for `markBulkAttendance` verifying absent alert enqueuing, ignoring present/late records, queue error tolerance, recipient-aware reconciliation (partial guardian coverage), hardened Redis lock ownership (matching token deletes, mismatching token preserves), lock expiry & reacquisition race handling, lease loss halting, non-overlapping heartbeat, per-student enqueue error resilience, active vs stale `QUEUED` status handling, and BullMQ job lifecycle handling (failed/completed re-enqueuing). |
+| `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.spec.ts` | **NEW** | Unit tests for `AttendanceAlertsProcessor` verifying truthful live delivery (`SENT` + `GATEWAY_ACCEPTED`), simulated mock dispatch (`SENT` + `SIMULATED`), provider failure, failed-notification retry, queued-notification handling, partial delivery followed by retry, already-delivered recipient skipping, correlation metadata forwarding, phone deduplication, and student guards. |
 | `apps/backend/package.json` | **MODIFIED** | Register `attendance.service.spec.ts` and `attendance-alerts.processor.spec.ts` in test script. |
 | `docs/docs.md` | **MODIFIED** | Document attendance alert workflow, queue options, deduplication status rules, per-recipient retry safety, reconciliation endpoint, hardened Redis mutex locking, and provider delivery ambiguity boundary. |
 | `docs/known-issues.md` | **MODIFIED** | Mark `STUB-005` as `FIXED`. |
@@ -251,6 +259,11 @@
    private async acquireReconciliationLock(key: string, token: string, ttlSeconds = 30): Promise<boolean> {
      const res = await this.redis.set(key, token, 'EX', ttlSeconds, 'NX');
      return res === 'OK';
+   }
+
+   private async isLockOwner(key: string, token: string): Promise<boolean> {
+     const current = await this.redis.get(key);
+     return current === token;
    }
 
    private async releaseReconciliationLock(key: string, token: string): Promise<boolean> {
@@ -358,13 +371,20 @@
    - In `try ... finally`:
      - Fetch all `AttendanceRecord` where `branchId = branchId`, `date = dateObj`, and `status = 'ABSENT'`.
      - Chunk records into bounded batches (50 records per chunk).
-     - Before each chunk: `if (leaseLost) break;`.
+     - Before each chunk:
+       ```typescript
+       if (leaseLost || !(await this.isLockOwner(lockKey, lockToken))) {
+         leaseLost = true;
+         this.logger.error(`[LockOwnershipLost] Pre-mutation check failed for ${lockKey}. Halting reconciliation.`);
+         break;
+       }
+       ```
      - For each record:
        - If `leaseLost`, break.
        - Verify student is active (`!deletedAt && status === 'ENROLLED'`).
        - Normalize and deduplicate guardian phones (retain only primary guardian per unique normalized phone number).
        - Evaluate coverage per guardian:
-         - Positive terminal delivery: `status === 'DELIVERED'` or `status === 'SENT'` with `metadata.deliveryStatus === 'SIMULATED'`.
+         - Positive terminal delivery: `status === 'SENT'` with `metadata.deliveryStatus === 'GATEWAY_ACCEPTED'`, `status === 'SENT'` with `metadata.deliveryStatus === 'SIMULATED'`, or `status === 'DELIVERED'`.
          - In-flight check for `QUEUED`: If a notification has `status === 'QUEUED'`, check `const job = await this.attendanceAlertsQueue.getJob(jobId);`. If `job` state is `'active'`, `'waiting'`, or `'delayed'`, guardian is covered (in-flight). If `job` is null or failed, guardian is uncovered (stale QUEUED record).
          - If all eligible guardians covered: skip student (`skipped++`).
          - If at least one eligible guardian uncovered:
@@ -447,10 +467,13 @@
 2. Guards against missing, soft-deleted, or inactive students (`status !== 'ENROLLED'`).
 3. Normalize and deduplicate guardian phone numbers (retain only primary guardian per unique phone).
 4. Recipient-aware deduplication and dispatch loop:
-   - For each guardian, check `successfulDelivery` (`status === 'DELIVERED'` or `status === 'SENT'` with `metadata.deliveryStatus === 'SIMULATED'`).
+   - For each guardian, check `successfulDelivery` (`status === 'SENT'` with `metadata.deliveryStatus === 'GATEWAY_ACCEPTED'`, `status === 'SENT'` with `metadata.deliveryStatus === 'SIMULATED'`, or `status === 'DELIVERED'`).
    - Skip if positive terminal delivery exists.
    - Dispatch external WhatsApp message, forwarding `correlationId: absence:${branchId}:${guardian.id}:${date}` in `payload.metadata`.
-   - Set truthful status: `DELIVERED` (live), `status: 'SENT'` with `metadata.deliveryStatus = 'SIMULATED'` (mock), or `FAILED`.
+   - Set truthful status:
+     - On live dispatch: `status = 'SENT'` with `metadata.deliveryStatus = 'GATEWAY_ACCEPTED'`. (Does not falsely claim handset delivery).
+     - On mock dispatch: `status = 'SENT'` with `metadata.deliveryStatus = 'SIMULATED'`.
+     - On failure: `status = 'FAILED'` with `metadata.deliveryStatus = 'FAILED'` and error message.
    - Update existing `FAILED` or `QUEUED` record, or create a new `Notification` record.
    - If any guardian fails, increment `failedCount` and throw error at end of batch to trigger BullMQ retry.
 
@@ -464,23 +487,23 @@
    - Case A (Active): Job is in BullMQ in `waiting` state $\rightarrow$ reconciliation detects in-flight job, skips re-enqueueing (`skipped: 1, enqueued: 0`).
    - Case B (Stale): DB has `status: 'QUEUED'` notification, but BullMQ has no active job $\rightarrow$ reconciliation recognizes stale record, treats guardian as uncovered, and re-enqueues job (`enqueued: 1`).
 6. Test: **Hardened Redis lock ownership**: Releasing with matching token succeeds and deletes key; releasing with mismatching token returns false and preserves key.
-7. Test: **Safe release after expiry**: Releasing an expired or reacquired lock returns false and does not delete foreign token.
+7. Test: **Lock expiry & reacquisition race**: When lock expires and is acquired by Worker 2 with `token_2`, Worker 1 detects ownership mismatch via pre-mutation check, sets `leaseLost`, halts execution, and safe release fails without deleting Worker 2's lock.
 8. Test: **Heartbeat lease loss & work halting**: Heartbeat renewal failure sets `leaseLost` and halts subsequent batch processing.
 9. Test: **Non-overlapping heartbeat renewals**: Heartbeat renewal scheduling prevents overlapping async executions.
 10. Test: **Per-student enqueue error resilience**: When one student's `queue.add` throws, `errors` is incremented and reconciliation continues processing subsequent students.
 11. Test: **Concurrent reconciliation safety**: When two reconciliation calls run concurrently, the second call detects active Redis lock and returns `concurrentSkipped: true` without disturbing jobs.
-12. Test: **Partial guardian coverage during reconciliation**: Student with G1 (DELIVERED) and G2 (FAILED) is detected as uncovered and re-enqueued (`enqueued: 1`).
+12. Test: **Partial guardian coverage during reconciliation**: Student with G1 (GATEWAY_ACCEPTED) and G2 (FAILED) is detected as uncovered and re-enqueued (`enqueued: 1`).
 13. Test: **Re-enqueue behavior with existing BullMQ job ID**: Stale `failed` or `completed` job is removed and re-added; `active`/`waiting` job is preserved.
 14. Test: **Input date validation**: Reconcile method throws `BadRequestException` on invalid date format.
 
 ### Task 6: Unit Test Suite for Attendance Alerts Processor (`ATT-02`, `ATT-03`)
 **File**: `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.spec.ts`
-1. Test: **Live delivery**: Creates notification with `status: 'DELIVERED'` and `metadata.deliveryStatus = 'DELIVERED'`.
+1. Test: **Truthful live delivery status**: Creates notification with `status: 'SENT'` and `metadata.deliveryStatus = 'GATEWAY_ACCEPTED'` (does not falsely claim handset delivery).
 2. Test: **Simulated mock delivery**: Creates notification with `status: 'SENT'` and `metadata.deliveryStatus = 'SIMULATED'`, `isSimulated = true`.
 3. Test: **Provider failure**: Creates notification with `status: 'FAILED'`, logs error, and throws exception for BullMQ retry.
-4. Test: **failed-notification retry**: Prior `FAILED` record does not suppress retry; updates status to `DELIVERED` upon success.
-5. Test: **queued-notification handling**: Prior `QUEUED` record does not suppress dispatch attempt; updates to `DELIVERED` upon success.
-6. Test: **already-delivered recipient skipping**: `DELIVERED` or `SIMULATED` record skips provider dispatch (0 provider calls).
+4. Test: **failed-notification retry**: Prior `FAILED` record does not suppress retry; updates status to `SENT` (`GATEWAY_ACCEPTED`) upon success.
+5. Test: **queued-notification handling**: Prior `QUEUED` record does not suppress dispatch attempt; updates to `SENT` upon success.
+6. Test: **already-delivered recipient skipping**: `GATEWAY_ACCEPTED`, `DELIVERED`, or `SIMULATED` record skips provider dispatch (0 provider calls).
 7. Test: **partial delivery followed by retry**: G1 succeeds, G2 fails on Attempt 1; on Attempt 2, G1 is skipped and G2 is retried and succeeds.
 8. Test: **Correlation metadata forwarding**: Forwards `correlationId` in provider payload metadata.
 9. Test: **Guardian phone deduplication**: Primary guardian prioritized when phones match.
@@ -507,16 +530,17 @@
 - [ ] Reconciliation preserves primary-phone deduplication so identical phone numbers do not receive duplicate messages.
 - [ ] QUEUED status policy is reconciled: distinguishes genuinely active BullMQ jobs from stale orphaned records using BullMQ state checks.
 - [ ] Hardened Redis lock: acquires with unique `randomUUID()` token, releases safely via Lua script matching token, and extends lease via non-overlapping heartbeat timer every 10s.
-- [ ] Heartbeat renewal failures set observable `leaseLost` flag and halt further batch processing.
-- [ ] Lock ownership, safe release after expiry, lease loss halting, and non-overlapping heartbeat are verified by unit tests.
+- [ ] Pre-mutation token verification checks `isLockOwner` before each chunk and student, halting immediately if lock was reacquired.
+- [ ] Lock expiry and reacquisition race is verified by focused unit test.
 - [ ] Concurrency safety: Redis mutex lock (`SET lock:attendance_reconciliation:... EX 30 NX`) prevents concurrent runs from duplicating or removing active jobs.
 - [ ] BullMQ deterministic job lifecycle: checks `getJob(jobId)` to safely remove stale `failed` or `completed` entries while leaving in-flight `waiting`/`active` jobs untouched.
 - [ ] Operational reconciliation: administrative endpoint `POST /attendance/reconcile-alerts` validates date format via `ReconcileAlertsDto` and is guarded by `JwtAuthGuard`, `PoliciesGuard`, `Action.Update on AttendanceRecord`, and `@ActiveBranch`.
 - [ ] Scheduled reconciliation: `handleScheduledReconciliation` uses `@Cron('0 15,18 * * *')` with `ScheduleModule` imported in `AttendanceModule` and iterates active branches in isolated contexts.
+- [ ] Truthful delivery statuses: live dispatch records `status: 'SENT'` with `metadata.deliveryStatus = 'GATEWAY_ACCEPTED'`; handset confirmation (`DELIVERED`) is reserved for systems with DLR webhooks.
 - [ ] External provider delivery ambiguity is documented: at-least-once delivery boundary, correlation metadata forwarding, and truthful audit logging.
 - [ ] `AttendanceAlertsProcessor` queries student using `findFirst({ where: { id: studentId, branchId, deletedAt: null } })`.
 - [ ] Non-enrolled students (`SUSPENDED`, `WITHDRAWN`, `ALUMNI`) are cleanly skipped.
-- [ ] Deduplication correctly defines terminal delivery (`DELIVERED`, `metadata.deliveryStatus = 'SIMULATED'`) and does NOT suppress `FAILED` or `QUEUED` retries.
+- [ ] Deduplication correctly defines terminal delivery (`GATEWAY_ACCEPTED`, `DELIVERED`, `SIMULATED`) and does NOT suppress `FAILED` or `QUEUED` retries.
 - [ ] Retries are per-recipient aware: already-delivered recipients are skipped, failed/unprocessed recipients are retried.
 - [ ] Partial delivery followed by retry is verified by focused unit test.
 - [ ] Partial guardian coverage during reconciliation is verified by focused unit test.
