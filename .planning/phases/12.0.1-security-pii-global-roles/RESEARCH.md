@@ -1,14 +1,14 @@
-# Phase 12.0.1 Research: Security, PII Protection & Global Role Route Authorization
+# Phase 12.0.1 Research: Security, PII Protection & Global Role Route Authorization (REVISED)
 
 **Phase**: `12.0.1`  
 **Milestone**: `v6.0 (Production Completeness & Business Workflow Integrity)`  
 **Requirements**: `SEC-01`, `SEC-02`, `SEC-03`, `SEC-04`  
-**Status**: Completed  
+**Status**: Revised  
 **Date**: 2026-10-16  
 
 ---
 
-## 1. Domain & Codebase Analysis
+## 1. Deep Domain & Codebase Analysis
 
 ### A. Privacy Module & Student PII Protection (`SEC-01`, `SEC-02`)
 - **Current State**:
@@ -20,13 +20,15 @@
       include: { ... }
     });
     ```
-  - **Prisma Schema Constraint**: In `apps/backend/prisma/schema.prisma`, `Student` has primary key `@id id String @default(uuid()) @db.Uuid`. There is **no** composite unique constraint `@@unique([id, branchId])`.
-  - In Prisma Client, passing extra non-unique fields to `findUnique` is a TypeScript and runtime error (`PrismaClientValidationError`).
-  - Furthermore, soft-deleted students (`deletedAt: not null`) are not excluded in the query, violating Non-Negotiable Rule #4 (`docs/brain.md`).
+- **Prisma Schema Constraints & Deletion Models**:
+  - In `apps/backend/prisma/schema.prisma`, `Student` has primary key `@id id String @default(uuid()) @db.Uuid`.
+  - There is **no** composite unique constraint `@@unique([id, branchId])`.
+  - Passing extra non-unique fields to Prisma `findUnique` violates Prisma Client's type contract (`PrismaClientValidationError` / `PrismaClientKnownRequestError`).
+  - `Student` implements soft deletes via `deletedAt DateTime? @map("deleted_at") @db.Timestamptz`. Every student lookup must explicitly enforce `deletedAt: null` (Non-Negotiable Rule #4, `docs/brain.md`).
 - **Remediation**:
-  1. Add `PoliciesGuard` to `PrivacyController` and decorate `exportPii` with `@CheckPolicies((ability) => ability.can(Action.Read, 'Student'))`.
+  1. Add `PoliciesGuard` to `PrivacyController` and decorate `exportPii` with `@CheckPolicies((ability: AppAbility) => ability.can(Action.Read, 'Student'))`.
   2. Add `Param('studentId', new ParseUUIDPipe())` for UUID format validation.
-  3. In `PrivacyService.exportStudentPii`, replace `this.prisma.student.findUnique` with:
+  3. In `PrivacyService.exportStudentPii`, replace `student.findUnique` with:
      ```typescript
      const student = await this.prisma.student.findFirst({
        where: {
@@ -54,74 +56,72 @@
        },
      });
      if (!student) {
-       throw new NotFoundException('Student not found');
+       throw new NotFoundException('Student not found or access denied.');
      }
      ```
   4. Replace generic `throw new Error(...)` with typed `NotFoundException`.
 
-### B. Exams Service Invalid Composite `findUnique` (`SEC-02`)
-- **Current State**:
-  - In `apps/backend/src/modules/exams/exams.service.ts`:
-    - Line 136: `prisma.student.findUnique({ where: { id: studentId, branchId } })`
-    - Line 139: `prisma.exam.findUnique({ where: { id: examId, branchId }, include: { subjects: true } })`
-    - Line 243: `prisma.exam.findUnique({ where: { id: examId, branchId }, include: { batch: true, subjects: true } })`
-  - Neither `Student` nor `Exam` has a composite unique constraint on `(id, branchId)`.
-- **Remediation**:
-  - Refactor all three queries to `findFirst`:
-    - Student: `findFirst({ where: { id: studentId, branchId, deletedAt: null } })`
-    - Exam in `generateReportCardPdf`: `findFirst({ where: { id: examId, branchId }, include: { subjects: true } })`
-    - Exam in `getExam`: `findFirst({ where: { id: examId, branchId }, include: { batch: true, subjects: true } })`
+### B. Exhaustive Backend Audit for Invalid Composite `findUnique` Queries (`SEC-02`)
+An exhaustive audit across all files in `apps/backend/src` identified exactly **5 occurrences** of invalid `findUnique` calls using non-unique `{ id, branchId }` filters:
+
+1. `apps/backend/src/modules/privacy/privacy.service.ts` (L64):
+   - `prisma.student.findUnique({ where: { id: studentId, branchId } })`
+   - *Fix*: `prisma.student.findFirst({ where: { id: studentId, branchId, deletedAt: null } })`
+2. `apps/backend/src/modules/exams/exams.service.ts` (L136):
+   - `prisma.student.findUnique({ where: { id: studentId, branchId } })`
+   - *Fix*: `prisma.student.findFirst({ where: { id: studentId, branchId, deletedAt: null } })`
+3. `apps/backend/src/modules/exams/exams.service.ts` (L139):
+   - `prisma.exam.findUnique({ where: { id: examId, branchId }, include: { subjects: true } })`
+   - *Fix*: `prisma.exam.findFirst({ where: { id: examId, branchId }, include: { subjects: true } })`
+   - *Note on Deletion Model*: `Exam` has **no** `deletedAt` field; it uses `status: ExamStatus` (`SCHEDULED`, `MARKING`, `PUBLISHED`). Filtering `deletedAt` on `Exam` would be invalid Prisma and must **not** be added.
+4. `apps/backend/src/modules/exams/exams.service.ts` (L243):
+   - `prisma.exam.findUnique({ where: { id: examId, branchId }, include: { batch: true, subjects: true } })`
+   - *Fix*: `prisma.exam.findFirst({ where: { id: examId, branchId }, include: { batch: true, subjects: true } })`
+5. `apps/backend/src/modules/operations/id-card.service.ts` (L90):
+   - `prisma.student.findUnique({ where: { id: studentId, branchId }, include: { enrollments: ... } })`
+   - *Fix*: `prisma.student.findFirst({ where: { id: studentId, branchId, deletedAt: null }, include: { enrollments: ... } })`
+
+All other 33 `findUnique` calls in the backend correctly target `@id` primary keys, `@unique` columns (e.g. `User.email`, `Role.name`, `Branch.code`), or valid composite unique constraints (`enrollment.studentId_batchId`, `payrollRecord.teacherId_month_year`).
 
 ### C. SuperAdmin Global Access for System Roles (`SEC-03`)
 - **Current State**:
-  - `GET /users/roles` in `apps/backend/src/modules/users/users.controller.ts` retrieves global roles from `prisma.role.findMany`.
-  - Roles are institute-wide system definitions without a `branchId` column.
-  - When `SUPER_ADMIN` accesses `/users/roles` without an `x-branch-id` header, `TenantInterceptor` checks if the route has `@AllowGlobalBranchAccess()`.
-  - Because `UsersController.getRoles` currently lacks `@AllowGlobalBranchAccess()`, `TenantInterceptor` line 106 throws `400 Bad Request` (`"SUPER_ADMIN must explicitly provide an active branch for this operation via x-branch-id header or request context"`).
-- **Remediation**:
-  - Annotate `getRoles` with `@AllowGlobalBranchAccess()`.
-  - `TenantInterceptor` will recognize `isGlobalAllowed = true`, set `request.activeBranchId = undefined`, and run `tenantAls` with `bypassRls: true`.
-  - Non-SuperAdmin staff can also read roles as permitted by CASL (`Action.Read, 'Role'`).
+  - `GET /users/roles` in `apps/backend/src/modules/users/users.controller.ts` calls `this.usersService.getRoles()`, which queries `prisma.role.findMany`.
+  - `Role` represents institute-wide roles (`SUPER_ADMIN`, `BRANCH_ADMIN`, `TEACHER`, `STAFF`) and has no `branchId` column.
+  - When `SUPER_ADMIN` hits `/users/roles` without an `x-branch-id` header, `TenantInterceptor` evaluates whether global access is authorized:
+    ```typescript
+    const isGlobalAllowed = this.reflector.getAllAndOverride<boolean>(
+      ALLOW_GLOBAL_BRANCH_ACCESS_KEY,
+      [context.getHandler(), context.getClass()]
+    ) === true;
+    ```
+  - Because `UsersController.getRoles` currently lacks `@AllowGlobalBranchAccess()`, `TenantInterceptor` throws `BadRequestException` (`"SUPER_ADMIN must explicitly provide an active branch for this operation via x-branch-id header or request context"`).
+- **Tenant Context & ALS Security Invariants**:
+  1. For `SUPER_ADMIN` on routes with `@AllowGlobalBranchAccess()`:
+     - If no branch is supplied: sets `request.activeBranchId = undefined`, runs `tenantAls` with `{ branchId: undefined, bypassRls: true, requestId }`.
+     - If an active branch is supplied: validates branch, sets `request.activeBranchId = requestedBranchId`, runs `tenantAls` with `{ branchId: requestedBranchId, bypassRls: false, requestId }`.
+  2. For **non-SuperAdmin** staff on routes with `@AllowGlobalBranchAccess()`:
+     - `TenantInterceptor` **never** grants `bypassRls: true`.
+     - Non-SuperAdmin requests always run under `{ branchId: user.branchId, bypassRls: false, requestId }`.
+     - CASL `PoliciesGuard` independently checks `@CheckPolicies((ability) => ability.can(Action.Read, 'Role'))`.
+  3. **Context Leak Isolation**:
+     - `tenantAls` uses Node.js `AsyncLocalStorage`. The context is strictly bound to the asynchronous call tree of that specific request. It cannot leak into concurrent or subsequent requests.
 
-### D. User `last_login_at` Tracking (`SEC-04`)
+### D. User `last_login_at` Atomic Tracking (`SEC-04`)
 - **Current State**:
-  - In `apps/backend/prisma/schema.prisma` line 274: `lastLoginAt DateTime? @map("last_login_at") @db.Timestamptz`.
-  - In `apps/backend/src/auth/auth.service.ts`:
-    - `login()` validates credentials, performs device tracking, and issues tokens (or returns `mfa_required: true`), but never writes `lastLoginAt`.
-    - `verifyMfa()` validates TOTP or backup codes, updates MFA secrets, but never writes `lastLoginAt`.
-- **Remediation**:
-  1. In `AuthService.login()`:
-     - When `user.mfaSecret` is present, return `{ mfa_required: true, userId: user.id }` **without** updating `lastLoginAt` (authentication is still incomplete).
-     - When `user.mfaSecret` is null/empty, update `prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } })` immediately before returning `generateTokens(user)`.
-  2. In `AuthService.verifyMfa()`:
-     - Include `lastLoginAt: new Date()` in `updateData` passed to `prisma.user.update`.
-  3. Failed logins, lockout increments, and token refreshes (`refreshTokens`) do NOT update `lastLoginAt`.
+  - `apps/backend/prisma/schema.prisma` line 274 defines `lastLoginAt DateTime? @map("last_login_at") @db.Timestamptz`.
+  - In `apps/backend/src/auth/auth.service.ts`, neither `login()` nor `verifyMfa()` updates `lastLoginAt`.
+- **Authentication Lifecycle Boundaries**:
+  - **Direct Password Login (No MFA)**: User provides valid credentials and has no `mfaSecret`. Authentication is complete. `lastLoginAt` must be updated atomically before issuing tokens.
+  - **Direct Password Login (With MFA Required)**: User provides valid password, but `user.mfaSecret` is set. System returns `{ mfa_required: true, userId: user.id }`. Authentication is **incomplete**. `lastLoginAt` must **NOT** be updated.
+  - **MFA Verification (`verifyMfa`)**: User provides valid 6-digit TOTP token or 8-character backup code. Authentication completes. `lastLoginAt` must be included in `prisma.user.update` with `new Date()`.
+  - **Failed Authentication**: Bad password, invalid MFA token, or account lockout must **NOT** update `lastLoginAt`.
+  - **Token Refresh (`refreshTokens`)**: Silent background token renewal must **NOT** update `lastLoginAt` (only interactive user authentication qualifies).
 
 ---
 
-## 2. Invariants & Safety Rules
+## 2. Invariants & Safety Constraints
 
-1. **Non-Negotiable Rule #2 (Branch Isolation)**: Non-SuperAdmin staff remain strictly locked to `user.branchId`. `PrivacyService` must never export student PII from another branch.
-2. **Non-Negotiable Rule #4 (Soft Deletes)**: All student lookups in `privacy.service.ts` and `exams.service.ts` must include `deletedAt: null`.
-3. **Database Schema Immutability**: No database schema migrations or column modifications are required. `lastLoginAt` already exists on the `User` model in `schema.prisma`.
-4. **Zero Regression Safety**: Retain 100% green pass rate across the 78 existing backend tests and 0 TypeScript errors on frontend.
-
----
-
-## 3. Verification Strategy
-
-1. **`privacy.controller.spec.ts` / `privacy.service.spec.ts`**:
-   - Rejects unauthenticated caller (401).
-   - Rejects caller without `Read Student` ability (403).
-   - Rejects cross-branch student ID with 404 Not Found.
-   - Rejects soft-deleted student ID with 404 Not Found.
-   - Successfully returns sanitized PII payload for active student in caller's branch.
-2. **`exams.service.spec.ts`**:
-   - `getExam` uses `findFirst` with branch scoping.
-   - `generateReportCardPdf` queries student with `deletedAt: null` and branch scoping.
-3. **`users.controller.spec.ts` / `tenant.interceptor.spec.ts`**:
-   - SuperAdmin calling `GET /users/roles` without `x-branch-id` succeeds and receives global roles.
-4. **`auth.service.spec.ts`**:
-   - Direct password login updates `lastLoginAt` to current timestamp.
-   - Login with MFA required does not update `lastLoginAt`.
-   - Successful MFA verification updates `lastLoginAt`.
+1. **Non-Negotiable Rule #2 (Branch Isolation)**: Multi-tenancy isolation remains strict. Non-superadmin staff cannot access cross-branch PII or system resources.
+2. **Non-Negotiable Rule #4 (Soft Deletes)**: All student lookups enforce `deletedAt: null`. Soft-deleted students must return `404 Not Found`.
+3. **Database Schema Stability**: Zero schema migrations required. All required fields (`users.last_login_at`, `students.deleted_at`) already exist in PostgreSQL.
+4. **Zero Regression Safety**: Retain 100% green pass rate across the 78 existing backend tests and 0 TypeScript compilation errors.
