@@ -1,32 +1,34 @@
 ---
 gsd_state_version: 1.0
-milestone: v5.0
-milestone_name: Phase 11.0 Security, Student Lifecycle Integrity & Multi-Branch Correctness
-status: archived
-last_updated: "2026-10-15T23:59:00.000Z"
+milestone: v6.0
+milestone_name: Phase 12.0 Production Completeness & Business Workflow Integrity
+status: in-progress
+last_updated: "2026-10-16T12:05:00.000Z"
 progress:
   total_phases: 4
-  completed_phases: 4
+  completed_phases: 0
   total_plans: 4
-  completed_plans: 4
-  percent: 100
+  completed_plans: 0
+  percent: 0
 ---
 
 # NKC IMS - State
 
 ## Project Reference
-See: `.planning/PROJECT.md` (updated 2026-10-15)
+See: `.planning/PROJECT.md` (updated 2026-10-16)
 
 **Core value:** Multi-branch, multi-tenant coaching institute management system with strict CASL branch isolation, integer currency, zero-downtime operations, and verified zero regressions.  
-**Current focus:** Milestone v5.0 archived. Await next milestone initialization (`/gsd-new-milestone`).
+**Current focus:** Milestone v6.0 initialized. Awaiting user review and approval before planning Phase 12.0.1.
 
-## Milestone v5.0 Summary
-- **Status**: Archived & Shipped (100% complete, 4/4 phases).
-- **Phases Delivered**:
-  - `11.0.1`: WebSocket Security & Fastify HttpOnly-Cookie Authentication (`STUB-006`) (RFC-compliant Fastify cookie handshake, zero fallback invariant, close code `4001` rejection in namespace middleware, private user & tenant room authorization).
-  - `11.0.2`: SuperAdmin Active-Branch Isolation & Tenancy Context (`GAP-006`) (Authoritative candidate aggregation, zero silent conflict rejection, UUID/DB validation, non-superadmin 403 Forbidden, `tenantAls` RLS binding, `@AllowGlobalBranchAccess()` allowlist, SSR-safe `getQueryClient()` with cache eviction on branch switch).
-  - `11.0.3`: Student Lifecycle Integrity, Dedicated Endpoints & Guardian Upserts (`BUG-006`) (Dedicated batch transfer with cross-branch validation and timestamp preservation, dedicated status transitions with non-destructive cascades and safe re-admission, financial record immutability, decoupled fee-reminder cancellation with worker pre-dispatch check, in-place guardian upsert preserving UUIDs).
-  - `11.0.4`: End-to-End Verification & Zero-Regression Safety (Dedicated idempotent E2E fixtures on `nkc_test`, 3 dedicated Playwright specs, 78/78 backend unit/integration tests passing, 0 TypeScript errors, 15/15 Playwright E2E tests passing).
+## Active Milestone v6.0 Overview
+- **Phase 12.0.1 (Security, PII Protection & Global Role Route Authorization)**: PENDING
+  - Scope: CASL authorization on `GET /privacy/export/:studentId`, refactor invalid `findUnique` on composite `(id, branchId)` to `findFirst({ where: { id, branchId, deletedAt: null } })` in privacy and exams services, `@AllowGlobalBranchAccess()` on `GET /users/roles`, and atomic `users.last_login_at` update on successful authentication.
+- **Phase 12.0.2 (Attendance Workflow Integrity & Absent Alert Coupling - STUB-005)**: PENDING
+  - Scope: Connect committed `ABSENT` attendance records in `markBulkAttendance` to the BullMQ `attendance-alerts` queue with branch-scoped jobs, primary/secondary guardian resolution with phone validation, multi-session date deduplication, and truthful delivery status recording in `AttendanceAlertsProcessor`.
+- **Phase 12.0.3 (Financial Integrity, Boarding Fees & Report-Card PDF Scoping - GAP-003)**: PENDING
+  - Scope: Automatically calculate and generate integer paise installments for hostel and mess fees when students are enrolled with `isHosteler: true` using `branch.hostelFee` and `branch.messFee`. Preserve historical ledger immutability and prevent duplicate charges on updates or transfers. Verify and enforce branch-scoped `findFirst` queries and resilient R2 presigned URL handling in `generateReportCardPdf`.
+- **Phase 12.0.4 (Conditional SMS Architecture & End-to-End Zero Regression - STUB-002)**: PENDING
+  - Scope: Pluggable SMS provider interface with strict phone number normalization (E.164 / Indian 10-digit mobile validation) and an explicitly labeled `MockSmsProvider` adapter for development/test environments, keeping live telecom dispatch conditional upon provider credentials. Add `**/*.spec.ts` exclusion to backend `tsconfig.json`. Execute the complete regression quality gate: retaining all 78 baseline backend tests plus new unit tests, 0 frontend/backend TypeScript errors, and all 15 Playwright E2E tests passing.
 
 ## Next Steps
-Milestone v5.0 is formally closed and archived. Await next milestone initialization via `/gsd-new-milestone`.
+Review and approve the Milestone v6.0 initialization, then proceed with `/gsd-plan-phase 12.0.1`.

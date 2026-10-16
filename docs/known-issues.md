@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-10-15
+> Last verified against codebase: 2026-10-16
 > Update this file when: a bug is fixed (mark it fixed + date), a new bug is found, or a stub is completed.
 
 # NKC IMS — Known Issues & Gaps
@@ -140,14 +140,19 @@
 - **Verification:** Unit tests in `reports.service.spec.ts` verify cache HITs bypass Prisma, cache MISSes serialize with 900s TTL, branch keys remain isolated, and cursor scans iterate cleanly to completion.
 
 ### GAP-002 — `GET /operations/batches` has write side effects
-- **File:** `apps/backend/src/modules/operations/operations.service.ts`
-- **Detail:** Calling `GET /operations/batches?branchId=<id>` auto-creates any missing standard batches. This is a non-idempotent GET — calling it multiple times is safe (idempotent in outcome), but the side effect on a GET is architecturally unusual and may cause surprises in tests or monitoring.
+- **Status:** FIXED 2026-10-16
+- **File:** `apps/backend/src/modules/operations/operations.controller.ts`
+- **Detail:** Previously, calling `GET /operations/batches` auto-created missing batches as a side effect. This was decoupled: `GET /operations/batches` now executes purely as a read query via `prisma.batch.findMany`, while explicit batch initialization is encapsulated under `POST /operations/batches/init`.
+- **Verification:** Verified in `operations.controller.ts` (L58-77); `getBatches` contains no write operations.
 
 ### GAP-003 — Hostel/mess fees are informational only
 - **Detail:** `branches.hostel_fee` and `branches.mess_fee` are stored on the Branch model but are never automatically included in student installment calculations. They appear to be for display/reference only.
 
 ### GAP-004 — No global Prisma error filter
-- **Detail:** Only Prisma error codes `P2034` (serialization failure) and `P2002` (unique violation) are explicitly caught in the payment service. Other Prisma runtime errors bubble up as raw 500 responses without structured error messages.
+- **Status:** FIXED 2026-10-15
+- **File:** `apps/backend/src/common/filters/all-exceptions.filter.ts`, `apps/backend/src/main.ts`
+- **Detail:** Resolved in Milestone v4.0 (Phase 10.0.1). A centralized global `AllExceptionsFilter` catches all Prisma exceptions, mapping `P2002` (Conflict), `P2025` (Not Found), `P2003` (Bad Request), `P2034` (Conflict / Serializable retry), and `PrismaClientValidationError` (Bad Request), while sanitizing unhandled 500 exceptions in production.
+- **Verification:** Verified via `AllExceptionsFilter` implementation and registration in `main.ts`.
 
 ### GAP-005 — Batch sort order in auto-creation relies on JS array ordering
 - **Detail:** The standard batch order (`7th, 8th, 9th, 10th, 11th, 12th, NEET, JEE`) is defined in a JS array and used to sort the response, not enforced at DB level. Adding non-standard batches may cause ordering surprises.

@@ -36,4 +36,4 @@ For deep documentation, refer to the `docs/` folder, specifically `docs/brain.md
 </details>
 
 ## Next Milestone Goals
-- Plan the next milestone via `/gsd-new-milestone`.
+- **v6.0 (Phase 12.0 Production Completeness & Business Workflow Integrity)**: Deliver enterprise-grade security and tenant correctness (CASL protection on student PII export, invalid Prisma findUnique queries refactored to findFirst, SuperAdmin global access for system roles, atomic last-login tracking), attendance workflow integrity (committed ABSENT attendance record alert dispatch via BullMQ, guardian resolution, multi-session deduplication, truthful delivery statuses), financial integrity (hostel/mess boarding fee installment calculation in integer paise, report-card PDF multi-tenant scoping and R2 signing resilience), conditional SMS readiness (pluggable provider architecture with explicit mock adapter), and full regression verification retaining 78+ backend tests, 0 TypeScript errors, and 15+ Playwright E2E tests across 9 suites.
