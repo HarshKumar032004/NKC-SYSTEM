@@ -46,7 +46,7 @@
          2. Apply phone normalization and primary-phone deduplication (only the primary guardian is retained if multiple guardians share the same normalized phone number).
          3. For each eligible guardian, query `Notification` for this `branchId`, `guardian.id`, and `metadata.date === date`:
             - **COVERED**: Has `status: 'SENT'` with `metadata.deliveryStatus === 'SIMULATED'` (mock dispatch), `status: 'DELIVERED'` (handset receipt), or a verified active in-flight `QUEUED` job.
-            - **PERMANENT_FAILURE (SUPPRESSED PERMANENTLY)**: Has `status: 'FAILED'` with `metadata.failureType === 'DEFINITIVE_REJECTION'` (or `metadata.isAmbiguous === false`). These failures (such as invalid phone number format, non-WhatsApp recipient, 4xx template rejection) cannot be resolved by re-sending. Automated reconciliation and BullMQ **must never** re-enqueue or re-dispatch to these records unless an explicit administrative data/configuration correction workflow permits it!
+            - **PERMANENT_FAILURE (SUPPRESSED PERMANENTLY)**: Has `status: 'FAILED'` with `metadata.failureType === 'DEFINITIVE_REJECTION'` (or `metadata.canRetry === false`). These failures (such as invalid phone number format, non-WhatsApp recipient, 4xx template rejection) cannot be resolved by re-sending. In Phase 12.0.2, automated scheduled reconciliation, administrative reconciliation (`POST /attendance/reconcile-alerts`), and BullMQ **strictly and unconditionally suppress** these records. Retroactive re-authorization of permanently rejected alerts for the same historical absence date is explicitly deferred to a future phase.
             - **EXHAUSTED (SUPPRESSED AT CAP)**: Has `status: 'FAILED'` with `(metadata.attemptsMade ?? 0) >= MAX_ALERT_ATTEMPTS` (where `MAX_ALERT_ATTEMPTS = 3`). The single cumulative retry budget has been exhausted for this absence date; reconciliation will not re-enqueue.
             - **UNCOVERED (RETRYABLE)**: Has no notification record, a stale `QUEUED` record without an active BullMQ job, or an ambiguous/transient failure (`metadata.failureType === 'AMBIGUOUS_TIMEOUT'` or `'UNCLASSIFIED_FAILURE'`) whose attempt count is below the cap: `(metadata.attemptsMade ?? 0) < MAX_ALERT_ATTEMPTS`.
          4. **Coverage & Enqueue Invariant**:
@@ -182,7 +182,7 @@
        1. `status === 'SENT'` AND `metadata.deliveryStatus === 'SIMULATED'` (successful mock/simulation delivery).
        2. `status === 'DELIVERED'` (handset delivery receipt confirmed by webhook or historical data).
      - **Permanent / Exhausted Suppression (Suppress External Dispatch)**:
-       1. `status === 'FAILED'` AND `metadata.failureType === 'DEFINITIVE_REJECTION'` (definitive rejection; permanently suppressed unless administrative correction resets it).
+       1. `status === 'FAILED'` AND `metadata.failureType === 'DEFINITIVE_REJECTION'` (definitive rejection; permanently suppressed across all triggers in Phase 12.0.2; retroactive correction workflow deferred).
        2. `status === 'FAILED'` AND `(metadata.attemptsMade ?? 0) >= MAX_ALERT_ATTEMPTS` (retry budget exhausted).
      - **Retriable / Non-Suppressive Statuses (Must Proceed to Dispatch)**:
        1. `status === 'FAILED'` with `metadata.failureType === 'AMBIGUOUS_TIMEOUT'` or `'UNCLASSIFIED_FAILURE'` AND `(metadata.attemptsMade ?? 0) < MAX_ALERT_ATTEMPTS` (transient failure within retry budget).
@@ -338,7 +338,7 @@
        - *Dispatch Rule*: Must **never** be dispatched again by BullMQ retries or scheduled reconciliation.
        - *Processor Action*: Records `status: 'FAILED'`, `metadata.failureType = 'DEFINITIVE_REJECTION'`, `metadata.canRetry = false`. If all failed recipients of a student are definitive rejections, the processor does **not** throw to BullMQ, avoiding futile retry loops.
        - *Reconciliation Action*: Treated as `PERMANENT_FAILURE`. Reconciliation **never** re-enqueues these records, eliminating infinite cron loops.
-       - *Explicit Correction Workflow*: Re-dispatching to a previously rejected recipient requires an explicit administrative action: staff must correct the guardian's phone number or template via student management and trigger reconciliation with an administrative override or on subsequent attendance dates. Automated scheduled runs strictly suppress it.
+       - *Explicit Deferral of Correction & Override Workflow*: In Phase 12.0.2, definitive rejections are strictly suppressed across BullMQ retries, scheduled reconciliation (`@Cron('0 15,18 * * *')`), and administrative reconciliation (`POST /attendance/reconcile-alerts`). Neither scheduled nor administrative reconciliation supports an override in this phase. Correcting the guardian's phone number or template configuration in Student Management applies to future attendance dates. Re-authorizing an alert for the same historical absence date requires an explicit administrative override action (e.g. an administrative endpoint or parameter to reset or archive the prior `DEFINITIVE_REJECTION` notification), which is explicitly deferred to a future phase.
     2. **Ambiguous Transport Timeout (`AMBIGUOUS_TIMEOUT`, `canRetry: true`, `isAmbiguous: true`)**:
        - *Semantics*: Connection timed out or dropped after request transmission.
        - *Dispatch Rule*: Allowed to retry within the single retry budget.
@@ -351,19 +351,40 @@
        - *Processor Action*: Treated as transient for retry purposes (throws error to BullMQ to allow recovery within the retry budget).
        - *Reconciliation Action*: Eligible for bounded retry if `metadata.attemptsMade < MAX_ALERT_ATTEMPTS`. If all attempts fail, marked as `EXHAUSTED` and logged with `[UNCLASSIFIED_ALERT_FAILURE]` for administrative review.
 
-- **The Single Unified Retry Budget Policy**:
+- **The Single Unified Retry Budget Policy & Concurrency-Safe Attempt Reservation**:
   - **Single Attempt Cap**: `MAX_ALERT_ATTEMPTS = 3` total attempts per guardian per absence date across both BullMQ retries and scheduled reconciliation.
   - **Authoritative Counter**: `Notification.metadata.attemptsMade` in PostgreSQL.
-  - **Increment Rule**: Increments **strictly when** `AttendanceAlertsProcessor` invokes `whatsappProvider.send()` for that specific guardian:
-    `const currentAttempts = (existingNotification?.metadata?.attemptsMade ?? 0) + 1;`
-    If a guardian is skipped (already delivered, permanently rejected, or already at the cap), `attemptsMade` is **not** incremented.
+  - **Vulnerability of Non-Atomic Increment**: Under concurrent processor executions (e.g. BullMQ worker stall/reassignment, or reconciliation re-enqueue while an earlier job was delayed), reading `existingNotification.metadata.attemptsMade` and later updating after dispatch creates a classic read-modify-write race. Two concurrent workers could both observe `attemptsMade = 2`, both invoke `whatsappProvider.send()`, and both persist `attemptsMade = 3`, resulting in 4 dispatches and breaching the cap!
+  - **Concurrency-Safe Atomic Reservation via PostgreSQL Advisory Lock**:
+    To guarantee that the maximum of 3 provider invocations per guardian per absence date cannot be exceeded under concurrent execution, the processor reserves an attempt atomically in PostgreSQL before invoking the external provider:
+    1. *Atomic Lock & Reservation Transaction*:
+       Within `this.prisma.$transaction(async (tx) => { ... })`:
+       - Acquire a transaction-scoped advisory lock on the 64-bit pair `(hashtext(branchId), hashtext(guardianId:date))`:
+         `await tx.$executeRaw\`SELECT pg_advisory_xact_lock(hashtext(${branchId}), hashtext(${guardian.id || ':' || date}))\`;`
+         This strictly serializes attempt reservation for this specific guardian and date within this branch. The advisory lock releases automatically upon transaction commit or rollback.
+       - Query current `Notification` for `(branchId, recipientId, date)`.
+       - Evaluate delivery and attempt state:
+         - If already delivered (`status === 'DELIVERED'` or `status === 'SENT'` with `metadata.deliveryStatus === 'SIMULATED'`), abort with `{ canDispatch: false, reason: 'ALREADY_DELIVERED' }`.
+         - If permanently rejected (`metadata.failureType === 'DEFINITIVE_REJECTION'`), abort with `{ canDispatch: false, reason: 'DEFINITIVE_REJECTION' }`.
+         - If cumulative `(metadata.attemptsMade ?? 0) >= MAX_ALERT_ATTEMPTS (3)`, abort with `{ canDispatch: false, reason: 'CAP_EXHAUSTED' }`.
+       - *Reserve Attempt*:
+         Increment `reservedAttempts = (metadata.attemptsMade ?? 0) + 1`.
+         If an existing record exists, update in-place: `status = 'QUEUED'`, `metadata.attemptsMade = reservedAttempts`, `metadata.lastAttemptAt = new Date().toISOString()`, `metadata.isReserved = true`.
+         If no record exists, create: `status = 'QUEUED'`, `metadata.attemptsMade = reservedAttempts`, `metadata.lastAttemptAt = new Date().toISOString()`, `metadata.isReserved = true`.
+       - Commit transaction.
+    2. *Outside the Transaction*:
+       - If `canDispatch === true`: Invoke `whatsappProvider.send()` outside the database transaction (preventing database connection pool starvation during external HTTP I/O). Resolve the outcome via `resolveProviderOutcome` and update the reserved notification record with the final outcome (`SENT` + `SIMULATED`, or `FAILED` with `failureType`).
+       - If `canDispatch === false`: Cleanly skip provider dispatch (0 provider calls).
+  - **Enforcement Under Concurrency**:
+    If Worker 1 and Worker 2 run concurrently at `attemptsMade = 2`:
+    - Worker 1 acquires the advisory lock, sees 2, commits `attemptsMade = 3`.
+    - Worker 2 waits on the advisory lock. Upon lock acquisition, Worker 2 reads `attemptsMade = 3`, detects cap exhaustion, and immediately aborts dispatch without invoking the provider. Total provider invocations = exactly 3, never 4.
   - **Relationship to BullMQ `job.attemptsMade`**:
-    BullMQ's `job.attemptsMade` tracks student-level job attempts in Redis, which can reset if jobs are re-enqueued. `Notification.metadata.attemptsMade` tracks cumulative per-guardian dispatches in PostgreSQL.
-  - **Enforcement at the Cap**:
-    1. *In Processor*: Before invoking `whatsappProvider.send()`, the worker checks `(existingNotification?.metadata?.attemptsMade ?? 0) >= MAX_ALERT_ATTEMPTS`. If reached, dispatch is skipped (0 provider calls).
-    2. *In Reconciliation*: Before re-enqueuing, reconciliation checks `(existingNotification?.metadata?.attemptsMade ?? 0) >= MAX_ALERT_ATTEMPTS`. If reached, the recipient is treated as `EXHAUSTED` and the student is not re-enqueued.
-    3. *State at Cap*: Suppressed at cap (`>= 3`); eligible below cap (`< 3`). Definitive rejections suppressed permanently regardless of attempt count.
-  - **Zero Database Schema Migrations**: All attempt tracking and classification flags are stored within PostgreSQL JSONB `metadata` on the existing `Notification` model.
+    BullMQ's `job.attemptsMade` tracks student-level job attempts in Redis, which reset when jobs are re-enqueued. PostgreSQL `Notification.metadata.attemptsMade` tracks cumulative per-guardian dispatches.
+  - **Enforcement in Reconciliation**:
+    Before re-enqueuing, reconciliation checks `(existingNotification?.metadata?.attemptsMade ?? 0) >= MAX_ALERT_ATTEMPTS`. If reached, the recipient is treated as `EXHAUSTED` and suppressed from re-enqueueing.
+  - **Zero Database Schema Migrations & Invariants Preserved**:
+    PostgreSQL native advisory locks (`pg_advisory_xact_lock`) require zero schema migrations. Multi-tenancy branch isolation is preserved (`branchId` hashed into lock key and scoped in queries). The documented Redis TOCTOU limitation for reconciliation is preserved without change (reconciliation queue mutations acknowledge the TOCTOU window, while processor attempt caps are enforced by PostgreSQL ACID serialization).
 
 - **Per-Recipient Retry Safety**:
   - A single student-level BullMQ job safely coordinates dispatch to all guardians of that student:
@@ -444,9 +465,9 @@
      2. **Unclassified exception outcome**: Unexpected runtime error (e.g. TypeError, HTTP 500) creates notification with `status: 'FAILED'`, `metadata.failureType = 'UNCLASSIFIED_FAILURE'`, `metadata.isAmbiguous = true`, and `metadata.isUnclassified = true`, permitting retry.
      3. **Ambiguous timeout outcome**: Provider timeout exception creates notification with `status: 'FAILED'`, `metadata.failureType = 'AMBIGUOUS_TIMEOUT'`, and `metadata.isAmbiguous = true`, allowing subsequent retry.
      4. **Definitive rejection outcome**: Provider 4xx error or false response creates notification with `status: 'FAILED'`, `metadata.failureType = 'DEFINITIVE_REJECTION'`, and `metadata.canRetry = false`.
-     5. **Permanent rejection skipping**: Prior `DEFINITIVE_REJECTION` record skips provider dispatch on subsequent job attempts (0 provider calls).
+     5. **Permanent rejection skipping**: Prior `DEFINITIVE_REJECTION` record skips provider dispatch on subsequent job attempts (0 provider calls; strictly suppressed across all triggers in Phase 12.0.2).
      6. **Non-blocking definitive rejection**: Job does not re-throw error to BullMQ if all failed recipients are definitive rejections, avoiding fruitless BullMQ retry loops.
-     7. **One retry budget enforcement**: When a guardian has `metadata.attemptsMade === 3`, processor skips dispatch for that guardian even if the BullMQ job is retried.
+     7. **Concurrency-safe retry cap reservation**: When concurrent processor executions attempt to dispatch for a guardian with `attemptsMade = 2`, transaction-level advisory locking serializes reservation so only the first execution reserves attempt 3 and invokes the provider, while the second detects `attemptsMade >= 3` and skips dispatch (total provider calls = 1, cumulative attempts = 3).
      8. **failed-notification transient retry**: Prior `AMBIGUOUS_TIMEOUT` with attempts < 3 does not suppress retry; updates status upon success.
      9. **queued-notification handling**: Prior `QUEUED` record does not suppress dispatch attempt; updates to `SENT` upon success.
      10. **already-delivered recipient skipping**: `SIMULATED` or `DELIVERED` record skips provider dispatch (0 provider calls).
