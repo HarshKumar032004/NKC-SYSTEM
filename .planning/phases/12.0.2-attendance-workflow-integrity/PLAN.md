@@ -41,13 +41,14 @@
     1. Resolve student's guardians ordered by `isPrimary: desc`, `createdAt: asc`.
     2. Normalize phone numbers and apply primary-phone deduplication (if multiple guardians share the same normalized phone, only the primary guardian is retained).
     3. For each eligible guardian, query `Notification` for `(branchId, recipientId, date)`:
-       - Guardian is **COVERED** if notification has `status: 'SENT'` with `metadata.deliveryStatus === 'SIMULATED'` or `metadata.deliveryStatus === 'GATEWAY_ACCEPTED'`, `status: 'DELIVERED'`, or a verified active in-flight `QUEUED` job.
-       - Guardian is **PERMANENT_FAILURE (SUPPRESSED FROM RECONCILIATION)** if notification has `status: 'FAILED'` with `metadata.failureType === 'DEFINITIVE_REJECTION'` (or `metadata.isAmbiguous === false`). These failures (such as invalid phone number format, non-WhatsApp recipient, 4xx template rejection) cannot be resolved by re-sending. Reconciliation **must never** re-enqueue these records, preventing infinite daily re-enqueue loops!
-       - Guardian is **UNCOVERED (RETRYABLE)** if no notification exists, if a stale `QUEUED` notification exists without an active BullMQ job, or if an ambiguous/transient failure exists (`status: 'FAILED'` with `metadata.failureType === 'AMBIGUOUS_TIMEOUT'` / `metadata.isAmbiguous === true`) whose total attempts have not exceeded the reconciliation retry budget (`metadata.attemptsMade < 3`).
+       - Guardian is **COVERED** if notification has `status: 'SENT'` with `metadata.deliveryStatus === 'SIMULATED'`, `status: 'DELIVERED'`, or a verified active in-flight `QUEUED` job.
+       - Guardian is **PERMANENT_FAILURE (SUPPRESSED PERMANENTLY)** if notification has `status: 'FAILED'` with `metadata.failureType === 'DEFINITIVE_REJECTION'` (or `metadata.isAmbiguous === false`). These failures (such as invalid phone number format, non-WhatsApp recipient, 4xx template rejection) cannot be resolved by re-sending. Automated reconciliation and BullMQ **must never** re-enqueue or re-dispatch to these records unless an explicit administrative data/configuration correction workflow permits it!
+       - Guardian is **EXHAUSTED (SUPPRESSED AT CAP)** if notification has `status: 'FAILED'` with `(metadata.attemptsMade ?? 0) >= MAX_ALERT_ATTEMPTS` (where `MAX_ALERT_ATTEMPTS = 3`). The single cumulative retry budget has been exhausted for this absence date; reconciliation will not re-enqueue.
+       - Guardian is **UNCOVERED (RETRYABLE)** if no notification exists, if a stale `QUEUED` notification exists without an active BullMQ job, or if an ambiguous/transient failure exists (`metadata.failureType === 'AMBIGUOUS_TIMEOUT'` or `'UNCLASSIFIED_FAILURE'`) whose attempt count is below the cap: `(metadata.attemptsMade ?? 0) < MAX_ALERT_ATTEMPTS`.
     4. **Coverage & Enqueue Invariant**:
        - One guardian's successful delivery must **never** suppress alerts for another guardian whose delivery failed or never occurred.
        - If **at least one eligible guardian is uncovered (retryable)**, the student requires an alert job!
-       - If all eligible guardians are either covered or in permanent failure, the student is skipped (counted in metrics).
+       - If all eligible guardians are covered, permanently rejected, or exhausted, the student is skipped (counted in metrics).
   - *Student-Level Job Coordination*:
     One student-level deterministic BullMQ job safely coordinates delivery to all uncovered guardians of that student. In `AttendanceAlertsProcessor`, each guardian is independently checked against PostgreSQL: already-accepted guardians are skipped (0 provider calls), and failed or uncovered guardians are dispatched to.
   - *Per-Student Enqueue Error Resilience*:
@@ -125,14 +126,17 @@
   - Strip whitespace, dashes, and invalid characters from `guardian.phone` (keeping leading `+`). Verify length >= 10.
   - Prioritize primary guardians (`isPrimary: desc`). Track seen normalized phone numbers in a `Set<string>`.
   - If multiple guardians share the same phone number, only the primary guardian receives the message.
-- **Deduplication Correctness — Precise Status Rules**:
+- **Deduplication Correctness — Precise Status & Attempt Rules**:
   - *Statuses counting as Successful Deduplication (Suppress External Dispatch)*:
     1. `status === 'SENT'` AND `metadata.deliveryStatus === 'SIMULATED'` (successful mock/simulation delivery).
-    2. `status === 'SENT'` AND `metadata.deliveryStatus === 'GATEWAY_ACCEPTED'` (real provider API confirmed acceptance).
-    3. `status === 'DELIVERED'` (handset delivery receipt confirmed by webhook or historical data).
+    2. `status === 'DELIVERED'` (handset delivery receipt confirmed by webhook or historical data).
+  - *Statuses counting as Permanent / Exhausted Suppression (Suppress External Dispatch)*:
+    1. `status === 'FAILED'` AND `metadata.failureType === 'DEFINITIVE_REJECTION'` (definitive rejection; permanently suppressed unless administrative correction workflow resets it).
+    2. `status === 'FAILED'` AND `(metadata.attemptsMade ?? 0) >= MAX_ALERT_ATTEMPTS` (cumulative retry budget exhausted).
   - *Statuses that DO NOT suppress retry (Must Proceed to Dispatch)*:
-    1. `status === 'FAILED'` (prior attempt failed or experienced an ambiguous timeout).
-    2. `status === 'QUEUED'` (job is waiting/unprocessed; delivery has not completed).
+    1. `status === 'FAILED'` with `metadata.failureType === 'AMBIGUOUS_TIMEOUT'` or `'UNCLASSIFIED_FAILURE'` AND `(metadata.attemptsMade ?? 0) < MAX_ALERT_ATTEMPTS` (transient failure below cap).
+    2. `status === 'QUEUED'` (stale record without active job; delivery not completed).
+    3. No prior notification record exists for this guardian on this date.
   - *Deduplication Query*:
     ```typescript
     const successfulDelivery = await this.prisma.notification.findFirst({
@@ -148,19 +152,14 @@
           {
             AND: [
               { status: 'SENT' },
-              {
-                OR: [
-                  { metadata: { path: ['deliveryStatus'], equals: 'SIMULATED' } },
-                  { metadata: { path: ['deliveryStatus'], equals: 'GATEWAY_ACCEPTED' } },
-                ],
-              },
+              { metadata: { path: ['deliveryStatus'], equals: 'SIMULATED' } },
             ],
           },
         ],
       },
     });
     ```
-    If `successfulDelivery` exists, skip external dispatch. If `null`, proceed with delivery attempt even if a `FAILED` or `QUEUED` notification exists for that guardian on that date.
+    If `successfulDelivery` exists, skip external dispatch. If `null`, check suppression flags: if permanently rejected or attempts $\ge 3$, skip; otherwise, proceed with delivery attempt.
 
 ---
 
@@ -168,99 +167,174 @@
 - **Verification of Actual WhatsApp Adapter in Codebase**:
   - `WhatsAppProvider` in `apps/backend/src/modules/notifications/providers/whatsapp.provider.ts` is strictly an **in-memory mock/placeholder adapter**.
   - Its `send(payload)` method returns `Promise<boolean>`: it logs messages to `Logger` and returns `true`. No external HTTP requests are made, and no live credentials exist in `env.schema.ts`.
-  - **Explicit, Type-Safe Provider Outcome Contract**:
-    The processor resolves provider execution outcomes via an explicit, type-safe contract:
+  - **Explicit, Type-Safe Discriminated Union (`ProviderOutcome`)**:
+    The processor resolves provider execution outcomes via a genuinely type-safe discriminated union:
     ```typescript
-    export type DeliveryStatusType = 'SIMULATED' | 'GATEWAY_ACCEPTED';
-    export type FailureType = 'DEFINITIVE_REJECTION' | 'AMBIGUOUS_TIMEOUT';
+    export type ProviderOutcome =
+      | {
+          outcome: 'SUCCESS';
+          deliveryStatus: 'SIMULATED';
+          isSimulated: true;
+          messageId?: string;
+        }
+      | {
+          outcome: 'DEFINITIVE_REJECTION';
+          failureType: 'DEFINITIVE_REJECTION';
+          isAmbiguous: false;
+          canRetry: false;
+          error: string;
+        }
+      | {
+          outcome: 'AMBIGUOUS_TIMEOUT';
+          failureType: 'AMBIGUOUS_TIMEOUT';
+          isAmbiguous: true;
+          canRetry: true;
+          error: string;
+        }
+      | {
+          outcome: 'UNCLASSIFIED_FAILURE';
+          failureType: 'UNCLASSIFIED_FAILURE';
+          isAmbiguous: true;
+          canRetry: true;
+          isUnclassified: true;
+          error: string;
+        };
+    ```
+  - **Typed Outcome Resolver (`resolveProviderOutcome`)**:
+    Compatible with existing `WhatsAppProvider.send(): Promise<boolean>` and error boundaries:
+    ```typescript
+    export function resolveProviderOutcome(
+      sendResult: boolean | null | undefined,
+      thrownError?: any
+    ): ProviderOutcome {
+      if (!thrownError) {
+        if (sendResult === true) {
+          return {
+            outcome: 'SUCCESS',
+            deliveryStatus: 'SIMULATED',
+            isSimulated: true,
+          };
+        }
+        return {
+          outcome: 'DEFINITIVE_REJECTION',
+          failureType: 'DEFINITIVE_REJECTION',
+          isAmbiguous: false,
+          canRetry: false,
+          error: 'Provider returned false',
+        };
+      }
 
-    export interface ProviderOutcome {
-      success: boolean;
-      deliveryStatus?: DeliveryStatusType;
-      isSimulated?: boolean;
-      messageId?: string;
-      failureType?: FailureType;
-      isAmbiguous?: boolean;
-      error?: string;
+      const errMsg = thrownError?.message || String(thrownError);
+      const code = thrownError?.code || thrownError?.name || '';
+      const status = thrownError?.status || thrownError?.response?.status;
+
+      // 1. Ambiguous transport/socket timeouts:
+      if (
+        code === 'ECONNABORTED' ||
+        code === 'ETIMEDOUT' ||
+        code === 'ECONNRESET' ||
+        code === 'TimeoutError' ||
+        errMsg.toLowerCase().includes('timeout') ||
+        errMsg.toLowerCase().includes('socket hang up') ||
+        status === 504 ||
+        status === 502
+      ) {
+        return {
+          outcome: 'AMBIGUOUS_TIMEOUT',
+          failureType: 'AMBIGUOUS_TIMEOUT',
+          isAmbiguous: true,
+          canRetry: true,
+          error: errMsg,
+        };
+      }
+
+      // 2. Definitive rejections (HTTP 4xx or invalid phone format):
+      if (
+        (typeof status === 'number' && status >= 400 && status < 500) ||
+        errMsg.toLowerCase().includes('invalid phone') ||
+        errMsg.toLowerCase().includes('invalid recipient') ||
+        errMsg.toLowerCase().includes('template')
+      ) {
+        return {
+          outcome: 'DEFINITIVE_REJECTION',
+          failureType: 'DEFINITIVE_REJECTION',
+          isAmbiguous: false,
+          canRetry: false,
+          error: errMsg,
+        };
+      }
+
+      // 3. Unclassified exceptions (unexpected server/runtime error):
+      return {
+        outcome: 'UNCLASSIFIED_FAILURE',
+        failureType: 'UNCLASSIFIED_FAILURE',
+        isAmbiguous: true,
+        canRetry: true,
+        isUnclassified: true,
+        error: errMsg,
+      };
     }
     ```
-    - **Current Implementation (Placeholder Truthfulness)**:
-      Since `WhatsAppProvider` returns `Promise<boolean>`, `AttendanceAlertsProcessor` resolves its outcome as:
-      - `send()` returns `true`:
-        - Database `status`: **`SENT`**.
-        - `metadata.deliveryStatus`: **`'SIMULATED'`**.
-        - `metadata.isSimulated`: **`true`**.
-        - **Strict Invariant**: A mock or placeholder dispatch must **never** be recorded as `GATEWAY_ACCEPTED` or `DELIVERED`.
-      - `send()` returns `false`:
-        - Database `status`: `FAILED`.
-        - `metadata.deliveryStatus`: `'FAILED'`.
-        - `metadata.failureType`: `'DEFINITIVE_REJECTION'`.
-        - `metadata.isAmbiguous`: `false`.
-    - **Future Live-Provider Integration (Outside Phase 12.0.2 Scope)**:
-      - A live adapter (e.g. Meta Cloud API or Gupshup HTTP integration) is **not** implemented in this phase.
-      - In a future phase, a live adapter can implement `NotificationProvider` returning a rich outcome: `{ success: true, deliveryStatus: 'GATEWAY_ACCEPTED', isSimulated: false, messageId: '...' }`.
-      - When that future integration occurs, HTTP 200/201 will be recorded as `SENT` with `metadata.deliveryStatus = 'GATEWAY_ACCEPTED'`, confirming gateway acceptance only without claiming handset delivery.
-      - **Handset Delivery Confirmation (`DELIVERED`)**: Handset receipt confirmation is strictly deferred to when an asynchronous delivery-receipt (DLR) webhook callback consumer is introduced. Without a verified webhook, `DELIVERED` must **never** be written to database records.
-      - Tests in Phase 12.0.2 verify active mock simulation and outcome contract parsing; they do **not** claim to prove a live adapter integration that is not implemented.
+  - **Placeholder Truthfulness**:
+    - Current placeholder mock success is recorded strictly as `status: 'SENT'` with `metadata.deliveryStatus = 'SIMULATED'` and `metadata.isSimulated = true`.
+    - No live provider integration is implemented or implied. Handset delivery confirmation (`DELIVERED`) is never claimed without an asynchronous verified delivery-receipt (DLR) webhook callback consumer.
 
-- **Permanent Failure Retry Policy vs. Ambiguous Timeouts**:
-  - In distributed messaging, provider failures fall into two distinct classes that require distinct retry semantics:
-    1. **Definitive Rejection (`failureType: 'DEFINITIVE_REJECTION'`, `isAmbiguous: false`)**:
-       - *Causes*: HTTP 4xx (400 Bad Request, 404 Invalid Template, 422 Invalid Phone Number), malformed phone number, non-WhatsApp recipient.
-       - *Semantics*: The provider definitively rejected the request. Handset delivery definitely did not occur, and re-attempting without data correction will fail identically every time.
-       - *Processor Behavior*:
-         - Database `status`: `FAILED`.
-         - `metadata.deliveryStatus`: `'FAILED'`.
-         - `metadata.failureType`: `'DEFINITIVE_REJECTION'`.
-         - `metadata.isAmbiguous`: `false`.
-         - If all failed recipients of a student are definitive rejections, the processor does **not** throw to BullMQ, avoiding futile immediate BullMQ retries on unfixable recipients.
-         - On subsequent job attempts, recipients with existing `DEFINITIVE_REJECTION` are skipped without calling the provider.
-       - *Reconciliation Behavior*:
-         - Scheduled reconciliation (`reconcileAbsentAlerts`) treats recipients with `metadata.failureType === 'DEFINITIVE_REJECTION'` as **TERMINALLY_FAILED**.
-         - It **never** re-enqueues them, eliminating the risk of endless daily cron re-enqueuing loops!
-    2. **Ambiguous Outcome (`failureType: 'AMBIGUOUS_TIMEOUT'`, `isAmbiguous: true`)**:
-       - *Causes*: Network timeout (`ECONNABORTED`, `ETIMEDOUT`, `TimeoutError`), socket hangup (`ECONNRESET`), or HTTP 502/503/504 *after* payload transmission.
-       - *Semantics*: The connection dropped or timed out after bytes left the node. The gateway may have accepted and dispatched the message, but the worker never received the acknowledgment.
-       - *Truthfulness Rule*: The system cannot claim the guardian did not receive the message; `status: 'FAILED'` simply reflects transport failure to obtain an affirmative acknowledgment.
-       - *Processor Behavior*:
-         - Database `status`: `FAILED`.
-         - `metadata.deliveryStatus`: `'FAILED'`.
-         - `metadata.failureType`: `'AMBIGUOUS_TIMEOUT'`.
-         - `metadata.isAmbiguous`: `true`.
-         - `metadata.error`: Provider exception / timeout error message.
-         - Processor throws an error to BullMQ to schedule an automatic exponential backoff retry (up to BullMQ max attempts).
-       - *Reconciliation Behavior*:
-         - Scheduled reconciliation permits bounded re-enqueuing if `metadata.attemptsMade < 3`.
-       - *Residual Duplicate-Message Risk (Explicitly Documented)*:
-         - Because upstream messaging APIs lack transactional HTTP idempotency headers, retrying an ambiguous timeout carries a **residual duplicate-message risk**: if the external gateway accepted the payload during the timeout, the retry will deliver a second message to the guardian.
-         - *Documented Trade-Off*: The system prioritizes alerting parents over zero-duplicate purity (at-least-once delivery). Retrying is necessary to prevent silent permanent loss of critical student absence notifications.
-         - Audit tracking (`attemptsMade`, `lastAttemptAt`, `isAmbiguous`, `failureType`) truthfully documents the retry history in PostgreSQL JSONB metadata with **zero schema migrations**.
+- **Failure Handling Consistency**:
+  Provider outcomes are categorized into three distinct behaviors across recipient dispatch, reconciliation, partial delivery, and tests:
+  1. **Definitive Rejection (`DEFINITIVE_REJECTION`, `canRetry: false`, `isAmbiguous: false`)**:
+     - *Semantics*: Invalid phone format, non-WhatsApp recipient, 4xx template error, or explicit provider false response. Handset delivery definitely did not occur, and re-attempting without data correction will fail identically every time.
+     - *Dispatch Rule*: Must **never** be dispatched again by BullMQ retries or scheduled reconciliation.
+     - *Processor Action*: Records `status: 'FAILED'`, `metadata.failureType = 'DEFINITIVE_REJECTION'`, `metadata.canRetry = false`. If all failed recipients of a student are definitive rejections, the processor does **not** throw to BullMQ, avoiding futile retry loops on unfixable recipients.
+     - *Reconciliation Action*: Treated as `PERMANENT_FAILURE`. Reconciliation **never** re-enqueues these records, eliminating infinite cron loops.
+     - *Explicit Correction Workflow*: Re-dispatching to a previously rejected recipient requires an explicit administrative action: staff must correct the guardian's phone number or template via student management and trigger administrative reconciliation (`POST /attendance/reconcile-alerts`) or wait for subsequent attendance dates. Automated scheduled runs strictly suppress it.
+  2. **Ambiguous Transport Timeout (`AMBIGUOUS_TIMEOUT`, `canRetry: true`, `isAmbiguous: true`)**:
+     - *Semantics*: Connection timed out or dropped after request transmission (`ECONNABORTED`, `ETIMEDOUT`, `ECONNRESET`, 502/504).
+     - *Dispatch Rule*: Allowed to retry within the single unified retry budget.
+     - *Processor Action*: Records `status: 'FAILED'`, `metadata.failureType = 'AMBIGUOUS_TIMEOUT'`, `metadata.isAmbiguous = true`. Throws error to BullMQ to execute exponential backoff retry.
+     - *Reconciliation Action*: Eligible for bounded re-enqueueing if cumulative `metadata.attemptsMade < MAX_ALERT_ATTEMPTS`.
+     - *Residual Duplicate Risk (Documented)*: If the external gateway processed the payload before the timeout, retrying may deliver a duplicate WhatsApp message. This trade-off is accepted to guarantee student absence awareness.
+  3. **Unclassified Failure (`UNCLASSIFIED_FAILURE`, `canRetry: true`, `isAmbiguous: true`, `isUnclassified: true`)**:
+     - *Semantics*: Unexpected runtime exceptions (e.g. HTTP 500, TypeError, JSON parsing error) that are neither an identifiable timeout nor an explicit 4xx rejection.
+     - *Dispatch Rule*: Rather than silently masking the error as an ambiguous timeout or assuming permanent failure, the system explicitly records `metadata.failureType = 'UNCLASSIFIED_FAILURE'` with `metadata.isUnclassified = true`.
+     - *Processor Action*: Treated as transient for retry purposes (throws error to BullMQ to allow recovery within the retry budget).
+     - *Reconciliation Action*: Eligible for bounded retry if `metadata.attemptsMade < MAX_ALERT_ATTEMPTS`. If all attempts fail, marked as `EXHAUSTED` and logged with `[UNCLASSIFIED_ALERT_FAILURE]` for administrative review.
 
-- **Per-Recipient Retry Safety**:
+- **The Single Unified Retry Budget Policy**:
+  - **Single Attempt Cap**: `MAX_ALERT_ATTEMPTS = 3` total attempts per guardian per absence date across both BullMQ retries and scheduled reconciliation.
+  - **Authoritative Counter**: `Notification.metadata.attemptsMade` in PostgreSQL.
+  - **Increment Rule**: Increments **strictly when** `AttendanceAlertsProcessor` invokes `whatsappProvider.send()` for that specific guardian:
+    `const currentAttempts = (existingNotification?.metadata?.attemptsMade ?? 0) + 1;`
+    If a guardian is skipped (already delivered, permanently rejected, or already at the cap), `attemptsMade` is **not** incremented.
+  - **Relationship to BullMQ `job.attemptsMade`**:
+    BullMQ's `job.attemptsMade` tracks student-level job attempts in Redis, which can reset if jobs are re-enqueued. `Notification.metadata.attemptsMade` tracks cumulative per-guardian dispatches in PostgreSQL.
+  - **Enforcement at the Cap**:
+    1. *In Processor*: Before invoking `whatsappProvider.send()`, the worker checks `(existingNotification?.metadata?.attemptsMade ?? 0) >= MAX_ALERT_ATTEMPTS`. If reached, dispatch is skipped (0 provider calls).
+    2. *In Reconciliation*: Before re-enqueuing, reconciliation checks `(existingNotification?.metadata?.attemptsMade ?? 0) >= MAX_ALERT_ATTEMPTS`. If reached, the recipient is treated as `EXHAUSTED` and the student is not re-enqueued.
+    3. *State at Cap*: Suppressed at cap (`>= 3`); eligible below cap (`< 3`). Definitive rejections suppressed permanently regardless of attempt count.
+  - **Zero Database Schema Migrations**: All attempt tracking and classification flags are stored within PostgreSQL JSONB `metadata` on the existing `Notification` model.
+
+- **Per-Recipient Retry Safety & Partial Delivery Handling**:
   - A single student-level BullMQ job safely coordinates dispatch to all guardians of that student:
     - The worker iterates each eligible guardian independently.
-    - For each guardian, checks `successfulDelivery` in PostgreSQL on `date`.
-    - If already delivered or accepted: log skip and continue (0 provider calls).
-    - If uncovered (`null`, `FAILED`, or stale `QUEUED`): attempt WhatsApp dispatch.
-    - Save delivery result (`SENT` + `SIMULATED`, `SENT` + `GATEWAY_ACCEPTED`, or `FAILED`).
-  - **Partial Delivery Handling**:
-    - If Guardian 1 succeeds and Guardian 2 fails on Attempt 1:
+    - For each guardian, checks `successfulDelivery` in PostgreSQL on `date` (`status === 'DELIVERED'` or `status === 'SENT'` with `metadata.deliveryStatus === 'SIMULATED'`).
+    - If already delivered: log skip and continue (0 provider calls).
+    - If permanently rejected (`DEFINITIVE_REJECTION`) or exhausted (`attemptsMade >= 3`): log skip and continue (0 provider calls).
+    - If uncovered (`null`, transient `FAILED` with attempts < 3, or stale `QUEUED`): attempt dispatch, incrementing `attemptsMade`.
+    - Save delivery result (`SENT` + `SIMULATED`, or `FAILED` with classification).
+  - **Partial Delivery Flow**:
+    - If Guardian 1 succeeds (`SIMULATED`) and Guardian 2 experiences an ambiguous timeout on Attempt 1:
       - Guardian 1 notification = `SENT` (`SIMULATED`).
-      - Guardian 2 notification = `FAILED`.
+      - Guardian 2 notification = `FAILED` (`AMBIGUOUS_TIMEOUT`, `attemptsMade: 1`).
       - Processor throws error -> BullMQ schedules Attempt 2.
     - On Attempt 2:
       - Guardian 1 has `SIMULATED` $\rightarrow$ cleanly skipped (0 provider calls).
-      - Guardian 2 has `FAILED` $\rightarrow$ retried! Provider is called.
-      - Guardian 2 succeeds -> notification updated to `SENT` (`SIMULATED`).
+      - Guardian 2 has `AMBIGUOUS_TIMEOUT` and attempts < 3 $\rightarrow$ retried! Provider is called (`attemptsMade: 2`).
+      - Guardian 2 succeeds $\rightarrow$ notification updated to `SENT` (`SIMULATED`).
       - Job completes with 0 errors.
-    - **Decoupled from `attemptsMade`**: The evaluation relies on the per-recipient database state for `(branchId, recipientId, date)`, not solely from `job.attemptsMade`.
-- **Database Schema Constraints & Truthful Statuses**:
-  - PostgreSQL enum `NotificationStatus` is strictly `{ QUEUED, SENT, DELIVERED, FAILED }`.
-  - Zero schema migrations will be executed.
-- **Audit Updating vs Insertion**:
-  - When a retry succeeds, query for any existing notification for `(branchId, recipientId, date)`:
-    - If an existing record is in `FAILED` or `QUEUED` state, update it in-place to `SENT` (`SIMULATED` or `GATEWAY_ACCEPTED`), updating `metadata.attemptsMade`, `metadata.lastAttemptAt`, and clearing/recording errors.
-    - If no record exists, create a new `Notification` record.
+  - **Audit Updating vs Insertion**:
+    - When a retry succeeds, query for any existing notification for `(branchId, recipientId, date)`:
+      - If an existing record is in `FAILED` or `QUEUED` state, update it in-place to `SENT` (`SIMULATED`), updating `metadata.attemptsMade`, `metadata.lastAttemptAt`, and clearing errors.
+      - If no record exists, create a new `Notification` record.
 
 ---
 
@@ -271,10 +345,10 @@
 | `apps/backend/src/modules/attendance/attendance.module.ts` | **MODIFIED** | Register `ScheduleModule` and BullMQ `attendance-alerts` queue with default job options. |
 | `apps/backend/src/modules/attendance/attendance.controller.ts` | **MODIFIED** | Add administrative `POST /attendance/reconcile-alerts` endpoint with `ReconcileAlertsDto` date validation, `@CheckPolicies`, and `@ActiveBranch`. |
 | `apps/backend/src/modules/attendance/dto/reconcile-alerts.dto.ts` | **NEW** | DTO with `class-validator` validating date format `YYYY-MM-DD`. |
-| `apps/backend/src/modules/attendance/attendance.service.ts` | **MODIFIED** | Inject `attendance-alerts` queue; extract `ABSENT` records post-commit; enqueue deterministic, colon-free jobs (`attendance_alert__${branchId}__${studentId}__${date}`); handle enqueue errors gracefully; implement recipient-aware `reconcileAbsentAlerts` natural outbox reconciliation with permanent failure suppression and transient bounded retries; implement hardened Redis mutex lock with token, Lua script release, non-overlapping heartbeat, pre-mutation token checks, and bounded chunk halting; implement per-student queue enqueue error resilience; reconcile `QUEUED` status; implement BullMQ job lifecycle management with colon-free IDs; implement scheduled cron reconciliation. |
-| `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.ts` | **MODIFIED** | Scoped `findFirst` student lookup; active enrollment guard; phone normalization and primary-phone deduplication; recipient-aware date deduplication distinguishing terminal success (`SIMULATED`, `GATEWAY_ACCEPTED`, `DELIVERED`) from retriable states (`FAILED`, `QUEUED`); pass `correlationId` in provider payload metadata; explicit type-safe provider outcome contract (`ProviderOutcome`) recording truthful statuses (`SENT` with `metadata.deliveryStatus = 'SIMULATED'` on mock dispatch; future live compatibility parsing; `FAILED` with `failureType` on error); per-recipient retry safety with permanent failure skipping. |
-| `apps/backend/src/modules/attendance/attendance.service.spec.ts` | **NEW** | Unit tests for `markBulkAttendance` verifying absent alert enqueuing with colon-free IDs (`attendance_alert__...`), ignoring present/late records, queue error tolerance, recipient-aware reconciliation (partial guardian coverage, permanent failure suppression, transient timeout recovery), hardened Redis lock ownership (matching token deletes, mismatching token preserves), lock expiry & reacquisition race handling, lease loss halting, non-overlapping heartbeat, per-student enqueue error resilience, active vs stale `QUEUED` status handling, and BullMQ job lifecycle handling with colon-free IDs. |
-| `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.spec.ts` | **NEW** | Unit tests for `AttendanceAlertsProcessor` verifying truthful mock delivery (`SENT` + `SIMULATED`), future live contract parser compatibility, ambiguous timeout outcome (`FAILED` + `AMBIGUOUS_TIMEOUT`), definitive rejection outcome (`FAILED` + `DEFINITIVE_REJECTION`), permanent rejection skipping, failed-notification retry, queued-notification handling, partial delivery followed by retry, already-delivered recipient skipping, colon-free job ID handling, correlation metadata forwarding, phone deduplication, and student guards. |
+| `apps/backend/src/modules/attendance/attendance.service.ts` | **MODIFIED** | Inject `attendance-alerts` queue; extract `ABSENT` records post-commit; enqueue deterministic, colon-free jobs (`attendance_alert__${branchId}__${studentId}__${date}`); handle enqueue errors gracefully; implement recipient-aware `reconcileAbsentAlerts` natural outbox reconciliation with permanent failure suppression and single retry budget enforcement (`MAX_ALERT_ATTEMPTS = 3`); implement hardened Redis mutex lock with token, Lua script release, non-overlapping heartbeat, pre-mutation token checks, and bounded chunk halting; implement per-student queue enqueue error resilience; reconcile `QUEUED` status; implement BullMQ job lifecycle management with colon-free IDs; implement scheduled cron reconciliation. |
+| `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.ts` | **MODIFIED** | Scoped `findFirst` student lookup; active enrollment guard; phone normalization and primary-phone deduplication; recipient-aware date deduplication distinguishing terminal success (`SIMULATED`, `DELIVERED`) from retriable states (`FAILED`, `QUEUED`); pass `correlationId` in provider payload metadata; explicit type-safe discriminated union provider outcome contract (`ProviderOutcome`) and typed resolver (`resolveProviderOutcome`) recording truthful mock status (`SENT` with `metadata.deliveryStatus = 'SIMULATED'`, or `FAILED` with `failureType: 'DEFINITIVE_REJECTION'`, `'AMBIGUOUS_TIMEOUT'`, or `'UNCLASSIFIED_FAILURE'`); single retry budget enforcement (`MAX_ALERT_ATTEMPTS = 3`); per-recipient retry safety with permanent failure skipping. |
+| `apps/backend/src/modules/attendance/attendance.service.spec.ts` | **NEW** | Unit tests for `markBulkAttendance` verifying absent alert enqueuing with colon-free IDs (`attendance_alert__...`), ignoring present/late records, queue error tolerance, recipient-aware reconciliation (partial guardian coverage, permanent failure suppression, transient timeout recovery, single retry budget cap enforcement), hardened Redis lock ownership (matching token deletes, mismatching token preserves), lock expiry & reacquisition race handling, lease loss halting, non-overlapping heartbeat, per-student enqueue error resilience, active vs stale `QUEUED` status handling, and BullMQ job lifecycle handling with colon-free IDs. |
+| `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.spec.ts` | **NEW** | Unit tests for `AttendanceAlertsProcessor` verifying truthful mock delivery (`SENT` + `SIMULATED`), ambiguous timeout outcome (`FAILED` + `AMBIGUOUS_TIMEOUT`), definitive rejection outcome (`FAILED` + `DEFINITIVE_REJECTION`), unclassified failure outcome (`FAILED` + `UNCLASSIFIED_FAILURE` with `isUnclassified: true`), single retry budget cap enforcement (`attemptsMade >= 3` skips provider dispatch), permanent rejection skipping, failed-notification retry, queued-notification handling, partial delivery followed by retry, already-delivered recipient skipping, colon-free job ID handling, correlation metadata forwarding, phone deduplication, and student guards. |
 | `apps/backend/package.json` | **MODIFIED** | Register `attendance.service.spec.ts` and `attendance-alerts.processor.spec.ts` in test script. |
 | `docs/docs.md` | **MODIFIED** | Document attendance alert workflow, queue options, colon-free job ID format, deduplication status rules, per-recipient retry safety, reconciliation endpoint, hardened Redis mutex locking, and provider delivery ambiguity boundary. |
 | `docs/known-issues.md` | **MODIFIED** | Mark `STUB-005` as `FIXED`. |
@@ -424,10 +498,10 @@
        - Verify student is active (`!deletedAt && status === 'ENROLLED'`).
        - Normalize and deduplicate guardian phones (retain only primary guardian per unique normalized phone number).
        - Evaluate coverage per guardian:
-         - Positive terminal delivery: `status === 'SENT'` with `metadata.deliveryStatus === 'SIMULATED'` or `metadata.deliveryStatus === 'GATEWAY_ACCEPTED'`, or `status === 'DELIVERED'`.
+         - Positive terminal delivery: `status === 'SENT'` with `metadata.deliveryStatus === 'SIMULATED'`, or `status === 'DELIVERED'`. (Never claims or checks `GATEWAY_ACCEPTED`).
          - In-flight check for `QUEUED`: If a notification has `status === 'QUEUED'`, check `const job = await this.attendanceAlertsQueue.getJob(jobId);`. If `job` state is `'active'`, `'waiting'`, or `'delayed'`, guardian is covered (in-flight). If `job` is null or failed, guardian is uncovered (stale QUEUED record).
-         - Permanent failure check: If notification has `status === 'FAILED'` with `metadata.failureType === 'DEFINITIVE_REJECTION'` (or `metadata.isAmbiguous === false`), guardian is permanently failed; reconciliation **must never** re-enqueue this guardian, preventing endless cron re-enqueuing.
-         - Ambiguous / transient failure check: If notification has `status === 'FAILED'` with `metadata.failureType === 'AMBIGUOUS_TIMEOUT'` (or `metadata.isAmbiguous === true`), guardian is uncovered (retryable) if `(metadata?.attemptsMade ?? 1) < 3`; otherwise exhausted.
+         - Permanent failure check: If notification has `status === 'FAILED'` with `metadata.failureType === 'DEFINITIVE_REJECTION'` (or `metadata.canRetry === false`), guardian is permanently failed; reconciliation **must never** re-enqueue this guardian, preventing endless cron re-enqueuing unless staff performs an administrative data correction.
+         - Transient / ambiguous failure check: If notification has `status === 'FAILED'` with `metadata.failureType === 'AMBIGUOUS_TIMEOUT'` or `metadata.failureType === 'UNCLASSIFIED_FAILURE'`, guardian is uncovered (retryable) if cumulative `(metadata?.attemptsMade ?? 0) < MAX_ALERT_ATTEMPTS (3)`; if cumulative attempts $\ge 3$, guardian is `EXHAUSTED` (not retryable).
          - If all eligible guardians are covered, permanently rejected, or exhausted: skip student (`skipped++`).
          - If at least one eligible guardian is uncovered (retryable):
            - Remove stale `failed` or `completed` job if present: `if (job && (state === 'failed' || state === 'completed')) await job.remove();`
@@ -513,19 +587,19 @@
 2. Guards against missing, soft-deleted, or inactive students (`status !== 'ENROLLED'`).
 3. Normalize and deduplicate guardian phone numbers (retain only primary guardian per unique phone).
 4. Recipient-aware deduplication and dispatch loop:
-   - For each guardian, check `successfulDelivery` (`status === 'SENT'` with `metadata.deliveryStatus === 'SIMULATED'` or `metadata.deliveryStatus === 'GATEWAY_ACCEPTED'`, or `status === 'DELIVERED'`).
+   - For each guardian, check `successfulDelivery` (`status === 'DELIVERED'` or `status === 'SENT'` with `metadata.deliveryStatus === 'SIMULATED'`).
    - Skip if positive terminal delivery exists (0 provider calls).
-   - Check if guardian has prior `status === 'FAILED'` with `metadata.failureType === 'DEFINITIVE_REJECTION'`: skip dispatch (0 provider calls) as recipient is permanently rejected.
+   - Check if guardian has prior `status === 'FAILED'` with `metadata.failureType === 'DEFINITIVE_REJECTION'`: skip dispatch (0 provider calls) as recipient is permanently rejected (unless administrative correction workflow occurred).
+   - Check attempt cap before dispatch: if `(existingNotification?.metadata?.attemptsMade ?? 0) >= MAX_ALERT_ATTEMPTS (3)`, skip dispatch (0 provider calls) as retry budget is exhausted.
    - Dispatch external WhatsApp message, forwarding `correlationId: absence__${branchId}__${guardian.id}__${date}` in `payload.metadata`.
-   - Resolve outcome using explicit, type-safe contract (`ProviderOutcome`):
-     - Mock adapter: `send()` returns `true` $\rightarrow$ `status = 'SENT'` with `metadata.deliveryStatus = 'SIMULATED'`, `metadata.isSimulated = true`. (Never claims `GATEWAY_ACCEPTED` or `DELIVERED`).
-     - Mock adapter: `send()` returns `false` $\rightarrow$ `status = 'FAILED'`, `metadata.deliveryStatus = 'FAILED'`, `metadata.failureType = 'DEFINITIVE_REJECTION'`, `metadata.isAmbiguous = false`.
-     - Future live provider contract: parses `{ deliveryStatus: 'GATEWAY_ACCEPTED', isSimulated: false, messageId }` for forward compatibility (integration outside Phase 12.0.2).
-     - On exception / timeout:
-       - If network timeout / socket hangup (`ECONNABORTED`, `ETIMEDOUT`, `ECONNRESET`, `TimeoutError`, 502/503/504): `status = 'FAILED'`, `metadata.deliveryStatus = 'FAILED'`, `metadata.failureType = 'AMBIGUOUS_TIMEOUT'`, `metadata.isAmbiguous = true`.
-       - If 4xx definitive rejection / invalid format: `status = 'FAILED'`, `metadata.deliveryStatus = 'FAILED'`, `metadata.failureType = 'DEFINITIVE_REJECTION'`, `metadata.isAmbiguous = false`.
-   - Update existing `FAILED` or `QUEUED` record, or create a new `Notification` record.
-   - If any guardian had an `AMBIGUOUS_TIMEOUT` (transient failure), increment `transientFailureCount++` and throw error at end of batch to schedule BullMQ exponential retry. If all failures were `DEFINITIVE_REJECTION`, do not throw error to BullMQ, avoiding futile retry loops on unfixable recipients.
+   - Increment `metadata.attemptsMade` by 1 upon provider invocation (`(existingNotification?.metadata?.attemptsMade ?? 0) + 1`).
+   - Resolve outcome using explicit, type-safe discriminated union via `resolveProviderOutcome(sendResult, error)`:
+     - Outcome `'SUCCESS'`: `status = 'SENT'` with `metadata.deliveryStatus = 'SIMULATED'`, `metadata.isSimulated = true`. (Never claims `GATEWAY_ACCEPTED` or `DELIVERED`).
+     - Outcome `'DEFINITIVE_REJECTION'`: `status = 'FAILED'`, `metadata.failureType = 'DEFINITIVE_REJECTION'`, `metadata.isAmbiguous = false`, `metadata.canRetry = false`.
+     - Outcome `'AMBIGUOUS_TIMEOUT'`: `status = 'FAILED'`, `metadata.failureType = 'AMBIGUOUS_TIMEOUT'`, `metadata.isAmbiguous = true`, `metadata.canRetry = true`.
+     - Outcome `'UNCLASSIFIED_FAILURE'`: `status = 'FAILED'`, `metadata.failureType = 'UNCLASSIFIED_FAILURE'`, `metadata.isAmbiguous = true`, `metadata.canRetry = true`, `metadata.isUnclassified = true`.
+   - Update existing `FAILED` or `QUEUED` record, or create a new `Notification` record in PostgreSQL.
+   - If any guardian had an ambiguous timeout or unclassified failure with attempts below cap (`attemptsMade < 3`), increment `transientFailureCount++` and throw error at end of batch to schedule BullMQ exponential retry. If all failures were definitive rejections or reached the cap, do not throw error to BullMQ, avoiding futile retry loops on unfixable recipients.
 
 ### Task 5: Unit Test Suite for Attendance Service (`ATT-01`)
 **File**: `apps/backend/src/modules/attendance/attendance.service.spec.ts`
@@ -544,27 +618,29 @@
 11. Test: **Partial guardian coverage during reconciliation**: Student with G1 (SIMULATED) and G2 (FAILED transient) is detected as uncovered and re-enqueued (`enqueued: 1`).
 12. Test: **Permanent failure suppression during reconciliation**: Student whose guardian has `status: 'FAILED'` with `metadata.failureType === 'DEFINITIVE_REJECTION'` is skipped by reconciliation (not re-enqueued, preventing infinite cron loops).
 13. Test: **Transient failure bounded retry during reconciliation**: Student whose guardian has `status: 'FAILED'` with `metadata.failureType === 'AMBIGUOUS_TIMEOUT'` and `attemptsMade < 3` is detected as uncovered and re-enqueued.
-14. Test: **Re-enqueue behavior with colon-free BullMQ job ID**: Stale `failed` or `completed` job is removed and re-added; `active`/`waiting` job is preserved.
-15. Test: **Input date validation**: Reconcile method throws `BadRequestException` on invalid date format.
+14. Test: **Single retry budget cap enforcement during reconciliation**: Student whose guardian has `status: 'FAILED'` with `metadata.failureType === 'AMBIGUOUS_TIMEOUT'` and cumulative `attemptsMade >= 3` is treated as `EXHAUSTED` and skipped (not re-enqueued).
+15. Test: **Re-enqueue behavior with colon-free BullMQ job ID**: Stale `failed` or `completed` job is removed and re-added; `active`/`waiting` job is preserved.
+16. Test: **Input date validation**: Reconcile method throws `BadRequestException` on invalid date format.
 
 ### Task 6: Unit Test Suite for Attendance Alerts Processor (`ATT-02`, `ATT-03`)
 **File**: `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.spec.ts`
-1. Test: **Truthful mock delivery status**: Mock provider dispatch creates notification with `status: 'SENT'` and `metadata.deliveryStatus = 'SIMULATED'`, `isSimulated = true` (does not falsely claim `GATEWAY_ACCEPTED` or `DELIVERED`).
-2. Test: **Future live contract parser compatibility**: Tests that the processor's outcome resolver parses `{ deliveryStatus: 'GATEWAY_ACCEPTED', isSimulated: false, messageId: '...' }` correctly as forward-compatible with future live adapters, without claiming a live adapter is implemented.
-3. Test: **Ambiguous timeout outcome**: Provider timeout exception creates notification with `status: 'FAILED'`, `metadata.failureType = 'AMBIGUOUS_TIMEOUT'`, and `metadata.isAmbiguous = true`, allowing subsequent retry.
-4. Test: **Definitive rejection outcome**: Provider 4xx error or false response creates notification with `status: 'FAILED'`, `metadata.failureType = 'DEFINITIVE_REJECTION'`, and `metadata.isAmbiguous = false`.
-5. Test: **Permanent rejection skipping**: Prior `DEFINITIVE_REJECTION` record skips provider dispatch on subsequent job attempts (0 provider calls).
-6. Test: **Non-blocking definitive rejection**: Job does not re-throw error to BullMQ if all failed recipients are definitive rejections, avoiding fruitless BullMQ retry loops.
-7. Test: **Colon-free job ID handling**: Processor processes jobs with colon-free deterministic IDs without error.
-8. Test: **failed-notification transient retry**: Prior `AMBIGUOUS_TIMEOUT` record does not suppress retry; updates status upon success.
-9. Test: **queued-notification handling**: Prior `QUEUED` record does not suppress dispatch attempt; updates to `SENT` upon success.
-10. Test: **already-delivered recipient skipping**: `SIMULATED`, `GATEWAY_ACCEPTED`, or `DELIVERED` record skips provider dispatch (0 provider calls).
-11. Test: **partial delivery followed by retry**: G1 succeeds, G2 fails on Attempt 1; on Attempt 2, G1 is skipped and G2 is retried and succeeds.
-12. Test: Correlation metadata forwarding: passes correlation metadata in provider payload.
-13. Test: Guardian phone deduplication: primary guardian prioritized when phones match.
-14. Test: Multi-session date deduplication: skips if guardian was already notified for that date.
-15. Test: Soft-deleted / cross-branch student guard: skips processing if `findFirst` returns null.
-16. Test: Non-enrolled student guard: skips processing if student status is `SUSPENDED`, `WITHDRAWN`, or `ALUMNI`.
+1. Test: **Truthful mock delivery status**: Mock provider dispatch creates notification with `status: 'SENT'` and `metadata.deliveryStatus = 'SIMULATED'`, `isSimulated = true` (never claims `GATEWAY_ACCEPTED` or `DELIVERED`).
+2. Test: **Ambiguous timeout outcome**: Provider timeout exception creates notification with `status: 'FAILED'`, `metadata.failureType = 'AMBIGUOUS_TIMEOUT'`, `metadata.isAmbiguous = true`, and `metadata.canRetry = true`, allowing subsequent retry.
+3. Test: **Definitive rejection outcome**: Provider 4xx error or false response creates notification with `status: 'FAILED'`, `metadata.failureType = 'DEFINITIVE_REJECTION'`, `metadata.isAmbiguous = false`, and `metadata.canRetry = false`.
+4. Test: **Unclassified exception outcome**: Provider unexpected runtime exception creates notification with `status: 'FAILED'`, `metadata.failureType = 'UNCLASSIFIED_FAILURE'`, `metadata.isAmbiguous = true`, `metadata.canRetry = true`, and `metadata.isUnclassified = true`.
+5. Test: **Single retry budget cap enforcement**: Guardian with prior `metadata.attemptsMade >= 3` skips provider dispatch (0 provider calls).
+6. Test: **Permanent rejection skipping**: Prior `DEFINITIVE_REJECTION` record skips provider dispatch on subsequent job attempts (0 provider calls).
+7. Test: **Non-blocking definitive rejection**: Job does not re-throw error to BullMQ if all failed recipients are definitive rejections, avoiding fruitless BullMQ retry loops.
+8. Test: **Colon-free job ID handling**: Processor processes jobs with colon-free deterministic IDs without error.
+9. Test: **failed-notification transient retry**: Prior `AMBIGUOUS_TIMEOUT` record below cap does not suppress retry; increments `attemptsMade` and updates status upon success.
+10. Test: **queued-notification handling**: Prior `QUEUED` record does not suppress dispatch attempt; updates to `SENT` (`SIMULATED`) upon success.
+11. Test: **already-delivered recipient skipping**: `SIMULATED` or `DELIVERED` record skips provider dispatch (0 provider calls).
+12. Test: **partial delivery followed by retry**: G1 succeeds, G2 fails on Attempt 1; on Attempt 2, G1 is skipped and G2 is retried and succeeds.
+13. Test: Correlation metadata forwarding: passes correlation metadata in provider payload.
+14. Test: Guardian phone deduplication: primary guardian prioritized when phones match.
+15. Test: Multi-session date deduplication: skips if guardian was already notified for that date.
+16. Test: Soft-deleted / cross-branch student guard: skips processing if `findFirst` returns null.
+17. Test: Non-enrolled student guard: skips processing if student status is `SUSPENDED`, `WITHDRAWN`, or `ALUMNI`.
 
 ### Task 7: Quality Gate & Documentation Updates
 1. Register spec files in `apps/backend/package.json` test script.
@@ -580,9 +656,11 @@
 - [ ] `AttendanceService.markBulkAttendance` detects `ABSENT` records and enqueues jobs with deterministic, colon-free IDs (`attendance_alert__${branchId}__${studentId}__${date}`) post-commit.
 - [ ] Enqueueing catches queue errors without failing attendance marking, reporting failure count to caller.
 - [ ] `AttendanceService.reconcileAbsentAlerts` is recipient-aware: evaluates each eligible guardian independently and re-enqueues if any eligible guardian is uncovered.
-- [ ] `AttendanceService.reconcileAbsentAlerts` suppresses re-enqueuing for guardians with `DEFINITIVE_REJECTION` (permanent failures) to prevent infinite daily cron loops.
-- [ ] Ambiguous timeouts are eligible for bounded reconciliation retries (`attemptsMade < 3`), and the residual duplicate-message risk is explicitly documented.
-- [ ] One student-level BullMQ job coordinates delivery to all guardians of that student; already-delivered guardians are skipped, permanently rejected guardians are skipped, and uncovered guardians are retried.
+- [ ] Definitive rejections (`DEFINITIVE_REJECTION`, `canRetry: false`) are suppressed permanently across reconciliation and processor retries, preventing infinite loops unless staff performs an administrative data correction.
+- [ ] Ambiguous timeouts (`AMBIGUOUS_TIMEOUT`, `canRetry: true`) are eligible for bounded retries below the cap (`attemptsMade < 3`), and the residual duplicate-message risk is explicitly documented.
+- [ ] Unclassified exceptions are explicitly classified as `UNCLASSIFIED_FAILURE` (`isUnclassified: true`, `canRetry: true`) and bounded by the single retry budget rather than silently treated as ambiguous or permanent.
+- [ ] A single unified retry budget (`MAX_ALERT_ATTEMPTS = 3`) is enforced consistently across BullMQ retries and scheduled reconciliation, incrementing `metadata.attemptsMade` strictly upon provider dispatch per guardian and suppressing dispatch at or above the cap.
+- [ ] One student-level BullMQ job coordinates delivery to all guardians of that student; already-delivered guardians are skipped, permanently rejected guardians are skipped, exhausted guardians are skipped, and uncovered guardians below cap are retried.
 - [ ] Per-student enqueue error resilience: individual queue failure does not abort remaining absent students during reconciliation.
 - [ ] Reconciliation preserves primary-phone deduplication so identical phone numbers do not receive duplicate messages.
 - [ ] QUEUED status policy is reconciled: distinguishes genuinely active BullMQ jobs from stale orphaned records using BullMQ state checks.
@@ -593,13 +671,14 @@
 - [ ] BullMQ deterministic job lifecycle: checks `getJob(jobId)` to safely remove stale `failed` or `completed` entries while leaving in-flight `waiting`/`active` jobs untouched.
 - [ ] Operational reconciliation: administrative endpoint `POST /attendance/reconcile-alerts` validates date format via `ReconcileAlertsDto` and is guarded by `JwtAuthGuard`, `PoliciesGuard`, `Action.Update on AttendanceRecord`, and `@ActiveBranch`.
 - [ ] Scheduled reconciliation: `handleScheduledReconciliation` uses `@Cron('0 15,18 * * *')` with `ScheduleModule` imported in `AttendanceModule` and iterates active branches in isolated contexts.
-- [ ] Truthful delivery statuses: mock adapter records `status: 'SENT'` with `metadata.deliveryStatus = 'SIMULATED'` and `isSimulated: true`; future live provider contract parsed for forward compatibility without claiming live implementation; handset confirmation (`DELIVERED`) is never claimed without a verified DLR webhook.
-- [ ] Ambiguous provider outcomes (timeouts, network drops) are classified as `AMBIGUOUS_TIMEOUT` with `isAmbiguous: true`, and the residual duplicate-message risk is explicitly documented.
+- [ ] Provider outcome contract: processor resolves outcomes via type-safe discriminated union `ProviderOutcome` (`resolveProviderOutcome`), recording truthful mock status `SENT` with `metadata.deliveryStatus = 'SIMULATED'` and `isSimulated: true`.
+- [ ] Mock truthfulness: no live provider integration is implemented or implied; handset confirmation (`DELIVERED`) is never claimed without a verified DLR webhook.
 - [ ] `AttendanceAlertsProcessor` queries student using `findFirst({ where: { id: studentId, branchId, deletedAt: null } })`.
 - [ ] Non-enrolled students (`SUSPENDED`, `WITHDRAWN`, `ALUMNI`) are cleanly skipped.
-- [ ] Deduplication correctly defines terminal delivery (`SIMULATED`, `GATEWAY_ACCEPTED`, `DELIVERED`) and does NOT suppress retries for transient failures or stale records.
-- [ ] Retries are per-recipient aware: already-delivered recipients are skipped, failed/unprocessed recipients are retried.
+- [ ] Deduplication correctly defines terminal delivery (`SIMULATED`, `DELIVERED`) and does NOT suppress retries for transient failures or stale records below cap.
+- [ ] Retries are per-recipient aware: already-delivered recipients are skipped, failed/unprocessed recipients below cap are retried.
 - [ ] Permanent failure suppression during reconciliation is verified by focused unit test.
+- [ ] Single retry budget cap enforcement in processor and reconciliation is verified by focused unit tests.
 - [ ] Partial delivery followed by retry is verified by focused unit test.
 - [ ] Partial guardian coverage during reconciliation is verified by focused unit test.
 - [ ] BullMQ colon-free job-ID recovery across failed/completed states is verified by focused unit test.
