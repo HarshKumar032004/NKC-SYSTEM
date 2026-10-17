@@ -188,9 +188,11 @@
        1. `status === 'FAILED'` with `metadata.failureType === 'AMBIGUOUS_TIMEOUT'` or `'UNCLASSIFIED_FAILURE'` AND `(metadata.attemptsMade ?? 0) < MAX_ALERT_ATTEMPTS` (transient failure within retry budget).
        2. `status === 'QUEUED'` (stale record without active job; delivery not completed).
        3. No notification record exists for this guardian on this date.
-     - **Deduplication Query**:
+     - **Deterministic Multi-Record Deduplication Strategy (No Arbitrary `findFirst`)**:
+       In the absence of a database-level unique constraint on `(branchId, recipientId, date)`, multiple notification records may exist (e.g. from historical retries, duplicate enqueue triggers, or partial inserts). Relying on an arbitrary `findFirst` is non-deterministic and unsafe.
+       Instead, query all matching records ordered deterministically:
        ```typescript
-       const successfulDelivery = await this.prisma.notification.findFirst({
+       const matchingRecords = await this.prisma.notification.findMany({
          where: {
            branchId,
            recipientId: guardian.id,
@@ -198,19 +200,23 @@
              path: ['date'],
              equals: date,
            },
-           OR: [
-             { status: 'DELIVERED' },
-             {
-               AND: [
-                 { status: 'SENT' },
-                 { metadata: { path: ['deliveryStatus'], equals: 'SIMULATED' } },
-               ],
-             },
-           ],
          },
+         orderBy: { createdAt: 'desc' },
        });
        ```
-       If `successfulDelivery` is found, skip external dispatch for this recipient. If `null`, check failure suppression: if permanently rejected or attempts $\ge 3$, skip; otherwise, proceed with delivery attempt.
+       Evaluate state across `matchingRecords` using a deterministic priority hierarchy:
+       1. **Terminal Delivery Precedence**: If `matchingRecords.some(r => r.status === 'DELIVERED' || (r.status === 'SENT' && (r.metadata as any)?.deliveryStatus === 'SIMULATED'))`, delivery is complete; skip external dispatch (0 provider calls).
+       2. **Definitive Rejection Precedence**: If `matchingRecords.some(r => (r.metadata as any)?.failureType === 'DEFINITIVE_REJECTION')`, recipient is permanently rejected; skip external dispatch (0 provider calls; strictly suppressed across all Phase 12.0.2 triggers; retroactive override deferred).
+       3. **Monotonic Cumulative Attempt Consolidation**: Consolidate attempt counts across all matching records:
+          ```typescript
+          const maxRecordedAttempts = matchingRecords.reduce((max, r) => {
+            const attempts = (r.metadata as Record<string, any>)?.attemptsMade ?? 0;
+            return Math.max(max, attempts);
+          }, 0);
+          const cumulativeAttempts = Math.max(maxRecordedAttempts, matchingRecords.length);
+          ```
+       4. **Retry Budget Check**: If `cumulativeAttempts >= MAX_ALERT_ATTEMPTS (3)`, the budget is exhausted; skip external dispatch (0 provider calls).
+       5. **Proceed with Delivery**: If none of the above apply (e.g. 0 records, stale `QUEUED`, or transient `FAILED` with `cumulativeAttempts < 3`), proceed with attempt reservation and delivery.
 
 ---
 
@@ -355,30 +361,106 @@
   - **Single Attempt Cap**: `MAX_ALERT_ATTEMPTS = 3` total attempts per guardian per absence date across both BullMQ retries and scheduled reconciliation.
   - **Authoritative Counter**: `Notification.metadata.attemptsMade` in PostgreSQL.
   - **Vulnerability of Non-Atomic Increment**: Under concurrent processor executions (e.g. BullMQ worker stall/reassignment, or reconciliation re-enqueue while an earlier job was delayed), reading `existingNotification.metadata.attemptsMade` and later updating after dispatch creates a classic read-modify-write race. Two concurrent workers could both observe `attemptsMade = 2`, both invoke `whatsappProvider.send()`, and both persist `attemptsMade = 3`, resulting in 4 dispatches and breaching the cap!
-  - **Concurrency-Safe Atomic Reservation via PostgreSQL Advisory Lock**:
+  - **Concurrency-Safe Atomic Reservation via PostgreSQL Advisory Lock & Safe Parameterization**:
     To guarantee that the maximum of 3 provider invocations per guardian per absence date cannot be exceeded under concurrent execution, the processor reserves an attempt atomically in PostgreSQL before invoking the external provider:
     1. *Atomic Lock & Reservation Transaction*:
        Within `this.prisma.$transaction(async (tx) => { ... })`:
-       - Acquire a transaction-scoped advisory lock on the 64-bit pair `(hashtext(branchId), hashtext(guardianId:date))`:
-         `await tx.$executeRaw\`SELECT pg_advisory_xact_lock(hashtext(${branchId}), hashtext(${guardian.id || ':' || date}))\`;`
-         This strictly serializes attempt reservation for this specific guardian and date within this branch. The advisory lock releases automatically upon transaction commit or rollback.
-       - Query current `Notification` for `(branchId, recipientId, date)`.
-       - Evaluate delivery and attempt state:
-         - If already delivered (`status === 'DELIVERED'` or `status === 'SENT'` with `metadata.deliveryStatus === 'SIMULATED'`), abort with `{ canDispatch: false, reason: 'ALREADY_DELIVERED' }`.
-         - If permanently rejected (`metadata.failureType === 'DEFINITIVE_REJECTION'`), abort with `{ canDispatch: false, reason: 'DEFINITIVE_REJECTION' }`.
-         - If cumulative `(metadata.attemptsMade ?? 0) >= MAX_ALERT_ATTEMPTS (3)`, abort with `{ canDispatch: false, reason: 'CAP_EXHAUSTED' }`.
-       - *Reserve Attempt*:
-         Increment `reservedAttempts = (metadata.attemptsMade ?? 0) + 1`.
-         If an existing record exists, update in-place: `status = 'QUEUED'`, `metadata.attemptsMade = reservedAttempts`, `metadata.lastAttemptAt = new Date().toISOString()`, `metadata.isReserved = true`.
-         If no record exists, create: `status = 'QUEUED'`, `metadata.attemptsMade = reservedAttempts`, `metadata.lastAttemptAt = new Date().toISOString()`, `metadata.isReserved = true`.
-       - Commit transaction.
+       - Construct the scoped lock key using string concatenation (incorporating both guardian ID and absence date):
+         ```typescript
+         const guardianKey = `${guardian.id}:${date}`;
+         ```
+       - Acquire a transaction-scoped advisory lock using Prisma's `tx.$queryRaw` with safely parameterized tagged template SQL:
+         ```typescript
+         await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${branchId}), hashtext(${guardianKey}));`;
+         ```
+         *API and Syntax Rationale*:
+         - **`tx.$queryRaw` vs `tx.$executeRaw`**: Prisma's `$queryRaw` is the correct API for executing SQL `SELECT` statements (including database functions returning rows or void). Prisma safely parameterizes `${branchId}` and `${guardianKey}` into native SQL bind variables (`$1`, `$2`), preventing SQL injection. In contrast, `tx.$executeRaw` is intended only for DML statements (`UPDATE`, `DELETE`, `INSERT`) expecting an affected row count (`int`); executing a `SELECT` statement through `$executeRaw` can produce driver-level anomalies or unexpected return values.
+         - **Key Concatenation vs Logical OR**: The key expression uses string concatenation `${guardian.id}:${date}` (never JavaScript logical OR `${guardian.id || ':' || date}`, which short-circuited to `guardian.id` because UUID strings are truthy, mistakenly dropping the delimiter and absence date).
+         - **Branch Scoping & PostgreSQL 64-Bit Keyspace**:
+           `pg_advisory_xact_lock(int4, int4)` takes two 32-bit signed integers:
+           - Parameter 1: `hashtext(${branchId})` strictly scopes the lock namespace to the branch, guaranteeing multi-tenant isolation with zero cross-branch lock conflicts (collision probability across 32-bit integer space is $\approx 2^{-32}$).
+           - Parameter 2: `hashtext(${guardianKey})` hashes the combined recipient UUID and date string.
+         - **PostgreSQL Hash-Collision Considerations**:
+           - *Probability*: Within a single branch on a given date, for $N \approx 1,000$ absent alert recipients, the birthday collision probability across signed 32-bit integer space ($2^{32} \approx 4.29 \times 10^9$) is $\approx 1.16 \times 10^{-4}$ (or $2.3 \times 10^{-10}$ for any specific pair).
+           - *Impact is Completely Benign*: PostgreSQL advisory locks serialize transaction execution order; they do not alter query semantics or filter database rows. If two distinct recipients within the same branch on the same date produce colliding 32-bit hashes, the second transaction merely serializes (waits < 5ms) behind the first. Once acquired, subsequent queries evaluate exact UUID equality (`recipientId: guardian.id`) and exact date equality (`metadata.date = date`), NOT hashes. Thus, there is ZERO data leakage, ZERO state corruption, and ZERO incorrect counter increment.
+       - Query current `Notification` records deterministically without relying on an arbitrary `findFirst`:
+         ```typescript
+         const matchingRecords = await tx.notification.findMany({
+           where: {
+             branchId,
+             recipientId: guardian.id,
+             metadata: {
+               path: ['date'],
+               equals: date,
+             },
+           },
+           orderBy: { createdAt: 'desc' },
+         });
+         ```
+       - Evaluate delivery and attempt state deterministically:
+         - If already delivered (`matchingRecords.some(r => r.status === 'DELIVERED' || (r.status === 'SENT' && (r.metadata as any)?.deliveryStatus === 'SIMULATED'))`), abort with `{ canDispatch: false, reason: 'ALREADY_DELIVERED' }`.
+         - If permanently rejected (`matchingRecords.some(r => (r.metadata as any)?.failureType === 'DEFINITIVE_REJECTION')`), abort with `{ canDispatch: false, reason: 'DEFINITIVE_REJECTION' }`.
+         - Consolidate cumulative attempts across all matching records:
+           ```typescript
+           const maxRecordedAttempts = matchingRecords.reduce((max, r) => {
+             const attempts = (r.metadata as Record<string, any>)?.attemptsMade ?? 0;
+             return Math.max(max, attempts);
+           }, 0);
+           const cumulativeAttempts = Math.max(maxRecordedAttempts, matchingRecords.length);
+           ```
+         - If `cumulativeAttempts >= MAX_ALERT_ATTEMPTS (3)`, abort with `{ canDispatch: false, reason: 'CAP_EXHAUSTED' }`.
+       - *Deterministic Authoritative Record Selection & Attempt Reservation*:
+         - Compute reserved attempts: `reservedAttempts = cumulativeAttempts + 1`.
+         - If `matchingRecords.length > 0`:
+           Designate `authoritativeRecord = matchingRecords[0]` (the most recently created record, deterministic via `orderBy: { createdAt: 'desc' }`).
+           Update authoritative record in-place:
+           ```typescript
+           await tx.notification.update({
+             where: { id: authoritativeRecord.id },
+             data: {
+               status: 'QUEUED',
+               metadata: {
+                 ...(authoritativeRecord.metadata as object),
+                 date,
+                 studentId,
+                 recipientPhone: guardian.phone,
+                 attemptsMade: reservedAttempts,
+                 lastAttemptAt: new Date().toISOString(),
+                 isReserved: true,
+               },
+             },
+           });
+           ```
+         - If `matchingRecords.length === 0` (absent initial Notification record):
+           Create a new authoritative record:
+           ```typescript
+           const authoritativeRecord = await tx.notification.create({
+             data: {
+               branchId,
+               channel: NotificationChannel.WHATSAPP,
+               recipientId: guardian.id,
+               recipientPhone: guardian.phone,
+               status: NotificationStatus.QUEUED,
+               metadata: {
+                 date,
+                 studentId,
+                 recipientPhone: guardian.phone,
+                 attemptsMade: 1,
+                 lastAttemptAt: new Date().toISOString(),
+                 isReserved: true,
+               },
+             },
+           });
+           ```
+       - Commit transaction, returning `{ canDispatch: true, authoritativeId: authoritativeRecord.id }`.
     2. *Outside the Transaction*:
-       - If `canDispatch === true`: Invoke `whatsappProvider.send()` outside the database transaction (preventing database connection pool starvation during external HTTP I/O). Resolve the outcome via `resolveProviderOutcome` and update the reserved notification record with the final outcome (`SENT` + `SIMULATED`, or `FAILED` with `failureType`).
+       - If `canDispatch === true`: Invoke `whatsappProvider.send()` outside the database transaction (preventing database connection pool starvation during external HTTP I/O). Resolve outcome via `resolveProviderOutcome` and update the reserved authoritative notification record (`where: { id: authoritativeId }`) with final outcome (`SENT` + `SIMULATED`, or `FAILED` with `failureType`).
        - If `canDispatch === false`: Cleanly skip provider dispatch (0 provider calls).
   - **Enforcement Under Concurrency**:
-    If Worker 1 and Worker 2 run concurrently at `attemptsMade = 2`:
-    - Worker 1 acquires the advisory lock, sees 2, commits `attemptsMade = 3`.
-    - Worker 2 waits on the advisory lock. Upon lock acquisition, Worker 2 reads `attemptsMade = 3`, detects cap exhaustion, and immediately aborts dispatch without invoking the provider. Total provider invocations = exactly 3, never 4.
+    - **Absent Initial Notification Record (Attempt 1)**: When Worker 1 and Worker 2 run concurrently with 0 records in PostgreSQL, the advisory lock serializes their transactions. Worker 1 enters, finds 0 records, creates record 1 with `attemptsMade: 1`, commits, and calls provider. Worker 2 waits on the advisory lock. Upon lock acquisition, Worker 2 executes `findMany` and observes record 1. Depending on timing: if Worker 1 already succeeded, Worker 2 detects `ALREADY_DELIVERED` and skips (0 calls); if Worker 1 is in-flight, Worker 2 detects existing reservation and serializes without creating duplicate records or double-dispatching attempt 1.
+    - **Retry Budget Cap Enforcement (`attemptsMade = 2` -> Attempt 3)**: If Worker 1 and Worker 2 run concurrently at `attemptsMade = 2`:
+      - Worker 1 acquires the advisory lock, sees `cumulativeAttempts = 2`, commits `attemptsMade = 3`.
+      - Worker 2 waits on the advisory lock. Upon lock acquisition, Worker 2 runs `findMany`, evaluates `cumulativeAttempts = 3`, detects cap exhaustion (`cumulativeAttempts >= 3`), and immediately aborts dispatch without invoking the provider. Total provider invocations = exactly 3, never 4.
   - **Relationship to BullMQ `job.attemptsMade`**:
     BullMQ's `job.attemptsMade` tracks student-level job attempts in Redis, which reset when jobs are re-enqueued. PostgreSQL `Notification.metadata.attemptsMade` tracks cumulative per-guardian dispatches.
   - **Enforcement in Reconciliation**:
@@ -457,8 +539,9 @@
      12. **Permanent failure suppression during reconciliation**: Student whose guardian has `status: 'FAILED'` with `metadata.failureType === 'DEFINITIVE_REJECTION'` is skipped by reconciliation (not re-enqueued, avoiding infinite cron loops).
      13. **Transient failure bounded retry during reconciliation**: Student whose guardian has `status: 'FAILED'` with `metadata.failureType === 'AMBIGUOUS_TIMEOUT'` and `attemptsMade < 3` is detected as uncovered and re-enqueued.
      14. **One retry budget suppression at cap**: Student whose guardian has `status: 'FAILED'` with `attemptsMade >= 3` is treated as exhausted and skipped by reconciliation.
-     15. **Re-enqueue behavior with colon-free BullMQ job ID**: Stale `failed` or `completed` job is removed and re-added; `active`/`waiting` job is preserved.
-     16. **Input date validation**: Reconcile method throws `BadRequestException` on invalid date format.
+     15. **Repeated reconciliation (e.g. 15:00 and 18:00 cron runs or repeated admin calls)**: Verifies that repeated reconciliation for the same date preserves active/waiting BullMQ jobs without duplicate enqueueing, re-enqueues failed jobs below cap (Attempt 2), and suppresses re-enqueueing once cumulative attempts reach 3 (`attemptsMade >= 3`), preventing duplicate active jobs or budget cap breaches across repeated cron executions.
+     16. **Re-enqueue behavior with colon-free BullMQ job ID**: Stale `failed` or `completed` job is removed and re-added; `active`/`waiting` job is preserved.
+     17. **Input date validation**: Reconcile method throws `BadRequestException` on invalid date format.
 7. `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.spec.ts`:
    - **NEW**: Unit tests verifying:
      1. **Mock adapter delivery truthfulness**: Mock provider dispatch creates notification with `status: 'SENT'` and `metadata.deliveryStatus = 'SIMULATED'`, `isSimulated = true`; does not claim live provider acceptance or handset delivery.
@@ -467,16 +550,18 @@
      4. **Definitive rejection outcome**: Provider 4xx error or false response creates notification with `status: 'FAILED'`, `metadata.failureType = 'DEFINITIVE_REJECTION'`, and `metadata.canRetry = false`.
      5. **Permanent rejection skipping**: Prior `DEFINITIVE_REJECTION` record skips provider dispatch on subsequent job attempts (0 provider calls; strictly suppressed across all triggers in Phase 12.0.2).
      6. **Non-blocking definitive rejection**: Job does not re-throw error to BullMQ if all failed recipients are definitive rejections, avoiding fruitless BullMQ retry loops.
-     7. **Concurrency-safe retry cap reservation**: When concurrent processor executions attempt to dispatch for a guardian with `attemptsMade = 2`, transaction-level advisory locking serializes reservation so only the first execution reserves attempt 3 and invokes the provider, while the second detects `attemptsMade >= 3` and skips dispatch (total provider calls = 1, cumulative attempts = 3).
-     8. **failed-notification transient retry**: Prior `AMBIGUOUS_TIMEOUT` with attempts < 3 does not suppress retry; updates status upon success.
-     9. **queued-notification handling**: Prior `QUEUED` record does not suppress dispatch attempt; updates to `SENT` upon success.
-     10. **already-delivered recipient skipping**: `SIMULATED` or `DELIVERED` record skips provider dispatch (0 provider calls).
-     11. **partial delivery followed by retry**: G1 succeeds, G2 fails on Attempt 1; on Attempt 2, G1 is skipped and G2 is retried and succeeds.
-     12. **Colon-free job ID parsing**: Processor handles colon-free job IDs without parsing errors.
-     13. Correlation metadata forwarding: passes correlation metadata in provider payload.
-     14. Guardian phone deduplication: primary guardian prioritized when phones match.
-     15. Multi-session date deduplication.
-     16. Inactive and soft-deleted student guards.
+     7. **Concurrency-safe retry cap reservation at budget limit (`attemptsMade = 2`)**: When concurrent processor executions attempt to dispatch for a guardian with `attemptsMade = 2`, transaction-level advisory locking serializes reservation so only the first execution reserves attempt 3 and invokes the provider, while the second detects `cumulativeAttempts >= 3` and skips dispatch (total provider calls = 1, cumulative attempts = 3, never 4).
+     8. **Concurrency-safe reservation with absent initial Notification record**: When concurrent workers process an absent recipient with 0 initial notification records in PostgreSQL, transaction-scoped advisory locking serializes execution so only 1 authoritative record is created with `attemptsMade = 1` and only 1 external provider dispatch occurs without creating duplicate records or double-dispatching.
+     9. **Deterministic multi-record authoritative selection**: When multiple duplicate/legacy notification records match `(branchId, recipientId, date)`, deterministic evaluation checks terminal delivery (`DELIVERED`/`SIMULATED`) across all records, checks definitive rejection across all records, consolidates cumulative attempts using `Math.max`, and deterministically selects the latest record (`matchingRecords[0]` via `orderBy: { createdAt: 'desc' }`) as authoritative for updates.
+     10. **failed-notification transient retry**: Prior `AMBIGUOUS_TIMEOUT` with attempts < 3 does not suppress retry; updates status upon success.
+     11. **queued-notification handling**: Prior `QUEUED` record does not suppress dispatch attempt; updates to `SENT` upon success.
+     12. **already-delivered recipient skipping**: `SIMULATED` or `DELIVERED` record skips provider dispatch (0 provider calls).
+     13. **partial delivery followed by retry**: G1 succeeds, G2 fails on Attempt 1; on Attempt 2, G1 is skipped and G2 is retried and succeeds.
+     14. **Colon-free job ID parsing**: Processor handles colon-free job IDs without parsing errors.
+     15. Correlation metadata forwarding: passes correlation metadata in provider payload.
+     16. Guardian phone deduplication: primary guardian prioritized when phones match.
+     17. Multi-session date deduplication.
+     18. Inactive and soft-deleted student guards.
 8. `apps/backend/package.json`:
    - Register new spec files in backend `test` script.
 9. `docs/docs.md`:
