@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-10-16
+> Last verified against codebase: 2026-10-30
 > Update this file when: a new page is added, an endpoint is added/changed, or a business rule changes.
 
 # NKC IMS — Frontend & Backend Reference
@@ -213,6 +213,11 @@ Verify current password. HIBP check. Update hash.
    - For each feeStructureId: `discountedAmount = max(0, totalAmount - floor(totalAmount × discountPercent / 100))`
      - LUMP_SUM → 1 installment, due +15 days
      - INSTALLMENT → 2 installments: `floor(discounted/2)` due +1 month; `discounted - floor(discounted/2)` due +4 months
+   - **Boarding fee auto-generation (FEE-01, GAP-003):** If `isHosteler: true`, automatically calculates and generates `FeeInstallment` records for Branch `hostelFee` and `messFee`:
+     - Money unit conversion: `Branch.hostelFee` and `Branch.messFee` (stored in rupees) are converted to integer paise (`Math.round(val * 100)`).
+     - Tuition discount exclusion: `discountPercent` applies exclusively to tuition fees; boarding fees are not discounted.
+     - Installment cadence: For `LUMP_SUM`, 1 installment per fee component due in 15 days; for `INSTALLMENT`, 2 installments per component (`floor(total / 2)` due in 1 month, remainder due in 4 months).
+     - Idempotency & concurrency: Uses branch-scoped system `FeeStructure` records ('Hostel Fee', 'Mess Fee') and acquires PostgreSQL advisory lock `pg_advisory_xact_lock(hashtext(branchId), hashtext('boarding_fees:' + studentId))` to prevent duplicate generation.
    - If leadId → update lead status to `CONVERTED`
    - Create audit log  
      **Response:** Student with guardians + enrollments
@@ -236,6 +241,8 @@ Updates student scalar fields and performs in-place atomic upsert of `guardians`
 - Updates existing guardians in-place, preserving their database UUIDs.
 - Creates newly added guardians (omitting ID).
 - Atomically deletes guardians omitted from the payload within the transaction.
+- **Boarding fee transition handling (FEE-01, FEE-02):** When updating `isHosteler` from `false` to `true`, generates boarding installments if none exist. If student is already a hosteler, avoids duplicate installment creation.
+- **Ledger immutability (FEE-02):** Transitioning from `isHosteler: true` to `false` (day-scholar) strictly preserves all historical fee installments and payment records without deletion or mutation.
 - Omits `enrollments` and `batchId` (which must be modified via `POST /students/:id/transfer-batch`).
 
 ### Students — `POST /students/:id/transfer-batch`
@@ -247,6 +254,7 @@ Transfers a student from their current active batch to a target batch within the
 - Deactivates current active enrollment to `TRANSFERRED`.
 - If re-entering a previously attended batch (`TRANSFERRED` or `DROPPED`), reactivates enrollment to `ACTIVE` under `@@unique([studentId, batchId])` and **preserves the original `enrolledAt` timestamp**.
 - If entering a new batch, creates an `ACTIVE` enrollment record.
+- **Ledger immutability (FEE-02):** Batch transfers never recreate, recalculate, or touch existing fee installments or payment transactions.
 - Records audit log entry with `action: UPDATE` detailing previous and new batch IDs.
 
 ### Students — `PATCH /students/:id/status`
@@ -400,7 +408,13 @@ Batch upsert on `ExamResult` unique key `(studentId, subjectId)` — **this is g
 
 ### Exams — `GET /exams/:examId/report-card/:studentId`
 
-PDFKit report card → upload to R2 → 1-hour presigned URL.
+Generates a PDFKit report card for a student in an exam, streams it to Cloudflare R2 object storage, and returns a 1-hour presigned download URL.
+- **Scoping (REP-01):** Both the Exam and Student are strictly scoped to the active branch (`@ActiveBranch()`). Student lookup enforces `deletedAt: null`; Exam lookup queries without `deletedAt` (as Exam does not implement soft deletion).
+- **Error Handling & Sanitization (REP-02):**
+  - Stream / rendering failures: `500 InternalServerErrorException` ("Failed to generate report card PDF").
+  - Cloudflare R2 upload failures: `503 ServiceUnavailableException` ("Cloudflare R2 storage service is currently unavailable. Please try again later.").
+  - Presigned URL signing failures: `502 BadGatewayException` ("Failed to generate presigned download URL for report card. Please try again later.").
+  - Low-level AWS SDK error details and bucket credentials are sanitized and never leaked to clients.
 
 ---
 

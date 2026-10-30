@@ -6,12 +6,49 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { CreateStudentDto, UpdateStudentDto, StudentFilterQueryDto, TransferBatchDto, UpdateStudentStatusDto } from '@nkc/shared-types';
-import { User, AuditAction } from '@prisma/client';
+import { User, AuditAction, PaymentType, Prisma } from '@prisma/client';
 import { STORAGE_CLIENT } from '../storage/storage.module';
 import { Redis } from 'ioredis';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { maskPii } from '../../utils/mask-pii.util';
 import * as crypto from 'crypto';
+
+/**
+ * Clamps date addition across month boundaries so that days exceeding the target month's
+ * maximum days (e.g. Jan 31 + 1 month) are clamped to the final valid day of the target month
+ * (e.g. Feb 28 in non-leap year or Feb 29 in leap year) instead of overflowing into the subsequent month.
+ * Preserves the caller's date object without mutation and preserves hours, minutes, seconds, milliseconds.
+ */
+export function addMonthsClamped(date: Date, months: number): Date {
+  if (Number.isNaN(date.getTime())) {
+    throw new RangeError('Invalid date provided to addMonthsClamped');
+  }
+  if (!Number.isInteger(months) || months < 0) {
+    throw new RangeError(`Unsupported month offset: ${months}. Expected non-negative integer.`);
+  }
+  if (months === 0) {
+    return new Date(date.getTime());
+  }
+
+  const result = new Date(date.getTime());
+  const originalDay = result.getDate();
+
+  // Set day to 1 before modifying month to prevent JavaScript internal overflow
+  result.setDate(1);
+  result.setMonth(result.getMonth() + months);
+
+  // Find the last day of the resulting month
+  const maxDaysInTargetMonth = new Date(
+    result.getFullYear(),
+    result.getMonth() + 1,
+    0
+  ).getDate();
+
+  // Clamp to the smaller of originalDay or maxDaysInTargetMonth
+  result.setDate(Math.min(originalDay, maxDaysInTargetMonth));
+
+  return result;
+}
 
 @Injectable()
 export class StudentsService {
@@ -143,6 +180,7 @@ export class StudentsService {
         });
         
         const installmentsToCreate = [];
+        const now = new Date();
         
         for (const struct of structures) {
           const structAmount = struct.totalAmount; // cents
@@ -155,21 +193,23 @@ export class StudentsService {
               studentId: student.id,
               feeStructureId: struct.id,
               amountDue: halfFee,
-              dueDate: new Date(new Date().setMonth(new Date().getMonth() + 1)),
+              dueDate: addMonthsClamped(now, 1),
             });
             installmentsToCreate.push({
               studentId: student.id,
               feeStructureId: struct.id,
               amountDue: discountedAmount - halfFee,
-              dueDate: new Date(new Date().setMonth(new Date().getMonth() + 4)),
+              dueDate: addMonthsClamped(now, 4),
             });
           } else {
             // Lump sum - single installment
+            const lumpDueDate = new Date(now.getTime());
+            lumpDueDate.setDate(lumpDueDate.getDate() + 15);
             installmentsToCreate.push({
               studentId: student.id,
               feeStructureId: struct.id,
               amountDue: discountedAmount,
-              dueDate: new Date(new Date().setDate(new Date().getDate() + 15)), // 15 days from now
+              dueDate: lumpDueDate, // 15 days from now
             });
           }
         }
@@ -177,6 +217,10 @@ export class StudentsService {
         if (installmentsToCreate.length > 0) {
           await tx.feeInstallment.createMany({ data: installmentsToCreate });
         }
+      }
+
+      if (dto.isHosteler) {
+        await this.ensureBoardingInstallments(tx, student.id, activeBranchId, dto.paymentType);
       }
 
       if (dto.leadId) {
@@ -418,6 +462,15 @@ export class StudentsService {
             },
           });
         }
+      }
+
+      if (dataToUpdate.isHosteler === true && student.isHosteler === false) {
+        await this.ensureBoardingInstallments(
+          tx,
+          id,
+          activeBranchId,
+          (dataToUpdate.paymentType || student.paymentType) as PaymentType
+        );
       }
 
       const updatedStudent = await tx.student.update({
@@ -823,5 +876,112 @@ export class StudentsService {
     );
 
     return enrollments;
+  }
+
+  /**
+   * Automatically calculates and generates integer-paise hostel and mess fee installments
+   * based on branch.hostelFee and branch.messFee (GAP-003, FEE-01, FEE-02).
+   * Enforces transaction-scoped PostgreSQL advisory locks and idempotency checks to prevent duplicate charges.
+   */
+  private async ensureBoardingInstallments(
+    tx: Prisma.TransactionClient,
+    studentId: string,
+    branchId: string,
+    paymentType: PaymentType
+  ): Promise<void> {
+    // 1. Transaction-scoped PostgreSQL advisory lock serializes generation for this student
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${branchId}), hashtext(${`boarding_fees:${studentId}`}))::text`;
+
+    // 2. Fetch branch hostelFee and messFee
+    const branch = await tx.branch.findUnique({
+      where: { id: branchId },
+      select: { hostelFee: true, messFee: true },
+    });
+    if (!branch) return;
+
+    // Convert from rupees (Decimal) to integer paise (1 Rupee = 100 Paise)
+    const hostelFeePaise = Math.round(Number(branch.hostelFee || 0) * 100);
+    const messFeePaise = Math.round(Number(branch.messFee || 0) * 100);
+
+    const components = [
+      { name: 'Hostel Fee', amountPaise: hostelFeePaise },
+      { name: 'Mess Fee', amountPaise: messFeePaise },
+    ];
+
+    const now = new Date();
+
+    for (const comp of components) {
+      if (comp.amountPaise <= 0) continue;
+
+      // 1b. Transaction-scoped advisory lock serializes structure resolution/creation per branch & fee component
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${branchId}), hashtext(${`fee_structure:${comp.name}`}))::text`;
+
+      // Find or create the branch-scoped system FeeStructure
+      let structure = await tx.feeStructure.findFirst({
+        where: { branchId, name: comp.name, isArchived: false },
+      });
+
+      if (!structure) {
+        structure = await tx.feeStructure.create({
+          data: {
+            branchId,
+            name: comp.name,
+            totalAmount: comp.amountPaise,
+            isArchived: false,
+          },
+        });
+      }
+
+      // Check whether this student ALREADY has installments for this structure
+      const existingInstallment = await tx.feeInstallment.findFirst({
+        where: {
+          studentId,
+          feeStructureId: structure.id,
+        },
+      });
+
+      if (existingInstallment) {
+        // Idempotency: Student already has an installment for this component.
+        continue;
+      }
+
+      // Create installments matching student's paymentType
+      if (paymentType === 'INSTALLMENT') {
+        const halfFee = Math.floor(comp.amountPaise / 2);
+        const secondHalf = comp.amountPaise - halfFee;
+        const dueDate1 = addMonthsClamped(now, 1);
+        const dueDate2 = addMonthsClamped(now, 4);
+
+        await tx.feeInstallment.createMany({
+          data: [
+            {
+              studentId,
+              feeStructureId: structure.id,
+              amountDue: halfFee,
+              dueDate: dueDate1,
+            },
+            {
+              studentId,
+              feeStructureId: structure.id,
+              amountDue: secondHalf,
+              dueDate: dueDate2,
+            },
+          ],
+        });
+      } else {
+        // LUMP_SUM
+        const dueDate = new Date(now.getTime());
+        dueDate.setDate(dueDate.getDate() + 15);
+
+        await tx.feeInstallment.create({
+          data: {
+            studentId,
+            feeStructureId: structure.id,
+            amountDue: comp.amountPaise,
+            dueDate,
+          },
+        });
+      }
+    }
   }
 }

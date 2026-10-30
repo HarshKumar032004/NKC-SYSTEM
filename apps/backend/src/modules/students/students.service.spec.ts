@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { NotFoundException, BadRequestException } from '@nestjs/common';
-import { StudentsService } from './students.service';
+import { StudentsService, addMonthsClamped } from './students.service';
 import { AuditAction } from '@prisma/client';
 
 describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', () => {
@@ -23,13 +23,32 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
 
   const createService = (prismaOverrides: any = {}, queueOverrides: any = {}) => {
     const mockPrisma = {
+      $queryRaw: async () => [{ locked: 1 }],
       student: {
         findFirst: async () => null,
         findUnique: async () => null,
         update: async () => null,
+        create: async ({ data }: any) => ({ id: studentId, ...data, enrollmentNumber: 'NKC-MAIN-2026-0001' }),
+        count: async () => 1,
+      },
+      branch: {
+        findUnique: async () => null,
       },
       batch: {
         findUnique: async () => null,
+      },
+      lead: {
+        update: async () => null,
+      },
+      feeStructure: {
+        findFirst: async () => null,
+        findMany: async () => [],
+        create: async (args: any) => ({ id: 'struct-1', ...args.data }),
+      },
+      feeInstallment: {
+        findFirst: async () => null,
+        create: async (args: any) => ({ id: 'inst-1', ...args.data }),
+        createMany: async (args: any) => ({ count: args.data?.length || 0 }),
       },
       enrollment: {
         findUnique: async () => null,
@@ -55,8 +74,14 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
     const mockConfigService = {
       get: (k: string) => (k === 'R2_BUCKET_NAME' ? 'test-bucket' : null),
     } as any;
-    const mockRedis = {} as any;
-    const mockEventEmitter = {} as any;
+    const mockRedis = {
+      incr: async () => 2,
+      set: async () => 'OK',
+      get: async () => null,
+    } as any;
+    const mockEventEmitter = {
+      emit: () => true,
+    } as any;
     const mockQueue = {
       getJobs: async () => [],
       ...queueOverrides,
@@ -652,6 +677,718 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
       assert.strictEqual(updatedGuardianData.name, 'New Father Name');
       assert.strictEqual(createdGuardianData.name, 'Mother Name');
       assert.strictEqual(createdGuardianData.studentId, studentId);
+    });
+  });
+
+  describe('Boarding Fees & Financial Integrity (GAP-003, FEE-01, FEE-02)', () => {
+    const mockBranchData = {
+      id: branchId,
+      name: 'NKC Main Campus',
+      hostelFee: 50000.0, // 50,000 Rupees
+      messFee: 30000.0, // 30,000 Rupees
+    };
+
+    const mockBatchData = {
+      id: batchAId,
+      branchId,
+      name: 'Class 11 Morning',
+      course: { id: 'course-1', name: 'Class 11 Science' },
+    };
+
+    const baseCreateDto: any = {
+      firstName: 'Aarav',
+      lastName: 'Sharma',
+      dob: new Date('2008-05-15'),
+      gender: 'MALE',
+      batchId: batchAId,
+      admissionDate: new Date('2026-06-01'),
+      isHosteler: true,
+      paymentType: 'LUMP_SUM',
+      discountPercent: 0,
+      guardians: [
+        {
+          name: 'Rajesh Sharma',
+          relationship: 'Father',
+          phone: '+919876543210',
+          isPrimary: true,
+        },
+      ],
+    };
+
+    it('creation: isHosteler true converts branch decimal rupees (50000.00, 30000.00) to integer paise (5000000, 3000000) and creates installments', async () => {
+      const createdInstallments: any[] = [];
+      const createdStructures: any[] = [];
+      let advisoryLockCalled = false;
+
+      const service = createService({
+        batch: {
+          findUnique: async () => mockBatchData,
+        },
+        branch: {
+          findUnique: async () => mockBranchData,
+        },
+        student: {
+          create: async ({ data }: any) => ({
+            id: studentId,
+            ...data,
+            enrollmentNumber: 'NKC-MAIN-2026-0001',
+          }),
+        },
+        $queryRaw: async () => {
+          advisoryLockCalled = true;
+          return [{ locked: 1 }];
+        },
+        feeStructure: {
+          findFirst: async () => null,
+          create: async ({ data }: any) => {
+            const struct = { id: `struct-${createdStructures.length + 1}`, ...data };
+            createdStructures.push(struct);
+            return struct;
+          },
+        },
+        feeInstallment: {
+          findFirst: async () => null,
+          create: async ({ data }: any) => {
+            createdInstallments.push(data);
+            return { id: `inst-${createdInstallments.length}`, ...data };
+          },
+          createMany: async ({ data }: any) => {
+            createdInstallments.push(...data);
+            return { count: data.length };
+          },
+        },
+      });
+
+      await service.createStudent(baseCreateDto, branchId, mockUser);
+
+      assert.strictEqual(advisoryLockCalled, true, 'PostgreSQL advisory lock must be acquired');
+      assert.strictEqual(createdStructures.length, 2, 'Must create Hostel Fee and Mess Fee structures');
+      assert.strictEqual(createdStructures[0].name, 'Hostel Fee');
+      assert.strictEqual(createdStructures[0].totalAmount, 5000000, 'Hostel fee must be 5,000,000 paise');
+      assert.strictEqual(createdStructures[1].name, 'Mess Fee');
+      assert.strictEqual(createdStructures[1].totalAmount, 3000000, 'Mess fee must be 3,000,000 paise');
+
+      assert.strictEqual(createdInstallments.length, 2, 'LUMP_SUM creates 1 installment per component');
+      const hostelInst = createdInstallments.find((i) => i.amountDue === 5000000);
+      const messInst = createdInstallments.find((i) => i.amountDue === 3000000);
+      assert.ok(hostelInst, 'Hostel installment with 5,000,000 paise must exist');
+      assert.ok(messInst, 'Mess installment with 3,000,000 paise must exist');
+      assert.strictEqual(hostelInst.studentId, studentId);
+      assert.strictEqual(messInst.studentId, studentId);
+    });
+
+    it('creation: isHosteler false creates zero boarding installments', async () => {
+      const createdInstallments: any[] = [];
+      const service = createService({
+        batch: { findUnique: async () => mockBatchData },
+        branch: { findUnique: async () => mockBranchData },
+        student: {
+          create: async ({ data }: any) => ({
+            id: studentId,
+            ...data,
+            enrollmentNumber: 'NKC-MAIN-2026-0001',
+          }),
+        },
+        feeInstallment: {
+          findFirst: async () => null,
+          create: async ({ data }: any) => createdInstallments.push(data),
+          createMany: async ({ data }: any) => createdInstallments.push(...data),
+        },
+      });
+
+      await service.createStudent({ ...baseCreateDto, isHosteler: false }, branchId, mockUser);
+      assert.strictEqual(createdInstallments.length, 0, 'Zero boarding installments should be created for day-scholar');
+    });
+
+    it('creation: paymentType INSTALLMENT splits each boarding fee into 2 installments (1 mo, 4 mos) in integer paise', async () => {
+      const createdInstallments: any[] = [];
+      const service = createService({
+        batch: { findUnique: async () => mockBatchData },
+        branch: { findUnique: async () => mockBranchData },
+        student: {
+          create: async ({ data }: any) => ({
+            id: studentId,
+            ...data,
+            enrollmentNumber: 'NKC-MAIN-2026-0001',
+          }),
+        },
+        feeStructure: {
+          findFirst: async () => null,
+          create: async ({ data }: any) => ({ id: `struct-${data.name}`, ...data }),
+        },
+        feeInstallment: {
+          findFirst: async () => null,
+          createMany: async ({ data }: any) => {
+            createdInstallments.push(...data);
+            return { count: data.length };
+          },
+        },
+      });
+
+      await service.createStudent({ ...baseCreateDto, paymentType: 'INSTALLMENT' }, branchId, mockUser);
+
+      // 2 installments for Hostel (2,500,000 and 2,500,000) + 2 installments for Mess (1,500,000 and 1,500,000) = 4 total
+      assert.strictEqual(createdInstallments.length, 4, 'INSTALLMENT mode must split both fees into 2 installments each');
+      const hostelSplits = createdInstallments.filter((i) => i.amountDue === 2500000);
+      const messSplits = createdInstallments.filter((i) => i.amountDue === 1500000);
+      assert.strictEqual(hostelSplits.length, 2, 'Hostel fee 5,000,000 must split into two 2,500,000 paise installments');
+      assert.strictEqual(messSplits.length, 2, 'Mess fee 3,000,000 must split into two 1,500,000 paise installments');
+    });
+
+    it('creation: excludes discountPercent from boarding fees (tuition scholarship does not discount boarding)', async () => {
+      const createdInstallments: any[] = [];
+      const service = createService({
+        batch: { findUnique: async () => mockBatchData },
+        branch: { findUnique: async () => mockBranchData },
+        student: {
+          create: async ({ data }: any) => ({
+            id: studentId,
+            ...data,
+            enrollmentNumber: 'NKC-MAIN-2026-0001',
+          }),
+        },
+        feeStructure: {
+          findFirst: async () => null,
+          create: async ({ data }: any) => ({ id: `struct-${data.name}`, ...data }),
+        },
+        feeInstallment: {
+          findFirst: async () => null,
+          create: async ({ data }: any) => {
+            createdInstallments.push(data);
+            return { id: 'inst-1', ...data };
+          },
+        },
+      });
+
+      // Pass 25% discountPercent
+      await service.createStudent({ ...baseCreateDto, discountPercent: 25 }, branchId, mockUser);
+
+      const hostelInst = createdInstallments.find((i) => i.amountDue === 5000000);
+      assert.ok(hostelInst, 'Hostel fee must remain full 5,000,000 paise without discount');
+    });
+
+    it('update: transition from day-scholar to hosteler generates boarding installments', async () => {
+      const createdInstallments: any[] = [];
+      const service = createService({
+        student: {
+          findFirst: async () => ({
+            id: studentId,
+            branchId,
+            isHosteler: false,
+            paymentType: 'LUMP_SUM',
+            guardians: [{ id: guardian1Id }],
+          }),
+          update: async ({ data }: any) => ({ id: studentId, ...data }),
+        },
+        branch: {
+          findUnique: async () => mockBranchData,
+        },
+        feeStructure: {
+          findFirst: async () => null,
+          create: async ({ data }: any) => ({ id: `struct-${data.name}`, ...data }),
+        },
+        feeInstallment: {
+          findFirst: async () => null,
+          create: async ({ data }: any) => {
+            createdInstallments.push(data);
+            return { id: 'inst-1', ...data };
+          },
+        },
+      });
+
+      await service.update(
+        studentId,
+        { isHosteler: true },
+        branchId,
+        mockUser
+      );
+
+      assert.strictEqual(createdInstallments.length, 2, 'Transitioning to hosteler must generate boarding installments');
+    });
+
+    it('update: student already hosteler does not duplicate installments', async () => {
+      let createInstallmentCalled = false;
+      const service = createService({
+        student: {
+          findFirst: async () => ({
+            id: studentId,
+            branchId,
+            isHosteler: true,
+            paymentType: 'LUMP_SUM',
+            guardians: [{ id: guardian1Id }],
+          }),
+          update: async ({ data }: any) => ({ id: studentId, ...data }),
+        },
+        branch: {
+          findUnique: async () => mockBranchData,
+        },
+        feeInstallment: {
+          create: async () => {
+            createInstallmentCalled = true;
+          },
+          createMany: async () => {
+            createInstallmentCalled = true;
+          },
+        },
+      });
+
+      await service.update(
+        studentId,
+        { isHosteler: true, address: '456 New Road' },
+        branchId,
+        mockUser
+      );
+
+      assert.strictEqual(createInstallmentCalled, false, 'Existing hosteler must NOT have duplicate installments generated');
+    });
+
+    it('update: transition from hosteler to day-scholar does not delete existing installments (ledger immutability)', async () => {
+      let deleteCalled = false;
+      const service = createService({
+        student: {
+          findFirst: async () => ({
+            id: studentId,
+            branchId,
+            isHosteler: true,
+            paymentType: 'LUMP_SUM',
+            guardians: [{ id: guardian1Id }],
+          }),
+          update: async ({ data }: any) => ({ id: studentId, ...data }),
+        },
+        feeInstallment: {
+          delete: async () => {
+            deleteCalled = true;
+          },
+          deleteMany: async () => {
+            deleteCalled = true;
+          },
+        },
+      });
+
+      await service.update(
+        studentId,
+        { isHosteler: false },
+        branchId,
+        mockUser
+      );
+
+      assert.strictEqual(deleteCalled, false, 'Existing installments must NEVER be deleted when switching to day-scholar');
+    });
+
+    it('concurrency: advisory lock and existing installment check prevents duplicates', async () => {
+      let createCalled = false;
+      let advisoryLockAcquired = false;
+
+      const service = createService({
+        student: {
+          findFirst: async () => ({
+            id: studentId,
+            branchId,
+            isHosteler: false,
+            paymentType: 'LUMP_SUM',
+            guardians: [{ id: guardian1Id }],
+          }),
+          update: async ({ data }: any) => ({ id: studentId, ...data }),
+        },
+        branch: {
+          findUnique: async () => mockBranchData,
+        },
+        $queryRaw: async () => {
+          advisoryLockAcquired = true;
+          return [{ locked: 1 }];
+        },
+        feeStructure: {
+          findFirst: async () => ({ id: 'existing-struct-id', name: 'Hostel Fee', branchId }),
+        },
+        feeInstallment: {
+          // Simulate that an installment already exists under the lock (e.g. from concurrent request)
+          findFirst: async () => ({ id: 'existing-inst-id', studentId, feeStructureId: 'existing-struct-id' }),
+          create: async () => {
+            createCalled = true;
+          },
+          createMany: async () => {
+            createCalled = true;
+          },
+        },
+      });
+
+      await service.update(studentId, { isHosteler: true }, branchId, mockUser);
+
+      assert.strictEqual(advisoryLockAcquired, true, 'Advisory lock must be acquired');
+      assert.strictEqual(createCalled, false, 'Creation must be skipped when installment already exists under lock');
+    });
+
+    it('batch transfer: transferBatch leaves existing fee installments completely untouched', async () => {
+      let installmentAccessed = false;
+      const service = createService({
+        student: {
+          findFirst: async () => ({
+            id: studentId,
+            branchId,
+            status: 'ENROLLED',
+            enrollments: [{ id: 'enr-1', batchId: batchAId, status: 'ACTIVE', deletedAt: null }],
+          }),
+          findUnique: async () => ({
+            id: studentId,
+            enrollments: [{ id: 'enr-2', batchId: batchBId, status: 'ACTIVE', batch: { id: batchBId, course: {} } }],
+          }),
+        },
+        batch: {
+          findUnique: async () => ({ id: batchBId, branchId, isActive: true }),
+        },
+        enrollment: {
+          findUnique: async () => null,
+          update: async () => ({ id: 'enr-1', status: 'TRANSFERRED' }),
+          create: async () => ({ id: 'enr-2', status: 'ACTIVE', enrolledAt: new Date() }),
+        },
+        feeInstallment: {
+          findFirst: async () => {
+            installmentAccessed = true;
+            return null;
+          },
+          update: async () => {
+            installmentAccessed = true;
+          },
+          deleteMany: async () => {
+            installmentAccessed = true;
+          },
+        },
+      });
+
+      await service.transferBatch(
+        studentId,
+        { targetBatchId: batchBId, remarks: 'Shift to evening batch' },
+        branchId,
+        mockUser
+      );
+
+      assert.strictEqual(installmentAccessed, false, 'Batch transfer must never access or modify fee installments');
+    });
+
+    it('creation: branch with zero boarding fees generates zero fee structures and zero installments', async () => {
+      const createdInstallments: any[] = [];
+      const createdStructures: any[] = [];
+      const service = createService({
+        batch: { findUnique: async () => mockBatchData },
+        branch: {
+          findUnique: async () => ({
+            ...mockBranchData,
+            hostelFee: 0,
+            messFee: 0,
+          }),
+        },
+        student: {
+          create: async ({ data }: any) => ({
+            id: studentId,
+            ...data,
+            enrollmentNumber: 'NKC-MAIN-2026-0001',
+          }),
+        },
+        feeStructure: {
+          findFirst: async () => null,
+          create: async ({ data }: any) => {
+            createdStructures.push(data);
+            return { id: 'struct-1', ...data };
+          },
+        },
+        feeInstallment: {
+          findFirst: async () => null,
+          create: async ({ data }: any) => createdInstallments.push(data),
+          createMany: async ({ data }: any) => createdInstallments.push(...data),
+        },
+      });
+
+      await service.createStudent(baseCreateDto, branchId, mockUser);
+
+      assert.strictEqual(createdStructures.length, 0, 'Zero structures should be created when branch fees are zero');
+      assert.strictEqual(createdInstallments.length, 0, 'Zero installments should be created when branch fees are zero');
+    });
+
+    it('concurrency: concurrent admissions of different students serialize and create only one branch fee structure', async () => {
+      const student1Id = '22222222-2222-2222-2222-222222222221';
+      const student2Id = '22222222-2222-2222-2222-222222222222';
+      const sharedStructures: any[] = [];
+      const student1Installments: any[] = [];
+      const student2Installments: any[] = [];
+      const lockCalls: string[] = [];
+
+      const createMockPrisma = (currentStudentId: string, targetInstallmentList: any[]) => ({
+        batch: { findUnique: async () => mockBatchData },
+        branch: { findUnique: async () => mockBranchData },
+        student: {
+          create: async ({ data }: any) => ({
+            id: currentStudentId,
+            ...data,
+            enrollmentNumber: `NKC-MAIN-2026-${currentStudentId.slice(-4)}`,
+          }),
+        },
+        $queryRaw: async (queryParts: TemplateStringsArray, ...args: any[]) => {
+          lockCalls.push(args[1]);
+          return [{ locked: 1 }];
+        },
+        feeStructure: {
+          findFirst: async ({ where }: any) =>
+            sharedStructures.find((s) => s.branchId === where.branchId && s.name === where.name) || null,
+          create: async ({ data }: any) => {
+            const newStruct = { id: `struct-${sharedStructures.length + 1}`, ...data };
+            sharedStructures.push(newStruct);
+            return newStruct;
+          },
+        },
+        feeInstallment: {
+          findFirst: async () => null,
+          create: async ({ data }: any) => targetInstallmentList.push(data),
+          createMany: async ({ data }: any) => targetInstallmentList.push(...data),
+        },
+      });
+
+      const serviceStudent1 = createService(createMockPrisma(student1Id, student1Installments));
+      const serviceStudent2 = createService(createMockPrisma(student2Id, student2Installments));
+
+      // Simulate serialized execution under the advisory lock
+      await serviceStudent1.createStudent({ ...baseCreateDto, firstName: 'Student1' }, branchId, mockUser);
+      await serviceStudent2.createStudent({ ...baseCreateDto, firstName: 'Student2' }, branchId, mockUser);
+
+      // Exactly 1 'Hostel Fee' and 1 'Mess Fee' structure in total across both students
+      const hostelStructures = sharedStructures.filter((s) => s.name === 'Hostel Fee');
+      const messStructures = sharedStructures.filter((s) => s.name === 'Mess Fee');
+      assert.strictEqual(hostelStructures.length, 1, 'Only one Hostel Fee structure should exist for the branch');
+      assert.strictEqual(messStructures.length, 1, 'Only one Mess Fee structure should exist for the branch');
+
+      // Both students received their own installments linked to the same structures
+      assert.strictEqual(student1Installments.length, 2, 'Student 1 receives 2 installments');
+      assert.strictEqual(student2Installments.length, 2, 'Student 2 receives 2 installments');
+      assert.strictEqual(student1Installments[0].feeStructureId, hostelStructures[0].id);
+      assert.strictEqual(student2Installments[0].feeStructureId, hostelStructures[0].id);
+
+      // Advisory lock calls include fee_structure locks
+      assert.ok(lockCalls.includes('fee_structure:Hostel Fee'), 'fee_structure:Hostel Fee lock must be acquired');
+      assert.ok(lockCalls.includes('fee_structure:Mess Fee'), 'fee_structure:Mess Fee lock must be acquired');
+    });
+  });
+
+  describe('Date Arithmetic & Month-End Clamping (GAP-007)', () => {
+    const mockBranchData = {
+      id: branchId,
+      name: 'NKC Main Campus',
+      hostelFee: 50000.0,
+      messFee: 30000.0,
+    };
+
+    const mockBatchData = {
+      id: batchAId,
+      branchId,
+      name: 'Class 11 Morning',
+      course: { id: 'course-1', name: 'Class 11 Science' },
+    };
+
+    const baseCreateDto: any = {
+      firstName: 'Aarav',
+      lastName: 'Sharma',
+      dob: new Date('2008-05-15'),
+      gender: 'MALE',
+      batchId: batchAId,
+      admissionDate: new Date('2026-06-01'),
+      isHosteler: true,
+      paymentType: 'LUMP_SUM',
+      discountPercent: 0,
+      guardians: [
+        {
+          name: 'Rajesh Sharma',
+          relationship: 'Father',
+          phone: '+919876543210',
+          isPrimary: true,
+        },
+      ],
+    };
+
+    it('Jan 31, 2026 +1 month = Feb 28, 2026 (non-leap year clamping)', () => {
+      const input = new Date('2026-01-31T10:00:00.000Z');
+      const result = addMonthsClamped(input, 1);
+      assert.strictEqual(result.toISOString().slice(0, 10), '2026-02-28');
+    });
+
+    it('Jan 31, 2024 +1 month = Feb 29, 2024 (leap year clamping)', () => {
+      const input = new Date('2024-01-31T10:00:00.000Z');
+      const result = addMonthsClamped(input, 1);
+      assert.strictEqual(result.toISOString().slice(0, 10), '2024-02-29');
+    });
+
+    it('Jan 30, 2024 +1 month = Feb 29, 2024 (leap year day 30 clamping)', () => {
+      const input = new Date('2024-01-30T10:00:00.000Z');
+      const result = addMonthsClamped(input, 1);
+      assert.strictEqual(result.toISOString().slice(0, 10), '2024-02-29');
+    });
+
+    it('Mar 31, 2026 +1 month = Apr 30, 2026 (30-day month clamping)', () => {
+      const input = new Date('2026-03-31T10:00:00.000Z');
+      const result = addMonthsClamped(input, 1);
+      assert.strictEqual(result.toISOString().slice(0, 10), '2026-04-30');
+    });
+
+    it('May 31, 2026 +1 month = Jun 30, 2026 (30-day month clamping)', () => {
+      const input = new Date('2026-05-31T10:00:00.000Z');
+      const result = addMonthsClamped(input, 1);
+      assert.strictEqual(result.toISOString().slice(0, 10), '2026-06-30');
+    });
+
+    it('Oct 31, 2026 +4 months = Feb 28, 2027 (cross-year February clamping)', () => {
+      const input = new Date('2026-10-31T10:00:00.000Z');
+      const result = addMonthsClamped(input, 4);
+      assert.strictEqual(result.toISOString().slice(0, 10), '2027-02-28');
+    });
+
+    it('Jan 31, 2026 +4 months = May 31, 2026 (preserves 31st for 31-day target month)', () => {
+      const input = new Date('2026-01-31T10:00:00.000Z');
+      const result = addMonthsClamped(input, 4);
+      assert.strictEqual(result.toISOString().slice(0, 10), '2026-05-31');
+    });
+
+    it('input Date remains unmodified (immutability)', () => {
+      const input = new Date('2026-01-31T15:45:30.123Z');
+      const originalTime = input.getTime();
+      const result = addMonthsClamped(input, 1);
+      assert.strictEqual(input.getTime(), originalTime, 'Input Date must never be mutated');
+      assert.notStrictEqual(result, input, 'Result must be a new Date instance');
+    });
+
+    it('original time components are preserved', () => {
+      const input = new Date('2026-01-31T15:45:30.123Z');
+      const result = addMonthsClamped(input, 1);
+      assert.strictEqual(result.getUTCHours(), 15);
+      assert.strictEqual(result.getUTCMinutes(), 45);
+      assert.strictEqual(result.getUTCSeconds(), 30);
+      assert.strictEqual(result.getUTCMilliseconds(), 123);
+    });
+
+    it('throws RangeError on negative offset, non-integer, or invalid Date', () => {
+      assert.throws(() => addMonthsClamped(new Date('invalid'), 1), RangeError);
+      assert.throws(() => addMonthsClamped(new Date(), -1), RangeError);
+      assert.throws(() => addMonthsClamped(new Date(), 1.5), RangeError);
+    });
+
+    it('LUMP_SUM +15-day calculation remains unchanged and linear across month boundaries', () => {
+      const input = new Date('2026-01-31T12:00:00.000Z');
+      const lumpDue = new Date(input.getTime());
+      lumpDue.setDate(lumpDue.getDate() + 15);
+      assert.strictEqual(lumpDue.toISOString().slice(0, 10), '2026-02-15');
+    });
+
+    it('integration: tuition fee installments use addMonthsClamped for INSTALLMENT and +15d for LUMP_SUM', async () => {
+      const createdInstallments: any[] = [];
+      const service = createService({
+        batch: { findUnique: async () => mockBatchData },
+        branch: { findUnique: async () => mockBranchData },
+        student: {
+          create: async ({ data }: any) => ({
+            id: studentId,
+            ...data,
+            enrollmentNumber: 'NKC-MAIN-2026-0001',
+          }),
+        },
+        feeStructure: {
+          findMany: async () => [
+            { id: 'tuition-struct-1', branchId, name: 'Tuition Fee', totalAmount: 100000 },
+          ],
+        },
+        feeInstallment: {
+          createMany: async ({ data }: any) => {
+            createdInstallments.push(...data);
+            return { count: data.length };
+          },
+        },
+      });
+
+      const beforeCall = Date.now();
+      await service.createStudent(
+        {
+          ...baseCreateDto,
+          feeStructureIds: ['tuition-struct-1'],
+          paymentType: 'INSTALLMENT',
+          isHosteler: false,
+        },
+        branchId,
+        mockUser
+      );
+      const afterCall = Date.now();
+
+      assert.strictEqual(createdInstallments.length, 2, 'Tuition INSTALLMENT creates 2 installments');
+      const [inst1, inst2] = createdInstallments;
+      assert.ok(inst1.dueDate instanceof Date, 'dueDate must be Date instance');
+      assert.ok(inst2.dueDate instanceof Date, 'dueDate must be Date instance');
+
+      const expected1Min = addMonthsClamped(new Date(beforeCall), 1).getTime();
+      const expected1Max = addMonthsClamped(new Date(afterCall), 1).getTime();
+      assert.ok(
+        inst1.dueDate.getTime() >= expected1Min && inst1.dueDate.getTime() <= expected1Max,
+        'Installment 1 due date must be generated via addMonthsClamped (+1 mo)'
+      );
+
+      const expected2Min = addMonthsClamped(new Date(beforeCall), 4).getTime();
+      const expected2Max = addMonthsClamped(new Date(afterCall), 4).getTime();
+      assert.ok(
+        inst2.dueDate.getTime() >= expected2Min && inst2.dueDate.getTime() <= expected2Max,
+        'Installment 2 due date must be generated via addMonthsClamped (+4 mos)'
+      );
+    });
+
+    it('integration: boarding fee installments use addMonthsClamped for INSTALLMENT and +15d for LUMP_SUM', async () => {
+      const createdInstallments: any[] = [];
+      const service = createService({
+        batch: { findUnique: async () => mockBatchData },
+        branch: { findUnique: async () => mockBranchData },
+        student: {
+          create: async ({ data }: any) => ({
+            id: studentId,
+            ...data,
+            enrollmentNumber: 'NKC-MAIN-2026-0001',
+          }),
+        },
+        feeStructure: {
+          findFirst: async () => null,
+          create: async ({ data }: any) => ({ id: `struct-${data.name}`, ...data }),
+        },
+        feeInstallment: {
+          findFirst: async () => null,
+          createMany: async ({ data }: any) => {
+            createdInstallments.push(...data);
+            return { count: data.length };
+          },
+        },
+      });
+
+      const beforeCall = Date.now();
+      await service.createStudent(
+        {
+          ...baseCreateDto,
+          paymentType: 'INSTALLMENT',
+          isHosteler: true,
+        },
+        branchId,
+        mockUser
+      );
+      const afterCall = Date.now();
+
+      assert.strictEqual(createdInstallments.length, 4, 'Boarding INSTALLMENT creates 4 installments');
+      for (const inst of createdInstallments) {
+        assert.ok(inst.dueDate instanceof Date, 'Boarding installment dueDate must be Date instance');
+      }
+
+      const hostelInsts = createdInstallments.filter((i) => i.amountDue === 2500000);
+      assert.strictEqual(hostelInsts.length, 2);
+      const expectedMin1 = addMonthsClamped(new Date(beforeCall), 1).getTime();
+      const expectedMax1 = addMonthsClamped(new Date(afterCall), 1).getTime();
+      const expectedMin2 = addMonthsClamped(new Date(beforeCall), 4).getTime();
+      const expectedMax2 = addMonthsClamped(new Date(afterCall), 4).getTime();
+
+      assert.ok(
+        hostelInsts[0].dueDate.getTime() >= expectedMin1 && hostelInsts[0].dueDate.getTime() <= expectedMax1,
+        'Boarding installment 1 due date must be generated via addMonthsClamped (+1 mo)'
+      );
+      assert.ok(
+        hostelInsts[1].dueDate.getTime() >= expectedMin2 && hostelInsts[1].dueDate.getTime() <= expectedMax2,
+        'Boarding installment 2 due date must be generated via addMonthsClamped (+4 mos)'
+      );
     });
   });
 });

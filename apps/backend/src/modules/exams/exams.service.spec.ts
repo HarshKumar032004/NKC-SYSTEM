@@ -1,8 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { NotFoundException } from '@nestjs/common';
+import {
+  NotFoundException,
+  ServiceUnavailableException,
+  BadGatewayException,
+  InternalServerErrorException,
+} from '@nestjs/common';
 import { ExamsService } from './exams.service';
-
+import PDFDocument from 'pdfkit';
 import { S3Client } from '@aws-sdk/client-s3';
 
 describe('ExamsService — findFirst Scoping & Soft-Delete Model Separation', () => {
@@ -29,7 +34,7 @@ describe('ExamsService — findFirst Scoping & Soft-Delete Model Separation', ()
     deletedAt: null,
   };
 
-  const createService = (prismaOverrides: any = {}) => {
+  const createService = (prismaOverrides: any = {}, s3Overrides: any = {}) => {
     const mockPrisma = {
       exam: {
         findFirst: async () => null,
@@ -56,8 +61,9 @@ describe('ExamsService — findFirst Scoping & Soft-Delete Model Separation', ()
     const mockS3Client = new S3Client({
       region: 'us-east-1',
       credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
+      ...s3Overrides.clientOptions,
     });
-    mockS3Client.send = (async () => ({})) as any;
+    mockS3Client.send = (s3Overrides.send || (async () => ({}))) as any;
 
     return new ExamsService(mockPrisma, mockRedis, mockConfigService, mockS3Client);
   };
@@ -177,6 +183,119 @@ describe('ExamsService — findFirst Scoping & Soft-Delete Model Separation', ()
         assert.strictEqual(err.message, 'Data not found');
         return true;
       },
+    );
+  });
+
+  it('generateReportCardPdf throws ServiceUnavailableException when R2 upload fails', async () => {
+    const service = createService(
+      {
+        student: { findFirst: async () => mockStudent },
+        exam: { findFirst: async () => mockExam },
+      },
+      {
+        send: async () => {
+          throw new Error('Connection timeout to Cloudflare R2 endpoint');
+        },
+      }
+    );
+
+    await assert.rejects(
+      async () => service.generateReportCardPdf(branchId, examId, studentId),
+      (err: any) => {
+        assert(err instanceof ServiceUnavailableException);
+        assert.strictEqual(
+          err.message,
+          'Object storage upload failed. Report card generation is temporarily unavailable.'
+        );
+        return true;
+      }
+    );
+  });
+
+  it('generateReportCardPdf throws BadGatewayException when presigned URL signing fails', async () => {
+    const service = createService(
+      {
+        student: { findFirst: async () => mockStudent },
+        exam: { findFirst: async () => mockExam },
+      },
+      {
+        clientOptions: {
+          credentials: async () => {
+            throw new Error('Signer clock skew or invalid secret key');
+          },
+        },
+      }
+    );
+
+    await assert.rejects(
+      async () => service.generateReportCardPdf(branchId, examId, studentId),
+      (err: any) => {
+        assert(err instanceof BadGatewayException);
+        assert.strictEqual(err.message, 'Failed to generate secure download link for report card');
+        return true;
+      }
+    );
+  });
+
+  it('generateReportCardPdf throws InternalServerErrorException on stream error and does not upload incomplete data', async () => {
+    let uploadAttempted = false;
+    const service = createService(
+      {
+        student: { findFirst: async () => mockStudent },
+        exam: { findFirst: async () => mockExam },
+      },
+      {
+        send: async () => {
+          uploadAttempted = true;
+          return {};
+        },
+      }
+    );
+
+    const originalEnd = (PDFDocument.prototype as any).end;
+    (PDFDocument.prototype as any).end = function () {
+      this.emit('error', new Error('Simulated stream pipeline failure'));
+      // Emit 'end' to verify that 'end' does NOT proceed with S3 upload if stream already errored
+      this.emit('end');
+    };
+
+    try {
+      await assert.rejects(
+        async () => service.generateReportCardPdf(branchId, examId, studentId),
+        (err: any) => {
+          assert(err instanceof InternalServerErrorException);
+          assert.strictEqual(err.message, 'Failed to generate report card document');
+          return true;
+        }
+      );
+      assert.strictEqual(uploadAttempted, false, 'No R2 upload should occur after stream error');
+    } finally {
+      (PDFDocument.prototype as any).end = originalEnd;
+    }
+  });
+
+  it('generateReportCardPdf throws InternalServerErrorException on rendering failure', async () => {
+    const invalidExam = {
+      ...mockExam,
+      examDate: {
+        toISOString: () => {
+          throw new Error('Date conversion fault');
+        },
+      } as any,
+    };
+
+    const service = createService({
+      student: { findFirst: async () => mockStudent },
+      exam: { findFirst: async () => invalidExam },
+    });
+
+    await assert.rejects(
+      async () => service.generateReportCardPdf(branchId, examId, studentId),
+      (err: any) => {
+        assert(err instanceof InternalServerErrorException);
+        assert.strictEqual(err.message, 'Failed to generate report card document');
+        return true;
+      }
     );
   });
 });

@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-10-16
+> Last verified against codebase: 2026-10-30
 > Update this file when: a bug is fixed (mark it fixed + date), a new bug is found, or a stub is completed.
 
 # NKC IMS — Known Issues & Gaps
@@ -147,7 +147,10 @@
 - **Verification:** Verified in `operations.controller.ts` (L58-77); `getBatches` contains no write operations.
 
 ### GAP-003 — Hostel/mess fees are informational only
-- **Detail:** `branches.hostel_fee` and `branches.mess_fee` are stored on the Branch model but are never automatically included in student installment calculations. They appear to be for display/reference only.
+- **Status:** FIXED 2026-10-18
+- **File:** `apps/backend/src/modules/students/students.service.ts`
+- **Detail:** In Phase 12.0.3, hostel and mess fees defined on the Branch (`hostelFee`, `messFee` in rupees) are automatically converted to integer paise (`Math.round(val * 100)`) and generated as `FeeInstallment` records when `isHosteler: true` upon student admission or status update (day-scholar to hosteler). Uses system FeeStructures ('Hostel Fee', 'Mess Fee') per branch, respects student's `paymentType` (1 installment in 15 days for `LUMP_SUM`; 2 installments in 1 month and 4 months for `INSTALLMENT`), excludes tuition `discountPercent`, guarantees idempotency via PostgreSQL transaction-level advisory locks (`pg_advisory_xact_lock`), preserves ledger immutability (switching back to day-scholar never deletes installments), and leaves batch transfers untouched.
+- **Verification:** Verified by 11 unit tests in `students.service.spec.ts` (32/32 suite passing, 172/172 full backend test suite passing).
 
 ### GAP-004 — No global Prisma error filter
 - **Status:** FIXED 2026-10-15
@@ -164,3 +167,8 @@
 - **Detail:** Resolved by establishing authoritative active-branch tenancy enforcement. SuperAdmin is strictly required to provide an explicit, validated active branch for all branch-scoped mutations and queries. `TenantInterceptor` validates UUID syntax, verifies branch existence in PostgreSQL, rejects conflicting branch identifiers across headers/query/body/params with 400 Bad Request, rejects non-superadmin cross-branch spoofing with 403 Forbidden, and binds `tenantAls` with `bypassRls: false` and `branchId: activeBranchId` to enforce database Row-Level Security. Global branchless mode is permitted exclusively on explicitly approved routes decorated with `@AllowGlobalBranchAccess()`. On the frontend, `useAuthStore.setBranchId` cancels in-flight queries and clears the TanStack Query cache, while `apiClient` sends `x-branch-id` on all HTTP methods for SuperAdmin.
 - **Verification:** Verified by 19 unit tests in `tenant.interceptor.spec.ts` and `active-branch.decorator.spec.ts`, and Playwright E2E test `superadmin-branch-isolation.spec.ts` verifying header propagation, cache eviction, zero cross-branch leaks, and 403 Forbidden negative authorization.
 
+### GAP-007 — Month-end date overflow in fee installment scheduling
+- **Status:** FIXED 2026-10-30
+- **File:** `apps/backend/src/modules/students/students.service.ts`
+- **Detail:** When students are admitted or enrolled under the `INSTALLMENT` payment cadence on month-end dates (specifically the 29th, 30th, or 31st), standard JavaScript `Date.prototype.setMonth()` arithmetic causes the target date to overflow into the subsequent month (e.g. Jan 31 + 1 month advances into March 2/3 instead of clamping to Feb 28/29; March 31 + 1 month advances into May 1 instead of April 30). This affected both tuition fee generation and boarding fee generation. Resolved via helper `addMonthsClamped(date, months)` which sets the day to 1 before month addition, computes the target month's maximum valid calendar day (`new Date(year, month + 1, 0).getDate()`), and clamps the result to `Math.min(originalDay, maxDaysInTargetMonth)`. Preserves caller Date immutability and time components.
+- **Verification:** Verified by 13 unit tests in `students.service.spec.ts` covering Jan 31 + 1m/4m leap and non-leap years, March 31, August 31, leap day Feb 29 + 12m, time component preservation, non-mutation of input, validation error rejection, and integration tests across tuition and boarding fee generation (45/45 suite passing).

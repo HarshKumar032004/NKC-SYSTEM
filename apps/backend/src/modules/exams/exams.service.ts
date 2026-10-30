@@ -1,4 +1,13 @@
-import { Injectable, Inject, BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  Inject,
+  BadRequestException,
+  NotFoundException,
+  ServiceUnavailableException,
+  BadGatewayException,
+  InternalServerErrorException,
+  Logger,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { Redis } from 'ioredis';
 import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
@@ -20,6 +29,8 @@ export interface BulkMarksDto {
 
 @Injectable()
 export class ExamsService {
+  private readonly logger = new Logger(ExamsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject('REDIS_CLIENT') private readonly redis: Redis,
@@ -149,58 +160,117 @@ export class ExamsService {
     });
 
     return new Promise((resolve, reject) => {
+      let isSettled = false;
+      let timer: NodeJS.Timeout | null = null;
+
+      const safeReject = (err: any) => {
+        if (!isSettled) {
+          isSettled = true;
+          if (timer) clearTimeout(timer);
+          reject(err);
+        }
+      };
+      const safeResolve = (val: any) => {
+        if (!isSettled) {
+          isSettled = true;
+          if (timer) clearTimeout(timer);
+          resolve(val);
+        }
+      };
+
+      timer = setTimeout(() => {
+        safeReject(new InternalServerErrorException('Report card generation timed out'));
+      }, 30000);
+      if (typeof timer.unref === 'function') {
+        timer.unref();
+      }
+
       const doc = new PDFDocument({ margin: 50 });
       const buffers: Buffer[] = [];
+
       doc.on('data', buffers.push.bind(buffers));
+
+      doc.on('error', (pdfErr: any) => {
+        this.logger.error(`PDF generation stream error: ${pdfErr?.message}`, pdfErr?.stack);
+        safeReject(new InternalServerErrorException('Failed to generate report card document'));
+      });
+
       doc.on('end', async () => {
-        const pdfData = Buffer.concat(buffers);
-        const fileKey = `report-cards/${branchId}/${examId}/${studentId}.pdf`;
-        
+        // Guard against post-rejection execution (e.g. if stream error fired before end)
+        if (isSettled) return;
+
         try {
-          await this.s3Client.send(new PutObjectCommand({
-            Bucket: this.configService.get('R2_BUCKET_NAME') || 'nkc-ims-vault',
-            Key: fileKey,
-            Body: pdfData,
-            ContentType: 'application/pdf',
-          }));
-
-          const url = await getSignedUrl(
-            this.s3Client,
-            new GetObjectCommand({
+          const pdfData = Buffer.concat(buffers);
+          const fileKey = `report-cards/${branchId}/${examId}/${studentId}.pdf`;
+          
+          try {
+            await this.s3Client.send(new PutObjectCommand({
               Bucket: this.configService.get('R2_BUCKET_NAME') || 'nkc-ims-vault',
-              Key: fileKey
-            }),
-            { expiresIn: 3600 }
-          );
+              Key: fileKey,
+              Body: pdfData,
+              ContentType: 'application/pdf',
+            }));
+          } catch (uploadErr: any) {
+            this.logger.error(`Failed to upload report card to R2: ${uploadErr?.message}`, uploadErr?.stack);
+            return safeReject(
+              new ServiceUnavailableException(
+                'Object storage upload failed. Report card generation is temporarily unavailable.'
+              )
+            );
+          }
 
-          resolve({ url });
-        } catch (err) {
-          reject(err);
+          if (isSettled) return;
+
+          try {
+            const url = await getSignedUrl(
+              this.s3Client,
+              new GetObjectCommand({
+                Bucket: this.configService.get('R2_BUCKET_NAME') || 'nkc-ims-vault',
+                Key: fileKey
+              }),
+              { expiresIn: 3600 }
+            );
+
+            safeResolve({ url });
+          } catch (signingErr: any) {
+            this.logger.error(`Failed to generate presigned URL for report card: ${signingErr?.message}`, signingErr?.stack);
+            return safeReject(
+              new BadGatewayException('Failed to generate secure download link for report card')
+            );
+          }
+        } catch (endErr: any) {
+          this.logger.error(`Unexpected report card processing error: ${endErr?.message}`, endErr?.stack);
+          safeReject(new InternalServerErrorException('Failed to generate report card document'));
         }
       });
 
-      // Draw PDF
-      doc.fontSize(20).text('Report Card', { align: 'center' });
-      doc.moveDown();
-      doc.fontSize(14).text(`Name: ${student.firstName} ${student.lastName}`);
-      doc.text(`Enrollment No: ${student.enrollmentNumber}`);
-      doc.text(`Exam: ${exam.name} (${exam.examDate.toISOString().split('T')[0]})`);
-      doc.moveDown();
+      try {
+        // Draw PDF
+        doc.fontSize(20).text('Report Card', { align: 'center' });
+        doc.moveDown();
+        doc.fontSize(14).text(`Name: ${student.firstName} ${student.lastName}`);
+        doc.text(`Enrollment No: ${student.enrollmentNumber}`);
+        doc.text(`Exam: ${exam.name} (${exam.examDate.toISOString().split('T')[0]})`);
+        doc.moveDown();
 
-      doc.fontSize(12);
-      let totalObtained = 0;
-      results.forEach(r => {
-        doc.text(`${r.subject.name}: ${r.marksObtained} / ${r.subject.maxMarks}`);
-        totalObtained += r.marksObtained;
-      });
+        doc.fontSize(12);
+        let totalObtained = 0;
+        results.forEach(r => {
+          doc.text(`${r.subject.name}: ${r.marksObtained} / ${r.subject.maxMarks}`);
+          totalObtained += r.marksObtained;
+        });
 
-      doc.moveDown();
-      doc.fontSize(14).text(`Total: ${totalObtained} / ${exam.totalMarks}`);
-      
-      const percentage = exam.totalMarks > 0 ? (totalObtained / exam.totalMarks) * 100 : 0;
-      doc.text(`Percentage: ${percentage.toFixed(2)}%`);
+        doc.moveDown();
+        doc.fontSize(14).text(`Total: ${totalObtained} / ${exam.totalMarks}`);
+        
+        const percentage = exam.totalMarks > 0 ? (totalObtained / exam.totalMarks) * 100 : 0;
+        doc.text(`Percentage: ${percentage.toFixed(2)}%`);
 
-      doc.end();
+        doc.end();
+      } catch (renderErr: any) {
+        this.logger.error(`Failed to render report card PDF: ${renderErr?.message}`, renderErr?.stack);
+        safeReject(new InternalServerErrorException('Failed to generate report card document'));
+      }
     });
   }
 
