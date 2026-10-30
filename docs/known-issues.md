@@ -97,11 +97,11 @@
 - **Detail:** When initial authentication returns `mfa_required: true`, the user is redirected to `/login/mfa` with a 6-digit TOTP code entry input. Submitting verifies via `POST /auth/mfa/verify` with cookies and updates Zustand auth state.
 - **Verification:** Verified end-to-end via Playwright suite across all test specifications using real `otplib` generated TOTP codes.
 
-### STUB-002 — SMS provider is a stub
-- **Status:** DEFERRED
-- **File:** `apps/backend/src/modules/notifications/providers/sms.provider.ts`
-- **Detail:** The SMS provider class exists and is called from the `fee-reminders` BullMQ processor, but the actual SMS gateway (Twilio, MSG91, etc.) is not integrated. The `send()` method is a no-op or stub.
-- **Impact:** Fee reminder SMS messages to guardians are never actually sent, even when the BullMQ job fires.
+### STUB-002 — SMS channel removed; WhatsApp is sole messaging channel
+- **Status:** CANCELLED / SUPERSEDED (Product decision: SMS channel abandoned in favor of WhatsApp-only messaging)
+- **File:** `apps/backend/src/modules/notifications/providers/whatsapp.provider.ts`, `apps/backend/src/modules/notifications/processors/fee-reminders.processor.ts`
+- **Detail:** Per definitive product requirements, SMS messaging is permanently removed from project scope. NKC IMS standardizes exclusively on WhatsApp (`NotificationChannel.WHATSAPP`) for parent and guardian communication (both attendance absent alerts and fee payment reminders). `FeeRemindersProcessor` has been decoupled from SMS and unified under `WhatsAppProvider`.
+- **Outstanding Integration Note:** The current WhatsApp implementation operates via a simulated development adapter (`WhatsAppProvider`). Real WhatsApp API integration (Meta Cloud API / WhatsApp Business API) is documented as outstanding and deferred until approved Meta Cloud API credentials and registered message templates are provided. Simulated dispatches are strictly recorded as `status: SENT` with `metadata: { deliveryStatus: SIMULATED, isSimulated: true }`, and are never falsely reported as `DELIVERED`.
 
 ### STUB-003 — Data export produces mock output
 - **Status:** FIXED 2026-10-04

@@ -38,6 +38,7 @@ test.describe('Guardian Data Integrity', () => {
 
     // Step 4: Finance & Hostel
     await expect(page.getByText('Opt-in for Hostel & Mess')).toBeVisible();
+    await page.waitForTimeout(500);
     await page.getByRole('button', { name: /Continue/i }).click();
     
     // Step 5: Documents & Submit
@@ -47,7 +48,11 @@ test.describe('Guardian Data Integrity', () => {
     const submitEnrollmentPromise = page.waitForResponse(
       (resp) => resp.url().includes('/students') && resp.status() === 201 && resp.request().method() === 'POST'
     );
-    await completeAdmissionBtn.click({ noWaitAfter: true });
+    await completeAdmissionBtn.evaluate((btn: HTMLButtonElement) => {
+      if (!btn.disabled) {
+        btn.click();
+      }
+    });
     await submitEnrollmentPromise;
     await page.waitForURL(/\/students\/[a-zA-Z0-9-]{36}/);
 

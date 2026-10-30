@@ -648,6 +648,7 @@ function NewStudentPageContent() {
           
           {step < STEPS.length ? (
             <Button 
+              key="continue-btn"
               type="button" 
               onClick={() => setStep(s => Math.min(STEPS.length, s + 1))}
               className="w-[120px] gap-1"
@@ -656,6 +657,7 @@ function NewStudentPageContent() {
             </Button>
           ) : (
             <Button 
+              key="complete-admission-btn"
               id="complete-admission-btn"
               type="submit" 
               form="student-form" 

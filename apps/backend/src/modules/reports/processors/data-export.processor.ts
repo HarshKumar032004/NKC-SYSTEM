@@ -11,6 +11,9 @@ import { PassThrough } from 'stream';
 import { STORAGE_CLIENT } from '../../storage/storage.module';
 import { ConfigService } from '@nestjs/config';
 import { Inject } from '@nestjs/common';
+import { tenantAls } from '../../../common/tenant/tenant.context';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Processor('data-export')
 export class DataExportProcessor extends WorkerHost {
@@ -28,15 +31,28 @@ export class DataExportProcessor extends WorkerHost {
   }
 
   async process(job: Job<any, any, string>): Promise<any> {
-    this.logger.log(`Processing data export job: ${job.id}`);
-    const { branchId, userId, type } = job.data;
+    const { branchId, userId, type } = job.data || {};
+    this.logger.log(`Processing data export job: ${job.id} for branch ${branchId}`);
 
-    try {
-      const passThrough = new PassThrough();
-      const csvStream = fastcsv.format({ headers: true });
-      csvStream.pipe(passThrough);
+    if (!branchId || typeof branchId !== 'string' || !UUID_REGEX.test(branchId)) {
+      this.logger.error(`Export job ${job.id} rejected: invalid or missing branchId "${branchId}"`);
+      throw new Error(`Invalid branchId provided for export job ${job.id}`);
+    }
 
-      const fileName = `exports/${branchId}/${type}-${Date.now()}.csv`;
+    if (!userId || typeof userId !== 'string' || !UUID_REGEX.test(userId)) {
+      this.logger.error(`Export job ${job.id} rejected: invalid or missing userId "${userId}"`);
+      throw new Error(`Invalid userId provided for export job ${job.id}`);
+    }
+
+    return tenantAls.run({ branchId, bypassRls: false }, async () => {
+      try {
+        const passThrough = new PassThrough();
+        passThrough.on('error', () => {});
+        const csvStream = fastcsv.format({ headers: true });
+        csvStream.pipe(passThrough);
+        csvStream.on('error', () => {});
+
+        const fileName = `exports/${branchId}/${type}-${Date.now()}.csv`;
       
       const uploadParams = {
         Bucket: this.bucketName,
@@ -45,14 +61,24 @@ export class DataExportProcessor extends WorkerHost {
         ContentType: 'text/csv'
       };
 
-      // Start the upload concurrently so it consumes the stream
-      const uploadPromise = this.s3Client.send(new PutObjectCommand(uploadParams));
+      let uploadError: Error | null = null;
+      const uploadPromise = this.s3Client
+        .send(new PutObjectCommand(uploadParams))
+        .catch((err: any) => {
+          uploadError = err;
+          passThrough.destroy(err);
+          return null;
+        });
 
       try {
         let cursor: string | undefined = undefined;
         const BATCH_SIZE = 1000;
         
         while (true) {
+          if (uploadError) {
+            throw uploadError;
+          }
+
           const query: any = {
             where: { branchId },
             take: BATCH_SIZE,
@@ -74,6 +100,9 @@ export class DataExportProcessor extends WorkerHost {
           if (batch.length === 0) break;
 
           for (const row of batch) {
+            if (uploadError) {
+              throw uploadError;
+            }
             const canWrite = csvStream.write(row);
             if (!canWrite) {
               await new Promise((resolve) => csvStream.once('drain', resolve));
@@ -85,6 +114,9 @@ export class DataExportProcessor extends WorkerHost {
 
         csvStream.end();
         await uploadPromise;
+        if (uploadError) {
+          throw uploadError;
+        }
       } catch (streamErr) {
         passThrough.destroy();
         // Fallback destroy just in case
@@ -125,5 +157,6 @@ export class DataExportProcessor extends WorkerHost {
       
       throw err;
     }
+    });
   }
 }
