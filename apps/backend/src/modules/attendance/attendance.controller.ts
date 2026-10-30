@@ -1,6 +1,7 @@
 import { Controller, Post, Get, Body, Query, Req, UseGuards } from '@nestjs/common';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { AttendanceService, BulkAttendanceDto } from './attendance.service';
+import { ReconcileAlertsDto } from './dto/reconcile-alerts.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
 import { CheckPolicies } from '../../casl/check-policies.decorator';
@@ -10,6 +11,12 @@ import { Action } from '../../casl/action.enum';
 @UseGuards(JwtAuthGuard, PoliciesGuard)
 export class AttendanceController {
   constructor(private readonly attendanceService: AttendanceService) {}
+
+  @Post('reconcile-alerts')
+  @CheckPolicies((ability) => ability.can(Action.Update, 'AttendanceRecord'))
+  reconcileAlerts(@Body() dto: ReconcileAlertsDto, @ActiveBranch() branchId: string) {
+    return this.attendanceService.reconcileAbsentAlerts(branchId, dto.date);
+  }
 
   @Post('bulk')
   @CheckPolicies((ability) => ability.can(Action.Create, 'AttendanceRecord'))

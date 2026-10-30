@@ -125,9 +125,10 @@
 - **Verification:** Verified by unit tests in `privacy.controller.spec.ts` (7 tests) and `privacy.service.spec.ts` (3 tests).
 
 ### STUB-005 — Attendance-alerts BullMQ processor exists but trigger is unknown
-- **Status:** UNKNOWN
-- **File:** `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.ts`
-- **Detail:** The processor file exists but nothing in the explored codebase was found to enqueue jobs to the `attendance-alerts` queue. The queue may be enqueued from the attendance gateway or a cron — not confirmed.
+- **Status:** FIXED 2026-10-18
+- **File:** `apps/backend/src/modules/attendance/attendance.service.ts`, `apps/backend/src/modules/attendance/attendance.controller.ts`, `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.ts`
+- **Detail:** In Phase 12.0.2, absent attendance records trigger BullMQ alert jobs post-commit via `attendance_alert__${branchId}__${studentId}__${date}` deterministic IDs. Outbox reconciliation is established via administrative endpoint `POST /attendance/reconcile-alerts` and twice-daily cron (`0 15,18 * * *` IST) with hardened Redis mutex locking. The processor implements guardian phone canonicalization (+91), primary phone deduplication, PostgreSQL advisory locking, token-conditional persistence, and truthful mock status (`SENT` with `metadata.deliveryStatus = 'SIMULATED'`).
+- **Verification:** Verified at Phase 12.0.2 baseline by 20 unit tests in `attendance.service.spec.ts` and 34 unit tests in `attendance-alerts.processor.spec.ts` (157 total backend tests); later reported state: 36 processor tests and 181 total backend tests.
 
 ---
 

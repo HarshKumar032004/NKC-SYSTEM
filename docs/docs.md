@@ -348,7 +348,14 @@ Student ledger with `feeInstallments` (+ feeStructure) and `paymentTransactions`
 
 **Permission:** `Create` on `AttendanceRecord`  
 **Request:** `{ batchId, date, records: [{ studentId, status, remarks? }] }`  
-Upserts `AttendanceRecord` (unique: studentId + date + batchId).
+Upserts `AttendanceRecord` (unique: studentId + date + batchId). Post-commit (strictly outside the interactive database transaction), detects `ABSENT` records and enqueues BullMQ jobs to the `attendance-alerts` queue with deterministic, colon-free job IDs: `attendance_alert__${branchId}__${studentId}__${date}`. Enqueue failures are logged with `[ATTENDANCE_ALERT_ENQUEUE_FAILED]` and returned in the response without failing attendance persistence.
+
+### Attendance — `POST /attendance/reconcile-alerts`
+
+**Permission:** `Update` on `AttendanceRecord`  
+**Request:** `{ date: string }` (YYYY-MM-DD, validated calendar date within 2000–2099)  
+**Header / Branch:** `@ActiveBranch()` branch-scoped.  
+Audits PostgreSQL attendance records for absent students and recovers missing or failed alerts. Uses a hardened Redis mutex lock (`lock:attendance_reconciliation:${branchId}:${date}`) with a 30s TTL, non-overlapping heartbeat renewal every 10s, pre-mutation token ownership verification, and safe Lua script release. Evaluates each guardian independently (recipient-aware deduplication) and re-enqueues only if an eligible guardian is uncovered. Scheduled unattended cron (`handleScheduledReconciliation`, twice daily at 15:00 and 18:00 IST) discovers active branches via authorized `tenantAls.run({ bypassRls: true })` using native Prisma `branch.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } })`, and executes reconciliation per branch inside `tenantAls.run({ branchId: branch.id, bypassRls: false })` with per-branch error isolation; real-time session attendance alerts and manual reconciliation (`POST /attendance/reconcile-alerts`) remain fully active and branch-isolated.
 
 ### Attendance — `GET /attendance/rollup`
 
