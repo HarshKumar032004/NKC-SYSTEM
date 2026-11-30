@@ -12,9 +12,11 @@ out
 
 # Env
 .env
+.env.*
 .env.local
 .env.*.local
 !.env.example
+!**/.env.example
 
 # Logs & coverage
 logs
@@ -24,9 +26,7 @@ coverage
 
 # IDE / OS
 .idea
-.vscode/*
-!.vscode/extensions.json
-!.vscode/settings.json
+.vscode/
 .DS_Store
 Thumbs.db
 
@@ -38,8 +38,10 @@ docker-data
 
 # Explicitly ignore nested env files
 **/.env
+**/.env.*
 **/.env.local
 **/.env.*.local
+!**/.env.example
 
 # Playwright CLI output (may contain credentials)
 .playwright-cli/
@@ -51,3 +53,63 @@ test-results/
 # Database Backups
 backups/
 *.sql.gz
+
+# AI Agents, Skills, Planning & Scratch
+.adal/
+.agents/
+.aider-desk/
+.augment/
+.autohand/
+.bob/
+.claude/
+.codeartsdoer/
+.codebuddy/
+.codemaker/
+.codestudio/
+.commandcode/
+.continue/
+.cortex/
+.crush/
+.devin/
+.forge/
+.fx/
+.goose/
+.grok/
+.hermes/
+.iflow/
+.inferencesh/
+.jazz/
+.junie/
+.kimchi/
+.kiro/
+.kode/
+.lingma/
+.mcpjam/
+.minimax/
+.moxby/
+.mux/
+.neovate/
+.ona/
+.openhands/
+.pi/
+.pochi/
+.posit/
+.qoder/
+.qwen/
+.reasonix/
+.roo/
+.rovodev/
+.tabnine/
+.terramind/
+.tinycloud/
+.trae/
+.vibe/
+.windsurf/
+.zcode/
+.zencoder/
+.planning/
+skills/
+data/skills/
+skills-lock.json
+AGENTS.md
+apps/backend/build_output.txt
