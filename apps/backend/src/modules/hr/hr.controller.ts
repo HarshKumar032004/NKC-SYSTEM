@@ -1,11 +1,11 @@
-import { Controller, Get, Post, Put, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Put, Patch, Body, Param, Query, UseGuards, ParseUUIDPipe } from '@nestjs/common';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { HrService } from './hr.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
 import { CheckPolicies } from '../../casl/check-policies.decorator';
 import { Action } from '../../casl/action.enum';
-import { CreateTeacherDto, GeneratePayrollDto, UpdatePayrollDto } from './dto/hr.dto';
+import { CreateTeacherDto, GeneratePayrollDto, UpdatePayrollDto, UpdateTeacherDto } from './dto/hr.dto';
 
 @UseGuards(JwtAuthGuard, PoliciesGuard)
 @Controller('hr')
@@ -26,8 +26,18 @@ export class HrController {
 
   @Get('teachers/:id')
   @CheckPolicies((ability) => ability.can(Action.Read, 'User'))
-  async getTeacherById(@ActiveBranch() branchId: string, @Param('id') id: string) {
+  async getTeacherById(@ActiveBranch() branchId: string, @Param('id', ParseUUIDPipe) id: string) {
     return this.hrService.getTeacherById(branchId, id);
+  }
+
+  @Patch('teachers/:id')
+  @CheckPolicies((ability) => ability.can(Action.Manage, 'User'))
+  async updateTeacher(
+    @ActiveBranch() branchId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() data: UpdateTeacherDto,
+  ) {
+    return this.hrService.updateTeacher(branchId, id, data);
   }
 
   @Get('teachers/:id/workload')

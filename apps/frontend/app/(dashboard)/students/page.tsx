@@ -3,7 +3,7 @@
 import { Suspense, useCallback, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useQuery, useInfiniteQuery, keepPreviousData } from '@tanstack/react-query';
+import { useQuery, useInfiniteQuery } from '@tanstack/react-query';
 import { apiClient } from '@/lib/api/client';
 import { useAuthStore } from '@/store/auth-store';
 import { Plus, Loader2 } from 'lucide-react';
@@ -157,14 +157,18 @@ function StudentsPageContent() {
         data: StudentListItem[];
         meta: { hasMore: boolean; nextCursor: string | null };
       }>('/students', {
-        params: { branchId: activeBranchId, ...filters, cursor: pageParam },
+        params: {
+          branchId: activeBranchId,
+          ...filters,
+          ...(pageParam ? { cursor: pageParam } : {}),
+        },
         signal,
       });
       return res.data;
     },
-    getNextPageParam: (lastPage) => lastPage.meta.nextCursor ?? undefined,
+    getNextPageParam: (lastPage) =>
+      lastPage.meta?.hasMore ? (lastPage.meta.nextCursor ?? undefined) : undefined,
     enabled: !!activeBranchId && !waitingForBatchValidation,
-    placeholderData: keepPreviousData,
   });
 
   const students = useMemo(

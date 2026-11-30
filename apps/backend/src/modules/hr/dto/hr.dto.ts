@@ -89,6 +89,41 @@ export class CreateTeacherDto {
   password?: string;
 }
 
+export class UpdateTeacherDto {
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(150)
+  name?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  phone?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  address?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  specialization?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  baseSalary?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  hourlyRate?: number;
+}
+
 export class GeneratePayrollDto {
   @Type(() => Number)
   @IsInt()

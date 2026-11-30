@@ -3,7 +3,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { PayrollStatus, DayOfWeek, Prisma } from '@prisma/client';
 import { parse, differenceInMinutes, getDaysInMonth } from 'date-fns';
 import { checkPwnedPassword } from '../../utils/pwned-password.util';
-import { CreateTeacherDto, UpdatePayrollDto } from './dto/hr.dto';
+import { CreateTeacherDto, UpdatePayrollDto, UpdateTeacherDto } from './dto/hr.dto';
 
 @Injectable()
 export class HrService {
@@ -250,6 +250,42 @@ export class HrService {
 
     if (!teacher) throw new NotFoundException('Teacher not found');
     return teacher;
+  }
+
+  /**
+   * Update a branch-scoped teacher profile
+   */
+  async updateTeacher(branchId: string, id: string, data: UpdateTeacherDto) {
+    const existing = await this.prisma.teacherProfile.findFirst({
+      where: { id, branchId },
+      select: { id: true },
+    });
+
+    if (!existing) throw new NotFoundException('Teacher not found');
+
+    const updateData: Prisma.TeacherProfileUpdateInput = {};
+    if (data.name !== undefined) updateData.name = data.name.trim();
+    if (data.phone !== undefined) updateData.phone = data.phone.trim() || null;
+    if (data.address !== undefined) updateData.address = data.address.trim() || null;
+    if (data.specialization !== undefined) updateData.specialization = data.specialization.trim() || null;
+    if (data.baseSalary !== undefined) updateData.baseSalary = data.baseSalary;
+    if (data.hourlyRate !== undefined) updateData.hourlyRate = data.hourlyRate;
+
+    return this.prisma.teacherProfile.update({
+      where: { id: existing.id },
+      data: updateData,
+      include: {
+        user: {
+          select: { id: true, email: true, isActive: true },
+        },
+        teacherSubjects: {
+          include: { subject: true },
+        },
+        payrollRecords: {
+          orderBy: [{ year: 'desc' }, { month: 'desc' }],
+        },
+      },
+    });
   }
 
   /**

@@ -19,7 +19,7 @@ export default function TimetablePage() {
   const activeBranchId = useAuthStore(s => s.activeBranchId);
   const calendarRef = useRef<FullCalendar>(null);
 
-  const [filterType, setFilterType] = useState('ALL');
+  const [filterType, setFilterType] = useState<'ALL' | 'BATCH' | 'TEACHER' | 'ROOM'>('ALL');
   const [filterValue, setFilterValue] = useState('');
 
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -34,6 +34,34 @@ export default function TimetablePage() {
     },
     enabled: !!activeBranchId,
   });
+
+  // Secondary filter entity datasets
+  const { data: batches = [] } = useQuery<Array<{ id: string; name: string }>>({
+    queryKey: ['timetable-filter-batches', activeBranchId],
+    queryFn: async () => (await apiClient.get('/operations/batches')).data,
+    enabled: !!activeBranchId && filterType === 'BATCH',
+  });
+
+  const { data: teachers = [] } = useQuery<Array<{ id: string; name: string }>>({
+    queryKey: ['timetable-filter-teachers', activeBranchId],
+    queryFn: async () => (await apiClient.get('/hr/teachers')).data,
+    enabled: !!activeBranchId && filterType === 'TEACHER',
+  });
+
+  const { data: rooms = [] } = useQuery<Array<{ id: string; name: string }>>({
+    queryKey: ['timetable-filter-rooms', activeBranchId],
+    queryFn: async () => (await apiClient.get('/operations/rooms')).data,
+    enabled: !!activeBranchId && filterType === 'ROOM',
+  });
+
+  const secondaryOptions =
+    filterType === 'BATCH'
+      ? batches
+      : filterType === 'TEACHER'
+        ? teachers
+        : filterType === 'ROOM'
+          ? rooms
+          : [];
 
   // Map to FullCalendar events
   const mapSessionsToEvents = () => {
@@ -51,7 +79,7 @@ export default function TimetablePage() {
 
         return {
           id: s.id,
-          title: `${s.batch.name} - ${s.teacher.name || 'Unknown'} (${s.room.name})`,
+          title: `${s.batch?.name || 'Batch'} - ${s.teacher?.name || 'Unknown'} (${s.room?.name || 'Room'})`,
           startTime: s.startTime,
           endTime: s.endTime,
           daysOfWeek: [daysMap[s.dayOfWeek]],
@@ -111,8 +139,14 @@ export default function TimetablePage() {
       <div className="flex items-center justify-between shrink-0">
         <h1 className="text-2xl font-bold tracking-tight">Timetable</h1>
 
-        <div className="flex gap-4">
-          <Select value={filterType} onValueChange={setFilterType}>
+        <div className="flex flex-wrap gap-3">
+          <Select
+            value={filterType}
+            onValueChange={(value) => {
+              setFilterType(value as 'ALL' | 'BATCH' | 'TEACHER' | 'ROOM');
+              setFilterValue('');
+            }}
+          >
             <SelectTrigger className="w-[150px]">
               <SelectValue placeholder="Filter By" />
             </SelectTrigger>
@@ -124,7 +158,39 @@ export default function TimetablePage() {
             </SelectContent>
           </Select>
 
-          {/* If a filter is selected, we could show another Select for the specific item. Skipping for brevity. */}
+          {filterType !== 'ALL' && (
+            <Select
+              value={filterValue || 'ALL'}
+              onValueChange={(value) => setFilterValue(value === 'ALL' ? '' : value)}
+            >
+              <SelectTrigger className="w-[200px]">
+                <SelectValue
+                  placeholder={
+                    filterType === 'BATCH'
+                      ? 'Select Batch'
+                      : filterType === 'TEACHER'
+                        ? 'Select Teacher'
+                        : 'Select Room'
+                  }
+                />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ALL">
+                  All{' '}
+                  {filterType === 'BATCH'
+                    ? 'Batches'
+                    : filterType === 'TEACHER'
+                      ? 'Teachers'
+                      : 'Rooms'}
+                </SelectItem>
+                {secondaryOptions.map((item) => (
+                  <SelectItem key={item.id} value={item.id}>
+                    {item.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
 
           <Button onClick={() => { setSelectedEvent(null); setIsModalOpen(true); }}>
             Create Session

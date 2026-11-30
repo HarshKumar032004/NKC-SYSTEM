@@ -118,7 +118,7 @@ export default function RapidFireAttendancePage() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [focusedIndex, enrollments]);
+  }, [focusedIndex, enrollments, records, date]);
 
   // Auto-scroll to focused row
   useEffect(() => {
@@ -154,6 +154,10 @@ export default function RapidFireAttendancePage() {
       date,
       records: payloadRecords
     });
+  };
+
+  const markStudentStatus = (studentId: string, status: string) => {
+    setRecords((prev) => ({ ...prev, [studentId]: status }));
   };
 
   if (enrollmentsLoading) return <Loading variant="page" text="Loading students..." />;
@@ -207,11 +211,18 @@ export default function RapidFireAttendancePage() {
                   </TableCell>
                   <TableCell>{enrollment.student.enrollmentNumber}</TableCell>
                   <TableCell>
-                    <div className="flex gap-2">
-                      <StatusBadge type="PRESENT" isActive={status === 'PRESENT'} />
-                      <StatusBadge type="ABSENT" isActive={status === 'ABSENT'} />
-                      <StatusBadge type="LATE" isActive={status === 'LATE'} />
-                      <StatusBadge type="EXCUSED" isActive={status === 'EXCUSED'} />
+                    <div className="flex flex-wrap gap-2">
+                      {(['PRESENT', 'ABSENT', 'LATE', 'EXCUSED'] as const).map((pillType) => (
+                        <StatusBadge
+                          key={pillType}
+                          type={pillType}
+                          isActive={status === pillType}
+                          onSelect={() => {
+                            setFocusedIndex(idx);
+                            markStudentStatus(enrollment.student.id, pillType);
+                          }}
+                        />
+                      ))}
                     </div>
                   </TableCell>
                 </TableRow>
@@ -231,20 +242,41 @@ export default function RapidFireAttendancePage() {
   );
 }
 
-function StatusBadge({ type, isActive }: { type: string; isActive: boolean }) {
+function StatusBadge({
+  type,
+  isActive,
+  onSelect,
+}: {
+  type: string;
+  isActive: boolean;
+  onSelect: () => void;
+}) {
   const getColors = () => {
     switch (type) {
-      case 'PRESENT': return isActive ? 'bg-green-600 text-white' : 'bg-slate-100 text-slate-400';
-      case 'ABSENT': return isActive ? 'bg-red-600 text-white' : 'bg-slate-100 text-slate-400';
-      case 'LATE': return isActive ? 'bg-yellow-500 text-white' : 'bg-slate-100 text-slate-400';
-      case 'EXCUSED': return isActive ? 'bg-blue-500 text-white' : 'bg-slate-100 text-slate-400';
-      default: return 'bg-slate-100 text-slate-400';
+      case 'PRESENT':
+        return isActive ? 'bg-green-600 text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200';
+      case 'ABSENT':
+        return isActive ? 'bg-red-600 text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200';
+      case 'LATE':
+        return isActive ? 'bg-yellow-500 text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200';
+      case 'EXCUSED':
+        return isActive ? 'bg-blue-500 text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200';
+      default:
+        return 'bg-slate-100 text-slate-500 hover:bg-slate-200';
     }
   };
 
   return (
-    <span className={`px-3 py-1 rounded-full text-xs font-semibold ${getColors()}`}>
+    <button
+      type="button"
+      aria-pressed={isActive}
+      onClick={(e) => {
+        e.stopPropagation();
+        onSelect();
+      }}
+      className={`cursor-pointer rounded-full px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${getColors()}`}
+    >
       {type}
-    </span>
+    </button>
   );
 }

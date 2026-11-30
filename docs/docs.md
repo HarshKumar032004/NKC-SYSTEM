@@ -119,7 +119,7 @@ Weekly grid. Create session with batch/teacher/room/day/time → server runs 3-a
 **File:** `app/(dashboard)/hr/page.tsx`  
 TanStack Table listing teachers. "Add Teacher" dialog: name/phone/address/specialization/salary fields; optional login account creation checkbox.  
 Salary entered as ₹ (float in form) → multiplied ×100 before POST (backend stores in paise).  
-**Endpoints:** `GET /hr/teachers`, `POST /hr/teachers`, `GET /hr/teachers/:id`, `GET /hr/teachers/:id/workload`.
+**Endpoints:** `GET /hr/teachers`, `POST /hr/teachers`, `GET /hr/teachers/:id`, `PATCH /hr/teachers/:id`, `GET /hr/teachers/:id/workload`.
 
 ### `/hr/payroll`
 
@@ -458,6 +458,10 @@ Transaction: if `createAccount=true` → create User (argon2 hash, FACULTY role)
 ### HR — `GET /hr/teachers/:id`
 
 Profile with user, subjects, all payroll records (sorted year/month desc).
+
+### HR — `PATCH /hr/teachers/:id`
+
+Requires `Action.Manage` on `User` (`PoliciesGuard`). Validates `UpdateTeacherDto` (`name`, `phone`, `address`, `specialization`, `baseSalary`, `hourlyRate` as non-negative integer paise), verifies `{ id, branchId }` ownership, and updates allowed fields.
 
 ### HR — `GET /hr/teachers/:id/workload?month=&year=`
 
