@@ -240,10 +240,10 @@ export default function DashboardLayout({
                               <Link
                                 href={item.href}
                                 prefetch={false}
-                                className="flex items-center gap-2.5 px-2 py-1.5 text-sm"
+                                className="flex items-center gap-2.5 px-2 py-1.5 text-sm group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
                               >
                                 <item.icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                                <span>{item.name}</span>
+                                <span className="truncate group-data-[collapsible=icon]:hidden">{item.name}</span>
                               </Link>
                             </SidebarMenuButton>
                           </SidebarMenuItem>
@@ -266,9 +266,9 @@ export default function DashboardLayout({
             </SidebarFooter>
           </Sidebar>
 
-          <SidebarInset className="flex min-w-0 flex-1 flex-col bg-background">
+          <SidebarInset className="flex min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
             <div className="flex min-h-svh flex-1 flex-col">
-              <header className="sticky top-0 z-20 flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-surface px-3 sm:px-4">
+              <header className="sticky top-0 z-20 flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-surface/95 px-3 backdrop-blur-xs supports-[backdrop-filter]:bg-surface/85 sm:px-4">
                 <div className="flex min-w-0 items-center gap-2 sm:gap-3">
                   {/* Sidebar Toggle */}
                   <SidebarTrigger
@@ -330,6 +330,15 @@ export default function DashboardLayout({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+                  {/* Mobile / Tablet Search Trigger */}
+                  <button
+                    type="button"
+                    onClick={() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }))}
+                    aria-label="Open command palette"
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-md text-content-muted transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus lg:hidden"
+                  >
+                    <Search className="h-4 w-4" aria-hidden="true" />
+                  </button>
 
                   {/* Branch Switcher */}
                   {user?.role === 'SUPER_ADMIN' && (

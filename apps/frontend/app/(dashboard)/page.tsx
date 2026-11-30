@@ -206,7 +206,7 @@ async function DashboardData({ activeBranchId }: { activeBranchId: string }) {
         </div>
 
         <div className="grid gap-5 lg:grid-cols-12">
-          <Card className="lg:col-span-7">
+          <Card className="min-w-0 overflow-hidden lg:col-span-7">
             <CardHeader>
               <SectionHeading
                 title={"Today's schedule"}
@@ -217,7 +217,13 @@ async function DashboardData({ activeBranchId }: { activeBranchId: string }) {
             <CardContent className="pt-0">
               {realtime?.todayClasses?.length ? (
                 <div className="divide-y divide-border">
-                  {realtime.todayClasses.map((session: any) => (
+                  {realtime.todayClasses.map((session: any) => {
+                    const teacherName =
+                      session.teacher?.name ??
+                      ([session.teacher?.firstName, session.teacher?.lastName]
+                        .filter(Boolean)
+                        .join(' ') || 'Instructor TBD');
+                    return (
                     <div key={session.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 py-3 first:pt-0 last:pb-0">
                       <div className="flex min-w-[4.5rem] flex-col items-center rounded-md border border-primary/20 bg-primary-subtle px-2 py-1.5 text-center">
                         <Clock3 className="mb-0.5 h-3.5 w-3.5 text-primary" aria-hidden="true" />
@@ -231,14 +237,15 @@ async function DashboardData({ activeBranchId }: { activeBranchId: string }) {
                       <div className="min-w-0">
                         <p className="truncate text-sm font-medium text-foreground">{session.batch?.name ?? 'Unnamed batch'}</p>
                         <p className="mt-0.5 truncate text-xs text-content-muted">
-                          {session.teacher?.firstName} {session.teacher?.lastName}
+                          {teacherName}
                         </p>
                       </div>
                       <Badge variant="outline" className="max-w-[8rem] truncate text-[11px]">
                         {session.room?.name ?? 'No room'}
                       </Badge>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <EmptyState
@@ -251,7 +258,7 @@ async function DashboardData({ activeBranchId }: { activeBranchId: string }) {
             </CardContent>
           </Card>
 
-          <Card className="border-destructive/20 lg:col-span-5">
+          <Card className="min-w-0 overflow-hidden border-destructive/20 lg:col-span-5">
             <CardHeader>
               <SectionHeading
                 title="Outstanding fees"
@@ -300,7 +307,7 @@ async function DashboardData({ activeBranchId }: { activeBranchId: string }) {
         </div>
 
         <div className="grid gap-5 lg:grid-cols-12">
-          <Card className="lg:col-span-5">
+          <Card className="min-w-0 overflow-hidden lg:col-span-5">
             <CardHeader>
               <SectionHeading
                 title="Recent admissions"
@@ -345,7 +352,7 @@ async function DashboardData({ activeBranchId }: { activeBranchId: string }) {
             </CardContent>
           </Card>
 
-          <Card className="lg:col-span-7">
+          <Card className="min-w-0 overflow-hidden lg:col-span-7">
             <CardHeader>
               <SectionHeading
                 title="Upcoming exams"

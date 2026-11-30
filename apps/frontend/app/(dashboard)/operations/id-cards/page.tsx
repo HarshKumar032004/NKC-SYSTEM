@@ -1,11 +1,16 @@
 'use client';
 
 import { useState } from 'react';
+import { IdCard, Download, Loader2, Users } from 'lucide-react';
+import { toast } from 'sonner';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { IdCard, Download, Loader2, Users } from 'lucide-react';
+import { apiClient } from '@/lib/api/client';
+import {
+  BatchSearchCombobox,
+  StudentSearchCombobox,
+} from '@/components/operations/entity-combobox';
 
 export default function IdCardPrintCenterPage() {
   const [studentId, setStudentId] = useState('');
@@ -14,19 +19,17 @@ export default function IdCardPrintCenterPage() {
   const [isGeneratingBulk, setIsGeneratingBulk] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001/api/v1';
-
-  // For file downloads, it's often easier to use the browser's native capabilities 
-  // with a token in an HTTP-only cookie, or fetching as blob and triggering download.
-  const handleDownload = async (url: string, filename: string, setLoader: (val: boolean) => void) => {
+  const handleDownload = async (
+    url: string,
+    filename: string,
+    setLoader: (val: boolean) => void,
+    successMessage: string,
+  ) => {
     setLoader(true);
     setErrorMsg('');
     try {
-      // In a real app with HttpOnly cookies, apiClient (Axios) handles credentials automatically.
-      // We'll fetch the blob using the shared apiClient.
-      const { apiClient } = await import('@/lib/api/client');
       const response = await apiClient.get(url, { responseType: 'blob' });
-      
+
       const blob = new Blob([response.data], { type: 'application/pdf' });
       const downloadUrl = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -36,101 +39,151 @@ export default function IdCardPrintCenterPage() {
       link.click();
       link.remove();
       window.URL.revokeObjectURL(downloadUrl);
+      toast.success(successMessage);
     } catch (err: any) {
-      console.error(err);
-      setErrorMsg(err.response?.data?.message || 'Failed to generate ID card. Ensure the ID is correct.');
+      let message = 'Failed to generate ID card PDF.';
+      if (err?.response?.data instanceof Blob) {
+        try {
+          const text = await err.response.data.text();
+          const parsed = JSON.parse(text);
+          if (parsed?.message) {
+            message = Array.isArray(parsed.message) ? parsed.message.join(', ') : parsed.message;
+          }
+        } catch {
+          // Use fallback message
+        }
+      } else if (err?.response?.data?.message) {
+        message = Array.isArray(err.response.data.message)
+          ? err.response.data.message.join(', ')
+          : err.response.data.message;
+      }
+      setErrorMsg(message);
+      toast.error(message);
     } finally {
       setLoader(false);
     }
   };
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto">
+    <div className="mx-auto max-w-5xl space-y-6">
       <div>
-        <h1 className="text-3xl font-bold tracking-tight flex items-center gap-2">
-          <IdCard className="h-8 w-8 text-primary" />
+        <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight sm:text-3xl">
+          <IdCard className="h-7 w-7 text-primary" aria-hidden="true" />
           ID Card Print Center
         </h1>
-        <p className="text-muted-foreground">Generate high-quality PDF identity cards for students and batches.</p>
+        <p className="text-sm text-content-muted">
+          Generate print-ready PDF identity cards for individual students or full batches.
+        </p>
       </div>
 
       {errorMsg && (
-        <div className="bg-red-50 text-red-600 p-4 rounded-md border border-red-200 text-sm">
+        <div
+          role="alert"
+          className="rounded-md border border-destructive/30 bg-destructive-subtle p-4 text-sm text-destructive"
+        >
           {errorMsg}
         </div>
       )}
 
-      <div className="grid md:grid-cols-2 gap-6">
+      <div className="grid gap-6 md:grid-cols-2">
         {/* Single Student Generation */}
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <IdCard className="h-5 w-5 text-slate-500" />
+              <IdCard className="h-5 w-5 text-content-muted" aria-hidden="true" />
               Single ID Card
             </CardTitle>
-            <CardDescription>Generate an ID card for a specific student.</CardDescription>
+            <CardDescription>Search and select a student to generate their ID card.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="space-y-2">
-              <Label htmlFor="studentId">Student UUID</Label>
-              <Input 
-                id="studentId" 
-                placeholder="Enter Student UUID" 
+              <Label htmlFor="id-card-student-select">Student</Label>
+              <StudentSearchCombobox
+                id="id-card-student-select"
                 value={studentId}
-                onChange={(e) => setStudentId(e.target.value)}
+                onChange={setStudentId}
+                disabled={isGeneratingSingle}
               />
             </div>
-            <Button 
-              className="w-full" 
+            <Button
+              className="w-full"
               disabled={!studentId || isGeneratingSingle}
-              onClick={() => handleDownload(`/operations/id-cards/student/${studentId}`, `id_card_${studentId}.pdf`, setIsGeneratingSingle)}
+              onClick={() =>
+                handleDownload(
+                  `/operations/id-cards/student/${studentId}`,
+                  `id_card_${studentId}.pdf`,
+                  setIsGeneratingSingle,
+                  'Student ID card PDF downloaded',
+                )
+              }
             >
               {isGeneratingSingle ? (
-                <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Generating...</>
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
+                  Generating PDF...
+                </>
               ) : (
-                <><Download className="mr-2 h-4 w-4" /> Download PDF</>
+                <>
+                  <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Download PDF
+                </>
               )}
             </Button>
           </CardContent>
         </Card>
 
         {/* Bulk Batch Generation */}
-        <Card className="border-primary/20 bg-primary/5">
+        <Card className="border-primary/20 bg-primary-subtle/30">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-primary">
-              <Users className="h-5 w-5" />
+              <Users className="h-5 w-5" aria-hidden="true" />
               Batch Bulk Generation
             </CardTitle>
-            <CardDescription>Generate a combined print-ready A4 PDF for an entire batch. Contains 4 cards per page.</CardDescription>
+            <CardDescription>
+              Generate a combined print-ready A4 PDF for an entire batch (4 cards per page).
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="space-y-2">
-              <Label htmlFor="batchId">Batch UUID</Label>
-              <Input 
-                id="batchId" 
-                placeholder="Enter Batch UUID" 
+              <Label htmlFor="id-card-batch-select">Batch</Label>
+              <BatchSearchCombobox
+                id="id-card-batch-select"
                 value={batchId}
-                onChange={(e) => setBatchId(e.target.value)}
+                onChange={setBatchId}
+                disabled={isGeneratingBulk}
               />
             </div>
-            <Button 
-              className="w-full bg-primary hover:bg-primary/90 text-primary-foreground" 
+            <Button
+              className="w-full"
               disabled={!batchId || isGeneratingBulk}
-              onClick={() => handleDownload(`/operations/id-cards/batch/${batchId}`, `batch_${batchId}_ids.pdf`, setIsGeneratingBulk)}
+              onClick={() =>
+                handleDownload(
+                  `/operations/id-cards/batch/${batchId}`,
+                  `batch_${batchId}_ids.pdf`,
+                  setIsGeneratingBulk,
+                  'Batch ID cards PDF downloaded',
+                )
+              }
             >
               {isGeneratingBulk ? (
-                <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Compiling Pages...</>
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
+                  Compiling Pages...
+                </>
               ) : (
-                <><Download className="mr-2 h-4 w-4" /> Generate Batch PDFs</>
+                <>
+                  <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Generate Batch PDFs
+                </>
               )}
             </Button>
-            
-            <div className="mt-4 p-4 bg-white dark:bg-slate-900 rounded-md border text-sm text-muted-foreground">
-              <p><strong>Print Instructions:</strong></p>
-              <ul className="list-disc list-inside mt-2 space-y-1">
-                <li>Paper Size: A4 (210 x 297 mm)</li>
+
+            <div className="mt-4 rounded-md border border-border bg-surface p-4 text-sm text-content-muted">
+              <p className="font-semibold text-foreground">Print Instructions</p>
+              <ul className="mt-2 list-inside list-disc space-y-1">
+                <li>Paper Size: A4 (210 × 297 mm)</li>
                 <li>Scale: Actual Size / 100% (Do not fit to page)</li>
-                <li>Cut lines are included around each 240x350pt card.</li>
+                <li>Cut lines are included around each 240×350pt card.</li>
               </ul>
             </div>
           </CardContent>

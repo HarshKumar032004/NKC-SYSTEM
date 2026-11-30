@@ -7,7 +7,7 @@ import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Eye, Plus, Loader2 } from 'lucide-react';
+import { Eye, Plus, Loader2, Copy, Check } from 'lucide-react';
 import Link from 'next/link';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
@@ -20,11 +20,13 @@ import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 
 export default function FeesGlobalLedgerPage() {
   const activeBranchId = useAuthStore(s => s.activeBranchId);
+  const userRole = useAuthStore(s => s.user?.role);
   const queryClient = useQueryClient();
   
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [isNewStructureOpen, setIsNewStructureOpen] = useState(false);
   const [newStructureData, setNewStructureData] = useState({ name: '', totalAmount: '' });
+  const [copiedStudentId, setCopiedStudentId] = useState<string | null>(null);
 
   const { data: students = [], isLoading: loadingLedger, isFetching } = useQuery({
     queryKey: ['fees-ledger', activeBranchId],
@@ -53,8 +55,42 @@ export default function FeesGlobalLedgerPage() {
       queryClient.invalidateQueries({ queryKey: ['fees-structures', activeBranchId] });
       setIsNewStructureOpen(false);
       setNewStructureData({ name: '', totalAmount: '' });
-    }
+      toast.success('Fee structure created successfully');
+    },
+    onError: (err: any) => {
+      const msg = err?.response?.data?.message;
+      toast.error(Array.isArray(msg) ? msg.join(', ') : msg || 'Failed to create fee structure');
+    },
   });
+
+  const handleCopyReminder = async (
+    student: any,
+    overdueAmount: number,
+    earliestDueDate: Date | null,
+  ) => {
+    const studentName = `${student.firstName} ${student.lastName}`.trim();
+    const formattedAmount = formatCurrencyFromPaise(overdueAmount);
+    const dueLabel = earliestDueDate
+      ? earliestDueDate.toLocaleDateString('en-IN', {
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+        })
+      : 'immediately';
+
+    const message = `Dear Parent/Guardian, this is a reminder that fee payment of ${formattedAmount} for ${studentName} (due ${dueLabel}) is overdue. Please clear the pending dues at the earliest. – NKC Institute`;
+
+    try {
+      await navigator.clipboard.writeText(message);
+      setCopiedStudentId(student.id);
+      toast.success(`Payment reminder copied for ${studentName}`);
+      setTimeout(() => {
+        setCopiedStudentId((prev) => (prev === student.id ? null : prev));
+      }, 2000);
+    } catch {
+      toast.error('Unable to access clipboard. Please copy details from the student ledger.');
+    }
+  };
 
   const handleCreateStructure = (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,7 +159,7 @@ export default function FeesGlobalLedgerPage() {
         <TabsList className="mb-4">
           <TabsTrigger value="ledger">Fee Ledger</TabsTrigger>
           <TabsTrigger value="defaulters">Defaulters ({defaulters.length})</TabsTrigger>
-          {useAuthStore.getState().user?.role === 'SUPER_ADMIN' && (
+          {userRole === 'SUPER_ADMIN' && (
             <TabsTrigger value="structures">Fee Structures</TabsTrigger>
           )}
         </TabsList>
@@ -220,34 +256,69 @@ export default function FeesGlobalLedgerPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y">
-                    {defaulters.map((student: any) => {
-                      let overdueAmount = 0;
-                      student.feeInstallments.forEach((inst: any) => {
-                        if (inst.status === 'OVERDUE') {
-                          overdueAmount += (inst.amountDue - inst.amountPaid);
-                        }
-                      });
+                    {defaulters.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="px-4 py-8 text-center text-content-muted">
+                          No overdue accounts found for this branch.
+                        </td>
+                      </tr>
+                    ) : (
+                      defaulters.map((student: any) => {
+                        let overdueAmount = 0;
+                        let earliestDueDate: Date | null = null;
+                        student.feeInstallments.forEach((inst: any) => {
+                          if (inst.status === 'OVERDUE') {
+                            overdueAmount += inst.amountDue - inst.amountPaid;
+                            if (inst.dueDate) {
+                              const d = new Date(inst.dueDate);
+                              if (!earliestDueDate || d < earliestDueDate) {
+                                earliestDueDate = d;
+                              }
+                            }
+                          }
+                        });
+                        const isCopied = copiedStudentId === student.id;
 
-                      return (
-                        <tr key={student.id} className="hover:bg-slate-50 dark:hover:bg-slate-900/50">
-                          <td className="px-4 py-3 font-medium">{student.firstName} {student.lastName}</td>
-                          <td className="px-4 py-3">{student.phone || 'N/A'}</td>
-                          <td className="px-4 py-3 text-red-600 font-semibold">{formatCurrencyFromPaise(overdueAmount)}</td>
-                          <td className="px-4 py-3 flex items-center gap-2">
-                            <Link href={`/fees/${student.id}`}>
-                              <Button variant="outline" size="sm">Collect Payment</Button>
-                            </Link>
-                            <Button 
-                              variant="ghost" 
-                              size="sm" 
-                              onClick={() => toast.info('Fee reminders are not available yet.')}
-                            >
-                              Send Reminder
-                            </Button>
-                          </td>
-                        </tr>
-                      );
-                    })}
+                        return (
+                          <tr key={student.id} className="hover:bg-surface-muted transition-colors">
+                            <td className="px-4 py-3 font-medium">
+                              {student.firstName} {student.lastName}
+                            </td>
+                            <td className="px-4 py-3 text-content-muted">
+                              {student.phone || 'N/A'}
+                            </td>
+                            <td className="numeric px-4 py-3 font-semibold text-destructive">
+                              {formatCurrencyFromPaise(overdueAmount)}
+                            </td>
+                            <td className="flex flex-wrap items-center gap-2 px-4 py-3">
+                              <Button variant="outline" size="sm" asChild>
+                                <Link href={`/fees/${student.id}`}>Collect Payment</Link>
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() =>
+                                  handleCopyReminder(student, overdueAmount, earliestDueDate)
+                                }
+                              >
+                                {isCopied ? (
+                                  <>
+                                    <Check className="mr-1.5 h-3.5 w-3.5 text-success" aria-hidden="true" />
+                                    Copied
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                                    Copy Reminder
+                                  </>
+                                )}
+                              </Button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
