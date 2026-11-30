@@ -47,7 +47,7 @@ export default function RapidFireAttendancePage() {
   });
 
   // Fetch Existing Attendance for this date (if any) to prefill
-  const { data: existingRecords = [], isLoading: existingLoading } = useQuery({
+  const { data: existingRecords } = useQuery({
     queryKey: ['attendance-records', batchId, date, activeBranchId],
     queryFn: async () => {
       const res = await apiClient.get('/attendance/records', {
@@ -60,6 +60,8 @@ export default function RapidFireAttendancePage() {
 
   // Sync existing to local state once loaded
   useEffect(() => {
+    if (!existingRecords) return;
+
     if (existingRecords.length > 0) {
       const map: Record<string, string> = {};
       existingRecords.forEach((r: any) => {
@@ -67,7 +69,7 @@ export default function RapidFireAttendancePage() {
       });
       setRecords(map);
     } else {
-      setRecords({});
+      setRecords((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     }
   }, [existingRecords]);
 

@@ -22,6 +22,7 @@ function MFAVerificationForm() {
   const [error, setError] = useState('');
   
   const inputRef = useRef<HTMLInputElement>(null);
+  const isSubmittingRef = useRef(false);
 
   // Safeguard: Pause global background fetching while in this intermediate state.
   useEffect(() => {
@@ -37,13 +38,16 @@ function MFAVerificationForm() {
 
   // Auto-submit logic
   useEffect(() => {
-    if (token.length === 6 && !loading) {
+    if (token.length === 6 && !loading && !isSubmittingRef.current) {
       handleVerify(new Event('submit') as unknown as React.FormEvent);
     }
-  }, [token]);
+  }, [token, loading]);
 
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current) {
+      return;
+    }
     if (token.length < 6) {
       setError('Please enter the 6-digit code.');
       return;
@@ -54,6 +58,7 @@ function MFAVerificationForm() {
       return;
     }
 
+    isSubmittingRef.current = true;
     setLoading(true);
     
     try {
@@ -69,18 +74,18 @@ function MFAVerificationForm() {
       // Clear auth-related state to let user session refresh
       queryClient.clear();
       
-      // Redirect home
+      // Redirect home (keep submission locked until navigation finishes)
       router.push('/');
       router.refresh();
     } catch (err: unknown) {
       console.error('MFA Verification failed', err);
       setError((err as any).response?.data?.message || 'Invalid code. Please try again.');
       setToken('');
+      isSubmittingRef.current = false;
+      setLoading(false);
       if (inputRef.current) {
         inputRef.current.focus();
       }
-    } finally {
-      setLoading(false);
     }
   };
 
