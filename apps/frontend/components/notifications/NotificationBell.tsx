@@ -1,7 +1,11 @@
 'use client';
 
-import { useState } from 'react';
-import { Bell } from 'lucide-react';
+import { useEffect } from 'react';
+import { useRouter } from 'next/navigation';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { io } from 'socket.io-client';
+import { Bell, CheckCheck, ExternalLink, Loader2 } from 'lucide-react';
+import { toast } from 'sonner';
 import {
   Popover,
   PopoverContent,
@@ -9,18 +13,142 @@ import {
 } from '@/components/ui/popover';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { apiClient } from '@/lib/api/client';
+import { useAuthStore } from '@/store/auth-store';
+import { cn } from '@/lib/utils';
+
+interface NotificationMetadata {
+  url?: string;
+  type?: string;
+  isRead?: boolean;
+  readAt?: string;
+  [key: string]: unknown;
+}
+
+interface NotificationItem {
+  id: string;
+  title: string;
+  body: string;
+  channel: string;
+  status: string;
+  isRead: boolean;
+  readAt?: string | null;
+  metadata?: NotificationMetadata | null;
+  createdAt: string;
+}
+
+interface NotificationsResponse {
+  notifications: NotificationItem[];
+  unreadCount: number;
+}
+
+function formatNotificationTime(isoDate: string): string {
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return '';
+
+  const diffMs = Date.now() - date.getTime();
+  const diffMinutes = Math.floor(diffMs / 60_000);
+  if (diffMinutes < 1) return 'Just now';
+  if (diffMinutes < 60) return `${diffMinutes}m ago`;
+
+  const diffHours = Math.floor(diffMinutes / 60);
+  if (diffHours < 24) return `${diffHours}h ago`;
+
+  return new Intl.DateTimeFormat('en-IN', {
+    day: 'numeric',
+    month: 'short',
+  }).format(date);
+}
+
+function getSafeActionUrl(url: unknown): { href: string; external: boolean } | null {
+  if (typeof url !== 'string' || !url.trim()) return null;
+  const trimmed = url.trim();
+  if (trimmed.startsWith('/')) {
+    return { href: trimmed, external: false };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return { href: parsed.toString(), external: true };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 export function NotificationBell() {
-  const [notifications, setNotifications] = useState<any[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const user = useAuthStore((s) => s.user);
+  const activeBranchId = useAuthStore((s) => s.activeBranchId);
 
-  // Realtime notifications remain disabled until the gateway supports the
-  // existing HttpOnly-cookie session transport. This component intentionally
-  // does not read or copy access tokens into client JavaScript.
+  const queryKey = ['notifications', activeBranchId, user?.id] as const;
 
-  const markAllAsRead = () => {
-    setUnreadCount(0);
-    // In a real app, hit an API endpoint to mark these as read in the database
+  const { data, isLoading, isError } = useQuery<NotificationsResponse>({
+    queryKey,
+    queryFn: async () => (await apiClient.get<NotificationsResponse>('/notifications')).data,
+    enabled: !!user && !!activeBranchId,
+    refetchInterval: 30_000,
+  });
+
+  useEffect(() => {
+    if (!user || !activeBranchId) return;
+
+    const wsBase =
+      process.env.NEXT_PUBLIC_API_URL?.replace('/api/v1', '') || 'http://localhost:3001';
+    const socket = io(`${wsBase}/notifications`, {
+      path: '/socket.io',
+      withCredentials: true,
+      transports: ['websocket'],
+    });
+
+    socket.on('notification.received', () => {
+      queryClient.invalidateQueries({ queryKey: ['notifications', activeBranchId, user.id] });
+    });
+
+    return () => {
+      socket.disconnect();
+    };
+  }, [activeBranchId, queryClient, user]);
+
+  const markAsReadMutation = useMutation({
+    mutationFn: async (notificationId: string) =>
+      (await apiClient.patch(`/notifications/${notificationId}/read`)).data,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey });
+    },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || 'Failed to mark notification as read');
+    },
+  });
+
+  const markAllMutation = useMutation({
+    mutationFn: async () => (await apiClient.patch('/notifications/read-all')).data,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey });
+    },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message || 'Failed to mark all notifications as read');
+    },
+  });
+
+  const notifications = data?.notifications ?? [];
+  const unreadCount = data?.unreadCount ?? 0;
+
+  const handleNotificationClick = (item: NotificationItem) => {
+    if (!item.isRead) {
+      markAsReadMutation.mutate(item.id);
+    }
+
+    const actionTarget = getSafeActionUrl(item.metadata?.url);
+    if (actionTarget) {
+      if (actionTarget.external) {
+        window.open(actionTarget.href, '_blank', 'noopener,noreferrer');
+      } else {
+        router.push(actionTarget.href);
+      }
+    }
   };
 
   return (
@@ -31,10 +159,10 @@ export function NotificationBell() {
           {unreadCount > 0 && (
             <Badge
               variant="destructive"
-              className="absolute -right-1 -top-1 min-w-4 justify-center px-1 py-0 text-[10px]"
+              className="numeric absolute -right-1 -top-1 min-w-4 justify-center px-1 py-0 text-[10px]"
               aria-label={`${unreadCount} unread notifications`}
             >
-              {unreadCount}
+              {unreadCount > 99 ? '99+' : unreadCount}
             </Badge>
           )}
         </Button>
@@ -43,29 +171,75 @@ export function NotificationBell() {
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <h2 className="text-sm font-semibold text-foreground">Notifications</h2>
           {unreadCount > 0 && (
-            <button 
-              onClick={markAllAsRead}
-              className="text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            <button
+              type="button"
+              disabled={markAllMutation.isPending}
+              onClick={() => markAllMutation.mutate()}
+              className="inline-flex items-center gap-1 text-xs text-primary hover:underline disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
+              {markAllMutation.isPending ? (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              ) : (
+                <CheckCheck className="h-3 w-3" aria-hidden="true" />
+              )}
               Mark all as read
             </button>
           )}
         </div>
         <div className="max-h-80 overflow-y-auto overscroll-contain">
-          {notifications.length === 0 ? (
+          {!activeBranchId ? (
+            <div role="status" className="p-6 text-center text-sm text-content-muted">
+              Select a branch to view notifications
+            </div>
+          ) : isLoading ? (
+            <div role="status" className="flex items-center justify-center gap-2 p-8 text-sm text-content-muted">
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              Loading notifications...
+            </div>
+          ) : isError ? (
+            <div role="alert" className="p-6 text-center text-sm text-destructive">
+              Unable to load notifications
+            </div>
+          ) : notifications.length === 0 ? (
             <div role="status" className="p-8 text-center text-sm text-content-muted">
-              No new notifications
+              No notifications yet
             </div>
           ) : (
-            notifications.map((n, idx) => (
-              <div key={idx} className="cursor-pointer border-b border-border p-3 hover:bg-surface-muted">
-                <div className="mb-1 flex items-start justify-between gap-3">
-                  <span className="text-sm font-medium text-foreground">{n.title}</span>
-                  <span className="text-[10px] text-content-subtle">Just now</span>
-                </div>
-                <p className="line-clamp-2 text-xs text-content-muted">{n.body}</p>
-              </div>
-            ))
+            notifications.map((n) => {
+              const safeUrl = getSafeActionUrl(n.metadata?.url);
+              return (
+                <button
+                  key={n.id}
+                  type="button"
+                  onClick={() => handleNotificationClick(n)}
+                  className={cn(
+                    'w-full border-b border-border p-3 text-left transition-colors hover:bg-surface-muted focus-visible:bg-surface-muted focus-visible:outline-none',
+                    !n.isRead && 'bg-primary-subtle/40',
+                  )}
+                >
+                  <div className="mb-1 flex items-start justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                      {!n.isRead && (
+                        <span
+                          className="inline-block h-2 w-2 shrink-0 rounded-full bg-primary"
+                          aria-label="Unread"
+                        />
+                      )}
+                      {n.title}
+                    </span>
+                    <span className="shrink-0 text-[10px] text-content-subtle">
+                      {formatNotificationTime(n.createdAt)}
+                    </span>
+                  </div>
+                  <p className="line-clamp-2 text-xs text-content-muted">{n.body}</p>
+                  {safeUrl && (
+                    <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-primary">
+                      Open <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </span>
+                  )}
+                </button>
+              );
+            })
           )}
         </div>
       </PopoverContent>

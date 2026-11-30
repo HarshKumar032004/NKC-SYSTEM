@@ -5,6 +5,8 @@ import { JwtModule } from '@nestjs/jwt';
 import { Redis } from 'ioredis';
 
 import { NotificationsGateway } from './notifications.gateway';
+import { NotificationsController } from './notifications.controller';
+import { NotificationsService } from './notifications.service';
 import { WhatsAppProvider } from './providers/whatsapp.provider';
 import { SmsProvider } from './providers/sms.provider';
 import { EmailProvider } from './providers/email.provider';
@@ -67,14 +69,16 @@ export const DEFAULT_BULLMQ_JOB_OPTIONS = {
       { name: 'report-generation', defaultJobOptions: DEFAULT_BULLMQ_JOB_OPTIONS }
     ),
   ],
+  controllers: [NotificationsController],
   providers: [
     NotificationsGateway,
+    NotificationsService,
     WhatsAppProvider,
     SmsProvider,
     EmailProvider,
     AttendanceAlertsProcessor,
     FeeRemindersProcessor
   ],
-  exports: [BullModule, NotificationsGateway]
+  exports: [BullModule, NotificationsGateway, NotificationsService]
 })
 export class NotificationsModule {}

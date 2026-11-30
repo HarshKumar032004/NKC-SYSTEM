@@ -54,7 +54,14 @@ Minimal compatibility route that redirects to `/settings/notifications`; it does
 
 ### `/settings/notifications`
 
-Current notification-template screen remains an incomplete local placeholder and is not treated as a persisted settings workflow.
+**File:** `app/(dashboard)/settings/notifications/page.tsx`  
+**Purpose:** Branch-scoped notification template management (`WHATSAPP`, `EMAIL`, `IN_APP`).  
+**Calls:** `GET/POST/PATCH/DELETE /notifications/templates` via TanStack React Query (`SUPER_ADMIN` / `BRANCH_ADMIN` only).
+
+### `NotificationBell` Component
+
+**File:** `components/notifications/NotificationBell.tsx`  
+**Calls:** `GET /notifications` (30s polling + Socket.IO `/notifications` `notification.received` invalidation), `PATCH /notifications/:id/read`, and `PATCH /notifications/read-all`.
 
 ---
 
@@ -567,6 +574,15 @@ Standard user management. Create forces `branchId = req.user.branchId`. Toggle a
 ### Reports — `POST /reports/export`
 
 Queues a BullMQ `data-export` job. Requests are validated via `ZodValidationPipe(TriggerExportSchema)` to enforce `type` is one of `students`, `leads`, or `feeInvoices`. The handler enqueues jobs with validated `type`, authoritative active `branchId` (from request context), and `userId`. The background `DataExportProcessor` validates `branchId` (UUID format), executes within `tenantAls.run({ branchId, bypassRls: false })` across all paginated batch queries, streams rows to S3, and ensures stream cleanup and error notification on failure. All BullMQ queues (`data-export`, `attendance-alerts`, `fee-reminders`, `report-generation`) are configured with standardized default job options: `attempts: 3`, exponential backoff (`delay: 1000`), completed pruning (`count: 1000, age: 86400`), and 7-day failed-job retention (`removeOnFail: { count: 5000, age: 604800 }`). Connection settings enforce `maxRetriesPerRequest: null`. Notification processors (`fee-reminders`, `attendance-alerts`) execute within `tenantAls.run({ branchId, bypassRls: false })`, verify delivery before marking `DELIVERED`, and dedup already-delivered recipients on retry to avoid duplicate external messages.
+
+---
+
+### Notifications — `/notifications`
+
+- `GET /notifications` — Returns latest 50 notifications for `{ recipientId: user.id, branchId: activeBranchId }` plus `unreadCount` (computed from `metadata.isRead` / `metadata.readAt`).
+- `PATCH /notifications/:id/read` — Marks a single notification read in `metadata` (scoped to `id`, `recipientId`, `branchId`).
+- `PATCH /notifications/read-all` — Marks all unread notifications for the caller in the active branch as read.
+- `GET /notifications/templates`, `POST /notifications/templates`, `PATCH /notifications/templates/:id`, `DELETE /notifications/templates/:id` — Branch-scoped `NotificationTemplate` CRUD restricted to `SUPER_ADMIN` and `BRANCH_ADMIN`.
 
 ---
 
