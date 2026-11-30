@@ -17,7 +17,7 @@ export class MaintenanceController {
     @Query('status') status: ExpenseStatus,
     @CurrentUser() user: User
   ) {
-    return this.maintenanceService.findAll(activeBranchId, search, status);
+    return this.maintenanceService.findAll(activeBranchId, search, status, user);
   }
 
   @Post()

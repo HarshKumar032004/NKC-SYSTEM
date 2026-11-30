@@ -1,13 +1,28 @@
-import { Controller, Get, Post, Body, Param, UseGuards, Req, Headers, BadRequestException, Inject } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Body,
+  Param,
+  UseGuards,
+  Req,
+  Headers,
+  BadRequestException,
+  ConflictException,
+  Inject,
+} from '@nestjs/common';
+import { createHash } from 'crypto';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { FeesService } from './fees.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
 import { CheckPolicies } from '../../casl/check-policies.decorator';
 import { Action } from '../../casl/action.enum';
-import { PaymentMethod } from '@prisma/client';
 import { REDIS_CLIENT } from '../../redis/redis.module';
 import { Redis } from 'ioredis';
+import { CreateFeeStructureDto, ProcessPaymentDto } from './dto/fees.dto';
+
+const UUID_V4_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 @Controller('fees')
 @UseGuards(JwtAuthGuard, PoliciesGuard)
@@ -25,7 +40,7 @@ export class FeesController {
 
   @Post('structures')
   @CheckPolicies((ability) => ability.can(Action.Create, 'FeeStructure'))
-  createFeeStructure(@Body() body: { name: string; totalAmount: number }, @ActiveBranch() branchId: string) {
+  createFeeStructure(@Body() body: CreateFeeStructureDto, @ActiveBranch() branchId: string) {
     return this.feesService.createFeeStructure(branchId, body);
   }
 
@@ -47,33 +62,44 @@ export class FeesController {
     @Param('studentId') studentId: string,
     @Param('installmentId') installmentId: string,
     @Headers('Idempotency-Key') idempotencyKey: string,
-    @Body() body: { amount: number; paymentMethod: PaymentMethod; referenceNumber?: string },
+    @Body() body: ProcessPaymentDto,
     @Req() req: any,
     @ActiveBranch() activeBranchId: string
   ) {
-    if (!idempotencyKey) {
-      throw new BadRequestException('Idempotency-Key header is required for payment processing');
+    if (!idempotencyKey || !UUID_V4_REGEX.test(idempotencyKey.trim())) {
+      throw new BadRequestException('A valid UUIDv4 Idempotency-Key header is required for payment processing');
     }
 
-    const cacheKey = `idempotency:payment:${idempotencyKey}`;
-    
+    const normalizedKey = idempotencyKey.trim().toLowerCase();
+    const cacheKey = `idempotency:payment:${activeBranchId}:${studentId}:${installmentId}:${normalizedKey}`;
+    const payloadHash = createHash('sha256')
+      .update(
+        JSON.stringify({
+          amount: body.amount,
+          paymentMethod: body.paymentMethod,
+          referenceNumber: body.referenceNumber || null,
+        }),
+      )
+      .digest('hex');
+
     // Check if this request was already processed
-    const cachedResponse = await this.redis.get(cacheKey);
-    if (cachedResponse) {
-      if (cachedResponse === 'PROCESSING') {
+    const cachedRaw = await this.redis.get(cacheKey);
+    if (cachedRaw) {
+      if (cachedRaw === 'PROCESSING') {
         throw new BadRequestException('A payment with this Idempotency-Key is currently being processed');
       }
-      return JSON.parse(cachedResponse);
+      const parsed = JSON.parse(cachedRaw);
+      if (parsed.payloadHash && parsed.payloadHash !== payloadHash) {
+        throw new ConflictException('Idempotency-Key has already been used with a different payment payload');
+      }
+      return parsed.response ?? parsed;
     }
 
     // Lock the key temporarily to prevent race conditions during long processing
-    const acquired = await this.redis.setnx(cacheKey, 'PROCESSING');
+    const acquired = await this.redis.set(cacheKey, 'PROCESSING', 'EX', 60, 'NX');
     if (!acquired) {
       throw new BadRequestException('A payment with this Idempotency-Key is currently being processed');
     }
-    
-    // Ensure we clean up the lock if processing fails
-    await this.redis.expire(cacheKey, 60);
 
     try {
       const { transaction, receipt } = await this.feesService.processPayment(
@@ -99,8 +125,12 @@ export class FeesController {
         }
       };
 
-      // Store the successful response for 24 hours
-      await this.redis.setex(cacheKey, 24 * 60 * 60, JSON.stringify(response));
+      // Store the payload hash and successful response for 24 hours
+      await this.redis.setex(
+        cacheKey,
+        24 * 60 * 60,
+        JSON.stringify({ payloadHash, response }),
+      );
 
       return response;
     } catch (error) {

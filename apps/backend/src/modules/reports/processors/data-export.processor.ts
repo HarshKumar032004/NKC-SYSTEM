@@ -14,6 +14,29 @@ import { Inject } from '@nestjs/common';
 import { tenantAls } from '../../../common/tenant/tenant.context';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const FORMULA_PREFIX_REGEX = /^[=+\-@\t\r]/;
+
+export function sanitizeCsvCell(value: unknown): unknown {
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  if (value !== null && typeof value === 'object') {
+    const str = String(value);
+    return FORMULA_PREFIX_REGEX.test(str) ? `'${str}` : str;
+  }
+  if (typeof value === 'string' && FORMULA_PREFIX_REGEX.test(value)) {
+    return `'${value}`;
+  }
+  return value;
+}
+
+export function sanitizeCsvRow(row: Record<string, any>): Record<string, any> {
+  const sanitized: Record<string, any> = {};
+  for (const [key, value] of Object.entries(row)) {
+    sanitized[key] = sanitizeCsvCell(value);
+  }
+  return sanitized;
+}
 
 @Processor('data-export')
 export class DataExportProcessor extends WorkerHost {
@@ -79,20 +102,68 @@ export class DataExportProcessor extends WorkerHost {
             throw uploadError;
           }
 
-          const query: any = {
-            where: { branchId },
+          const pagination: { take: number; skip: number; cursor?: { id: string } } = {
             take: BATCH_SIZE,
             skip: cursor ? 1 : 0,
+            ...(cursor ? { cursor: { id: cursor } } : {}),
           };
-          if (cursor) query.cursor = { id: cursor };
 
-          let batch;
+          let batch: any[];
           if (type === 'students') {
-            batch = await this.prisma.student.findMany(query);
+            batch = await this.prisma.student.findMany({
+              where: { branchId, deletedAt: null },
+              select: {
+                id: true,
+                enrollmentNumber: true,
+                firstName: true,
+                lastName: true,
+                dob: true,
+                gender: true,
+                bloodGroup: true,
+                status: true,
+                email: true,
+                phone: true,
+                admissionDate: true,
+                previousSchool: true,
+                isHosteler: true,
+                discountPercent: true,
+                paymentType: true,
+                createdAt: true,
+              },
+              ...pagination,
+            });
           } else if (type === 'leads') {
-            batch = await this.prisma.lead.findMany(query);
+            batch = await this.prisma.lead.findMany({
+              where: { branchId },
+              select: {
+                id: true,
+                name: true,
+                phone: true,
+                email: true,
+                source: true,
+                status: true,
+                createdAt: true,
+                updatedAt: true,
+              },
+              ...pagination,
+            });
           } else if (type === 'feeInvoices') {
-            batch = await this.prisma.feeInvoice.findMany(query);
+            batch = await this.prisma.feeInvoice.findMany({
+              where: { student: { branchId }, deletedAt: null },
+              select: {
+                id: true,
+                studentId: true,
+                invoiceNo: true,
+                amount: true,
+                status: true,
+                dueDate: true,
+                paidDate: true,
+                paymentRef: true,
+                description: true,
+                createdAt: true,
+              },
+              ...pagination,
+            });
           } else {
             throw new Error(`Unsupported export type: ${type}`);
           }
@@ -103,7 +174,7 @@ export class DataExportProcessor extends WorkerHost {
             if (uploadError) {
               throw uploadError;
             }
-            const canWrite = csvStream.write(row);
+            const canWrite = csvStream.write(sanitizeCsvRow(row));
             if (!canWrite) {
               await new Promise((resolve) => csvStream.once('drain', resolve));
             }

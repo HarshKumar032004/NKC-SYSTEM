@@ -3,16 +3,17 @@ import type { NextRequest } from 'next/server';
 import { jwtVerify } from 'jose';
 
 // Add paths that should not be protected
-const publicPaths = ['/login', '/login/mfa', '/favicon.ico', '/forgot-password', '/reset-password'];
+const publicPaths = ['/login', '/login/mfa', '/forgot-password', '/reset-password'];
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Skip middleware for API routes, Next.js internal paths, static files, and public paths
+  // Skip middleware strictly for API routes, Next.js static/image internals, and favicon
   if (
     pathname.startsWith('/api') ||
-    pathname.startsWith('/_next') ||
-    pathname.match(/\.(png|jpg|jpeg|gif|svg|ico)$/)
+    pathname.startsWith('/_next/static') ||
+    pathname.startsWith('/_next/image') ||
+    pathname === '/favicon.ico'
   ) {
     return NextResponse.next();
   }

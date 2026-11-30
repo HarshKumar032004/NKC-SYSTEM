@@ -1,21 +1,47 @@
 import { Injectable, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ExpenseCategory, ExpenseStatus, PaymentMethod, User } from '@prisma/client';
+import { IsEnum, IsInt, IsNotEmpty, IsOptional, IsString, IsUUID, Min } from 'class-validator';
+import { Type } from 'class-transformer';
 
 export class CreateExpenseDto {
+  @IsString()
+  @IsNotEmpty()
   title!: string;
+
+  @IsEnum(ExpenseCategory)
   category!: ExpenseCategory;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
   amount!: number;
+
+  @IsEnum(PaymentMethod)
   paymentMode!: PaymentMethod;
+
+  @IsOptional()
+  @IsString()
   explanation?: string;
-  branchId!: string;
+
+  @IsOptional()
+  @IsUUID()
+  branchId?: string;
 }
 
 @Injectable()
 export class MaintenanceService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async findAll(branchId: string, search?: string, status?: ExpenseStatus) {
+  private assertAdminRole(user: any, message: string): void {
+    if (!user || (user.role !== 'SUPER_ADMIN' && user.role !== 'BRANCH_ADMIN')) {
+      throw new ForbiddenException(message);
+    }
+  }
+
+  async findAll(branchId: string, search?: string, status?: ExpenseStatus, user?: User) {
+    this.assertAdminRole(user, 'You do not have permission to view expenses.');
+
     const where: any = { branchId };
 
     if (search) {
@@ -37,12 +63,9 @@ export class MaintenanceService {
   }
 
   async create(dto: CreateExpenseDto, user: User) {
-    // Basic RBAC
-    if ((user as any).role !== 'SUPER_ADMIN' && (user as any).role !== 'BRANCH_ADMIN') {
-      throw new ForbiddenException('You do not have permission to log expenses.');
-    }
+    this.assertAdminRole(user, 'You do not have permission to log expenses.');
 
-    const activeBranchId = (user as any).role === 'SUPER_ADMIN' ? dto.branchId : user.branchId;
+    const activeBranchId = (user as any).role === 'SUPER_ADMIN' ? (dto.branchId ?? user.branchId) : user.branchId;
 
     return this.prisma.maintenanceExpense.create({
       data: {
@@ -57,15 +80,13 @@ export class MaintenanceService {
   }
 
   async resolveExpense(id: string, branchId: string, user: User) {
-    if ((user as any).role !== 'SUPER_ADMIN' && (user as any).role !== 'BRANCH_ADMIN') {
-      throw new ForbiddenException('You do not have permission to resolve expenses.');
-    }
+    this.assertAdminRole(user, 'You do not have permission to resolve expenses.');
 
-    const expense = await this.prisma.maintenanceExpense.findUnique({
-      where: { id },
+    const expense = await this.prisma.maintenanceExpense.findFirst({
+      where: { id, branchId },
     });
 
-    if (!expense || ((user as any).role !== 'SUPER_ADMIN' && expense.branchId !== user.branchId)) {
+    if (!expense) {
       throw new NotFoundException('Expense not found');
     }
 

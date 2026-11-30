@@ -31,7 +31,7 @@ export default function LoginPage() {
         router.push('/');
         router.refresh();
       } else if (response.data.mfa_required) {
-        router.push(`/login/mfa?userId=${response.data.userId}`);
+        router.push(`/login/mfa?challenge=${encodeURIComponent(response.data.mfaChallengeToken)}`);
       }
     } catch (err: any) {
       console.error('LOGIN ERROR:', err);

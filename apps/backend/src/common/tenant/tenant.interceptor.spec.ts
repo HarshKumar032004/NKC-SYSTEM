@@ -54,9 +54,19 @@ const mockNext: CallHandler = {
 describe('TenantInterceptor & Multi-Branch Tenancy Context', () => {
   const branchA = '11111111-1111-1111-1111-111111111111';
   const branchB = '22222222-2222-2222-2222-222222222222';
+  const inactiveBranch = '55555555-5555-5555-5555-555555555555';
 
   const mockPrisma: any = {
     branch: {
+      findFirst: async ({ where }: { where: { id: string; isActive?: boolean } }) => {
+        if (where.id === inactiveBranch && where.isActive === true) {
+          return null;
+        }
+        if (where.id === branchA || where.id === branchB) {
+          return { id: where.id, name: 'Test Branch', isActive: true };
+        }
+        return null;
+      },
       findUnique: async ({ where }: { where: { id: string } }) => {
         if (where.id === branchA || where.id === branchB) {
           return { id: where.id, name: 'Test Branch' };
@@ -135,6 +145,47 @@ describe('TenantInterceptor & Multi-Branch Tenancy Context', () => {
         return true;
       },
     );
+  });
+
+  it('rejects SuperAdmin request when target branch is inactive (isActive: false)', async () => {
+    const { context } = createMockContext({
+      user: { id: 'u1', role: 'SUPER_ADMIN' },
+      headers: { 'x-branch-id': inactiveBranch },
+    });
+    const interceptor = new TenantInterceptor(mockPrisma);
+
+    await assert.rejects(
+      async () => interceptor.intercept(context, mockNext),
+      (err: any) => {
+        assert(err instanceof BadRequestException);
+        assert(err.message.includes('Active branch does not exist'));
+        return true;
+      },
+    );
+  });
+
+  it('establishes tenantAls context with requestedBranchId and bypassRls: false DURING the active branch lookup', async () => {
+    let capturedLookupContext: any = null;
+    const trackingPrisma: any = {
+      branch: {
+        findFirst: async ({ where }: any) => {
+          capturedLookupContext = tenantAls.getStore();
+          return { id: where.id, name: 'Test Branch', isActive: true };
+        },
+      },
+    };
+
+    const { context, reflector } = createMockContext({
+      user: { id: 'u1', role: 'SUPER_ADMIN' },
+      headers: { 'x-branch-id': branchA },
+    });
+    const interceptor = new TenantInterceptor(trackingPrisma, reflector);
+
+    await (await interceptor.intercept(context, mockNext)).toPromise();
+
+    assert.ok(capturedLookupContext, 'tenantAls must be active during active branch existence query');
+    assert.strictEqual(capturedLookupContext.branchId, branchA);
+    assert.strictEqual(capturedLookupContext.bypassRls, false);
   });
 
   it('attaches request.activeBranchId and binds tenantAls with bypassRls: false for SuperAdmin with valid branch', async () => {
@@ -302,6 +353,39 @@ describe('TenantInterceptor & Multi-Branch Tenancy Context', () => {
       (err: any) => {
         assert(err instanceof ForbiddenException);
         assert(err.message.includes('You cannot access data outside your assigned branch'));
+        return true;
+      },
+    );
+  });
+
+  it('rejects array-valued branchId query parameter with 400 Bad Request', async () => {
+    const { context } = createMockContext({
+      user: { id: 'u1', role: 'SUPER_ADMIN' },
+      query: { branchId: [branchA, branchB] } as any,
+    });
+    const interceptor = new TenantInterceptor(mockPrisma);
+
+    await assert.rejects(
+      async () => interceptor.intercept(context, mockNext),
+      (err: any) => {
+        assert(err instanceof BadRequestException);
+        assert.strictEqual(err.message, 'Multiple branchId values are not allowed');
+        return true;
+      },
+    );
+  });
+
+  it('rejects non-SuperAdmin when assigned branch is inactive with 403 Forbidden', async () => {
+    const { context } = createMockContext({
+      user: { id: 'staff-inactive', role: 'TEACHER', branchId: inactiveBranch },
+    });
+    const interceptor = new TenantInterceptor(mockPrisma);
+
+    await assert.rejects(
+      async () => interceptor.intercept(context, mockNext),
+      (err: any) => {
+        assert(err instanceof ForbiddenException);
+        assert.strictEqual(err.message, 'Assigned branch is inactive or does not exist');
         return true;
       },
     );

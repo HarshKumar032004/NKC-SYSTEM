@@ -73,6 +73,17 @@ export class AttendanceGateway implements OnGatewayInit, OnGatewayConnection, On
       return;
     }
 
+    if (user.role === 'STUDENT') {
+      this.logger.warn(
+        `Forbidden branch room access attempt: Student ${user.sub} tried to join branch_${normalizedBranchId}`,
+      );
+      client.emit('error', {
+        code: 'FORBIDDEN',
+        message: 'Students cannot join branch broadcast rooms',
+      });
+      return;
+    }
+
     if (user.role === 'SUPER_ADMIN' || user.branchId === normalizedBranchId) {
       client.join(`branch_${normalizedBranchId}`);
       client.emit('joinedRoom', `branch_${normalizedBranchId}`);

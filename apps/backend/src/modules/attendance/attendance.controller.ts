@@ -56,6 +56,7 @@ export class AttendanceController {
   }
 
   @Get('schedule')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'AttendanceRecord'))
   async getTeacherSchedule(
     @Query('date') date: string,
     @ActiveBranch() activeBranchId: string,

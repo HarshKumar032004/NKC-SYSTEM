@@ -1,4 +1,4 @@
-import { IsEmail, IsNotEmpty, IsString, MinLength, IsStrongPassword } from 'class-validator';
+import { IsEmail, IsNotEmpty, IsString, IsStrongPassword } from 'class-validator';
 
 export class LoginDto {
   @IsEmail({}, { message: 'Invalid email format' })
@@ -8,6 +8,22 @@ export class LoginDto {
   @IsString()
   @IsNotEmpty({ message: 'Password is required' })
   password!: string;
+}
+
+export class VerifyMfaDto {
+  @IsString()
+  @IsNotEmpty({ message: 'MFA challenge token is required' })
+  mfaChallengeToken!: string;
+
+  @IsString()
+  @IsNotEmpty({ message: 'MFA token is required' })
+  token!: string;
+}
+
+export class ConfirmMfaSetupDto {
+  @IsString()
+  @IsNotEmpty({ message: 'MFA token is required' })
+  token!: string;
 }
 
 export class ForgotPasswordDto {

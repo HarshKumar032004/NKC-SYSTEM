@@ -31,11 +31,20 @@ export class TenantInterceptor implements NestInterceptor {
       return tenantAls.run({ requestId }, () => next.handle());
     }
 
-    // 1. Gather branch candidates from all supported locations
+    // 1. Reject array-valued branch identifiers (e.g., ?branchId=a&branchId=b)
     const headerBranchId = request.headers?.['x-branch-id'];
     const queryBranchId = request.query?.branchId;
     const bodyBranchId = request.body?.branchId;
     const paramBranchId = request.params?.branchId;
+
+    if (
+      Array.isArray(headerBranchId) ||
+      Array.isArray(queryBranchId) ||
+      Array.isArray(bodyBranchId) ||
+      Array.isArray(paramBranchId)
+    ) {
+      throw new BadRequestException('Multiple branchId values are not allowed');
+    }
 
     const rawCandidates = [headerBranchId, queryBranchId, bodyBranchId, paramBranchId];
     const candidates = rawCandidates
@@ -60,15 +69,9 @@ export class TenantInterceptor implements NestInterceptor {
     // 4. Role-based tenant evaluation & RLS context binding
     if (user.role === 'SUPER_ADMIN') {
       if (requestedBranchId) {
-        // Asynchronously verify branch existence in database
-        if (this.prisma) {
-          const branch = await this.prisma.branch.findUnique({
-            where: { id: requestedBranchId },
-            select: { id: true },
-          });
-          if (!branch) {
-            throw new BadRequestException('Active branch does not exist');
-          }
+        const branch = await this.findActiveBranch(requestedBranchId, requestId);
+        if (this.prisma && !branch) {
+          throw new BadRequestException('Active branch does not exist');
         }
 
         request.activeBranchId = requestedBranchId;
@@ -113,6 +116,15 @@ export class TenantInterceptor implements NestInterceptor {
       throw new ForbiddenException('You cannot access data outside your assigned branch');
     }
 
+    if (!user.branchId) {
+      throw new ForbiddenException('Assigned branch is required');
+    }
+
+    const assignedBranch = await this.findActiveBranch(user.branchId, requestId);
+    if (this.prisma && !assignedBranch) {
+      throw new ForbiddenException('Assigned branch is inactive or does not exist');
+    }
+
     request.activeBranchId = user.branchId;
     return tenantAls.run(
       {
@@ -121,6 +133,30 @@ export class TenantInterceptor implements NestInterceptor {
         requestId,
       },
       () => next.handle(),
+    );
+  }
+
+  /**
+   * Verifies that the target branch exists and is active under its own tenant context.
+   */
+  private async findActiveBranch(branchId: string, requestId?: string): Promise<{ id: string } | null> {
+    if (!this.prisma) {
+      return null;
+    }
+
+    return tenantAls.run(
+      { branchId, bypassRls: false, requestId },
+      async () => {
+        return (this.prisma!.branch as any).findFirst
+          ? (this.prisma!.branch as any).findFirst({
+              where: { id: branchId, isActive: true },
+              select: { id: true },
+            })
+          : (this.prisma!.branch as any).findUnique({
+              where: { id: branchId },
+              select: { id: true },
+            });
+      },
     );
   }
 }

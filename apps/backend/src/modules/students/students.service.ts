@@ -12,6 +12,7 @@ import { Redis } from 'ioredis';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { maskPii } from '../../utils/mask-pii.util';
 import * as crypto from 'crypto';
+import { ALLOWED_UPLOAD_MIMES, MAX_UPLOAD_SIZE_BYTES } from './dto/students.dto';
 
 /**
  * Clamps date addition across month boundaries so that days exceeding the target month's
@@ -118,9 +119,9 @@ export class StudentsService {
 
     const enrollmentNumber = `NKC-${user.branchId.substring(0, 4)}-${new Date().getFullYear()}-${seqNumber.toString().padStart(4, '0')}`;
 
-    // Fetch batch to get course baseFee
-    const batch = await this.prisma.batch.findUnique({
-      where: { id: dto.batchId },
+    // Fetch batch to get course baseFee (scoped to active branch)
+    const batch = await this.prisma.batch.findFirst({
+      where: { id: dto.batchId, branchId: activeBranchId },
       include: { course: true }
     });
     if (!batch) throw new BadRequestException('Invalid batch ID');
@@ -224,6 +225,14 @@ export class StudentsService {
       }
 
       if (dto.leadId) {
+        const lead = await tx.lead.findFirst({
+          where: { id: dto.leadId, branchId: activeBranchId },
+          select: { id: true }
+        });
+        if (!lead) {
+          throw new NotFoundException('Lead not found in this branch');
+        }
+
         await tx.lead.update({
           where: { id: dto.leadId },
           data: { status: 'CONVERTED' }
@@ -738,15 +747,13 @@ export class StudentsService {
     if (!student) throw new NotFoundException('Student not found');
 
     // Validate MIME type
-    const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
-    if (!allowedMimes.includes(fileMeta.mimeType)) {
+    if (!ALLOWED_UPLOAD_MIMES.includes(fileMeta.mimeType as any)) {
       throw new BadRequestException('Unsupported file type');
     }
 
     // Validate size (10MB limit)
-    const MAX_SIZE = 10 * 1024 * 1024;
-    if (fileMeta.sizeBytes > MAX_SIZE) {
-      throw new BadRequestException('File size exceeds the 10MB limit');
+    if (!Number.isInteger(fileMeta.sizeBytes) || fileMeta.sizeBytes < 1 || fileMeta.sizeBytes > MAX_UPLOAD_SIZE_BYTES) {
+      throw new BadRequestException('File size must be between 1 byte and 10MB');
     }
 
     // Generate secure fileKey
@@ -788,18 +795,25 @@ export class StudentsService {
         Key: fileKey,
       }));
 
-      // Create document record if it's not a photo (photos are updated on the student model directly if needed, 
-      // but in this flow, they might just want the URL, or we should handle it here?
-      // Wait, if it's a photo, the frontend updates it via PATCH /students/:id. 
-      // So confirmDocument is ONLY for documents.
+      const contentLength = headResult.ContentLength ?? 0;
+      const contentType = headResult.ContentType ?? '';
+
+      if (contentLength < 1 || contentLength > MAX_UPLOAD_SIZE_BYTES) {
+        throw new BadRequestException('Uploaded file size is invalid or exceeds the 10MB limit');
+      }
+      if (!ALLOWED_UPLOAD_MIMES.includes(contentType as any)) {
+        throw new BadRequestException('Uploaded file MIME type is not permitted');
+      }
+
+      // Create document record if it's not a photo
       if (fileKey.includes('/documents/')) {
         const document = await this.prisma.document.create({
           data: {
             studentId,
             fileName: documentType,
             fileKey,
-            mimeType: headResult.ContentType || 'application/octet-stream',
-            sizeBytes: headResult.ContentLength || 0,
+            mimeType: contentType,
+            sizeBytes: contentLength,
           },
         });
         return { document };
@@ -808,6 +822,9 @@ export class StudentsService {
         return { fileKey };
       }
     } catch (error) {
+      if (error instanceof BadRequestException) {
+        throw error;
+      }
       throw new BadRequestException('File not found in storage or upload failed. Please try again.');
     }
   }
@@ -843,7 +860,8 @@ export class StudentsService {
   async getEnrollmentsByBatch(branchId: string, batchId: string, status?: string) {
     const where: any = {
       batchId,
-      student: { branchId },
+      deletedAt: null,
+      student: { branchId, deletedAt: null },
       ...(status ? { status } : {}),
     };
 

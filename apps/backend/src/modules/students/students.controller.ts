@@ -20,6 +20,11 @@ import {
 } from '@nkc/shared-types';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { UsePipes } from '@nestjs/common';
+import {
+  ConfirmDocumentUploadDto,
+  PhotoUploadIntentDto,
+  UploadIntentDto,
+} from './dto/students.dto';
 
 @Controller('students')
 @UseGuards(JwtAuthGuard, PoliciesGuard)
@@ -86,13 +91,10 @@ export class StudentsController {
   @CheckPolicies((ability) => ability.can(Action.Update, 'Student'))
   uploadIntent(
     @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() fileMeta: { fileName: string; mimeType: string; sizeBytes: number },
+    @Body() fileMeta: UploadIntentDto,
     @Req() req: any,
     @ActiveBranch() branchId: string
   ) {
-    if (!fileMeta.fileName || !fileMeta.mimeType || !fileMeta.sizeBytes) {
-      throw new BadRequestException('Missing file metadata');
-    }
     return this.studentsService.generateUploadIntent(id, fileMeta, branchId);
   }
 
@@ -100,13 +102,10 @@ export class StudentsController {
   @CheckPolicies((ability) => ability.can(Action.Update, 'Student'))
   confirmDocument(
     @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() body: { fileKey: string; documentType: string },
+    @Body() body: ConfirmDocumentUploadDto,
     @Req() req: any,
     @ActiveBranch() branchId: string
   ) {
-    if (!body.fileKey || !body.documentType) {
-      throw new BadRequestException('Missing file key or document type');
-    }
     return this.studentsService.confirmDocumentUpload(id, body.fileKey, body.documentType, branchId);
   }
 
@@ -114,14 +113,10 @@ export class StudentsController {
   @CheckPolicies((ability) => ability.can(Action.Update, 'Student'))
   photoUploadIntent(
     @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() fileMeta: { mimeType: string; sizeBytes: number },
+    @Body() fileMeta: PhotoUploadIntentDto,
     @Req() req: any,
     @ActiveBranch() branchId: string
   ) {
-    if (!fileMeta.mimeType || !fileMeta.sizeBytes) {
-      throw new BadRequestException('Missing photo metadata');
-    }
-    // We can use the same fileMeta structure but mock fileName
     return this.studentsService.generateUploadIntent(id, { fileName: 'profile-photo.jpg', ...fileMeta }, branchId, true);
   }
 

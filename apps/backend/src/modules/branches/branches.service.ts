@@ -37,6 +37,7 @@ export class BranchesService {
     return this.prisma.branch.findMany({
       where: {
         id: userRole === 'SUPER_ADMIN' ? undefined : userBranchId,
+        isActive: true,
       },
       orderBy: { name: 'asc' },
     });

@@ -4,42 +4,55 @@ import { AuthService } from './auth.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
-import { LoginDto, ForgotPasswordDto, ResetPasswordDto, ChangePasswordDto } from './dto/auth.dto';
+import {
+  LoginDto,
+  VerifyMfaDto,
+  ConfirmMfaSetupDto,
+  ForgotPasswordDto,
+  ResetPasswordDto,
+  ChangePasswordDto,
+} from './dto/auth.dto';
+
+const ACCESS_COOKIE_MAX_AGE_SEC = 15 * 60;
+const REFRESH_COOKIE_MAX_AGE_SEC = 7 * 24 * 60 * 60;
 
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
+  private setAuthCookies(res: FastifyReply, accessToken: string, refreshToken: string): void {
+    const isProd = process.env.NODE_ENV === 'production';
+
+    ;(res as any).setCookie('refreshToken', refreshToken, {
+      httpOnly: true,
+      secure: isProd,
+      sameSite: 'lax',
+      maxAge: REFRESH_COOKIE_MAX_AGE_SEC,
+      path: '/',
+    });
+
+    ;(res as any).setCookie('accessToken', accessToken, {
+      httpOnly: true,
+      secure: isProd,
+      sameSite: 'lax',
+      maxAge: ACCESS_COOKIE_MAX_AGE_SEC,
+      path: '/',
+    });
+  }
+
   @Throttle({ default: { limit: process.env.NODE_ENV === 'production' ? 10 : 100, ttl: 60000 } })
   @Post('login')
   async login(@Body() body: LoginDto, @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply) {
-    // Get IP address from headers or socket
-    const ip = req.headers['x-forwarded-for'] || req.ip || '127.0.0.1';
+    const ip = req.ip || '127.0.0.1';
     const userAgent = req.headers['user-agent'] || 'Unknown';
-    const user = await this.authService.validateUser(body.email, body.password, Array.isArray(ip) ? ip[0] : ip);
-    const result = await this.authService.login(user, Array.isArray(ip) ? ip[0] : ip, userAgent);
+    const user = await this.authService.validateUser(body.email, body.password, ip);
+    const result = await this.authService.login(user, ip, userAgent);
 
     if ('mfa_required' in result) {
-      return result; // return { mfa_required: true, userId: '...' }
+      return result; // return { mfa_required: true, mfaChallengeToken: '...' }
     }
 
-    // Set HTTP-only cookie for refresh token
-    ;(res as any).setCookie('refreshToken', (result as any).refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax', // Use 'lax' for broader compatibility and reliable cross-navigation
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-      path: '/', // Changed from /api/v1/auth to / so that entire frontend and backend see it consistently during logout
-    });
-
-    // Set HTTP-only cookie for access token
-    ;(res as any).setCookie('accessToken', (result as any).accessToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 15 * 60 * 1000, // 15 minutes
-      path: '/',
-    });
+    this.setAuthCookies(res, (result as any).accessToken, (result as any).refreshToken);
 
     return {
       user: (result as any).user,
@@ -50,52 +63,33 @@ export class AuthController {
   @Post('refresh')
   async refresh(@Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply) {
     const refreshToken = (req as any).cookies?.refreshToken;
-    if (!refreshToken) {
+    if (!refreshToken || typeof refreshToken !== 'string') {
       throw new UnauthorizedException('No refresh token provided');
     }
 
-    let userId;
-    let oldJti;
+    let payload;
     try {
-      // Extract the userId and JTI from the payload directly.
-      const payloadBuffer = Buffer.from(refreshToken.split('.')[1], 'base64');
-      const payload = JSON.parse(payloadBuffer.toString());
-      userId = payload.sub;
-      oldJti = payload.jti;
-
-      if (!oldJti) {
-        throw new UnauthorizedException('Invalid refresh token structure');
-      }
+      payload = this.authService.verifyRefreshTokenPayload(refreshToken);
     } catch (error) {
       ;(res as any).clearCookie('refreshToken', { path: '/' });
-      throw new UnauthorizedException('Invalid refresh token');
+      throw error;
     }
 
     let tokens;
     try {
-      tokens = await this.authService.refreshTokens(userId, refreshToken, oldJti);
+      tokens = await this.authService.refreshTokens(
+        payload.sub,
+        refreshToken,
+        payload.jti!,
+        payload.iat,
+      );
     } catch (error) {
       // If refresh fails (e.g. user deleted, token rotated, JTI missing), clear the cookie!
       ;(res as any).clearCookie('refreshToken', { path: '/' });
       throw error;
     }
 
-    ;(res as any).setCookie('refreshToken', tokens.refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      path: '/',
-    });
-
-    // Set HTTP-only cookie for access token
-    ;(res as any).setCookie('accessToken', tokens.accessToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 15 * 60 * 1000, // 15 minutes
-      path: '/',
-    });
+    this.setAuthCookies(res, tokens.accessToken, tokens.refreshToken);
 
     return {
       user: (tokens as any).user,
@@ -105,22 +99,32 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @Post('logout')
   async logout(
-    @CurrentUser('sub') userId: string, 
+    @CurrentUser('sub') userId: string,
+    @CurrentUser('jti') accessJti: string | undefined,
     @Req() req: FastifyRequest,
     @Res({ passthrough: true }) res: FastifyReply
   ) {
-    const refreshToken = (req as any).cookies?.refreshToken;
-    if (refreshToken) {
-      const payloadBuffer = Buffer.from(refreshToken.split('.')[1], 'base64');
-      const payload = JSON.parse(payloadBuffer.toString());
-      const jti = payload.jti;
-      if (jti) {
-        await this.authService.logout(userId, jti);
+    try {
+      const refreshToken = (req as any).cookies?.refreshToken;
+      let refreshJti: string | undefined;
+
+      if (typeof refreshToken === 'string' && refreshToken.trim().length > 0) {
+        try {
+          const payload = this.authService.verifyRefreshTokenPayload(refreshToken);
+          if (payload.sub === userId) {
+            refreshJti = payload.jti;
+          }
+        } catch {
+          // Ignore malformed or expired refresh cookie on logout; still revoke access token and clear cookies
+        }
       }
+
+      await this.authService.logout(userId, refreshJti, accessJti);
+    } finally {
+      ;(res as any).clearCookie('refreshToken', { path: '/' });
+      ;(res as any).clearCookie('accessToken', { path: '/' });
     }
-    
-    ;(res as any).clearCookie('refreshToken', { path: '/' });
-    ;(res as any).clearCookie('accessToken', { path: '/' });
+
     return { success: true };
   }
 
@@ -132,33 +136,26 @@ export class AuthController {
     return this.authService.setupMfa(userId);
   }
 
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: process.env.NODE_ENV === 'production' ? 5 : 100, ttl: 60000 } })
+  @Post('mfa/confirm-setup')
+  async confirmMfaSetup(
+    @CurrentUser('sub') userId: string,
+    @Body() body: ConfirmMfaSetupDto,
+  ) {
+    return this.authService.confirmMfaSetup(userId, body.token);
+  }
+
   @Throttle({ default: { limit: process.env.NODE_ENV === 'production' ? 5 : 100, ttl: 60000 } })
   @Post('mfa/verify')
-  async verifyMfa(@Body() body: any, @Res({ passthrough: true }) res: FastifyReply) {
-    const { userId, token } = body;
-    
-    // Once verified, we generate full tokens and complete login
-    const tokens = await this.authService.verifyMfa(userId, token);
+  async verifyMfa(@Body() body: VerifyMfaDto, @Res({ passthrough: true }) res: FastifyReply) {
+    const tokens = await this.authService.verifyMfa(body.mfaChallengeToken, body.token);
 
-    ;(res as any).setCookie('refreshToken', tokens.refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      path: '/',
-    });
-
-    // Set HTTP-only cookie for access token
-    ;(res as any).setCookie('accessToken', tokens.accessToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 15 * 60 * 1000, // 15 minutes
-      path: '/',
-    });
+    this.setAuthCookies(res, tokens.accessToken, tokens.refreshToken);
 
     return {
       success: true,
+      user: tokens.user,
     };
   }
 

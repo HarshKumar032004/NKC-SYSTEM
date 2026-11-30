@@ -11,15 +11,17 @@ export class PoliciesGuard implements CanActivate {
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const policyHandlers =
-      this.reflector.get<PolicyHandlerCallback[]>(
-        CHECK_POLICIES_KEY,
-        context.getHandler(),
-      ) || [];
+    const targets =
+      typeof context.getClass === 'function'
+        ? [context.getHandler(), context.getClass()]
+        : [context.getHandler()];
+    const policyHandlers = this.reflector.getAllAndOverride<PolicyHandlerCallback[]>(
+      CHECK_POLICIES_KEY,
+      targets,
+    );
 
-    // If no policies defined for the route, we allow it (or you could restrict by default)
-    if (policyHandlers.length === 0) {
-      return true;
+    if (!policyHandlers || policyHandlers.length === 0) {
+      return false;
     }
 
     const { user } = context.switchToHttp().getRequest();

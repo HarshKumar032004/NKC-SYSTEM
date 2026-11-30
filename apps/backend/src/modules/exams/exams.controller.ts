@@ -1,6 +1,7 @@
-import { Controller, Post, Get, Body, Param, Req, UseGuards } from '@nestjs/common';
+import { Controller, Post, Get, Body, Param, UseGuards } from '@nestjs/common';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
-import { ExamsService, BulkMarksDto } from './exams.service';
+import { ExamsService } from './exams.service';
+import { CreateExamDto, BulkMarksDto } from './dto/exams.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
 import { CheckPolicies } from '../../casl/check-policies.decorator';
@@ -13,7 +14,7 @@ export class ExamsController {
 
   @Post()
   @CheckPolicies((ability) => ability.can(Action.Create, 'Exam'))
-  createExam(@Body() payload: any, @ActiveBranch() branchId: string) {
+  createExam(@Body() payload: CreateExamDto, @ActiveBranch() branchId: string) {
     return this.examsService.createExam(branchId, payload);
   }
 

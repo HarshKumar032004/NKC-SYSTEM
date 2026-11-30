@@ -62,23 +62,38 @@ export class InventoryService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      // 1. Check current stock
-      const item = await tx.inventoryItem.findUnique({
-        where: { id: data.itemId },
+      // 0. Verify target student belongs to the active branch and is not soft-deleted
+      const student = await tx.student.findFirst({
+        where: { id: data.studentId, branchId, deletedAt: null },
+        select: { id: true },
+      });
+      if (!student) {
+        throw new NotFoundException('Student not found in this branch.');
+      }
+
+      // 1. Atomically check and decrement stock to prevent TOCTOU race conditions
+      const decrementResult = await tx.inventoryItem.updateMany({
+        where: {
+          id: data.itemId,
+          branchId,
+          stockQuantity: { gte: data.quantity },
+        },
+        data: { stockQuantity: { decrement: data.quantity } },
       });
 
-      if (!item || item.branchId !== branchId) {
-        throw new NotFoundException('Inventory item not found in this branch.');
+      if (decrementResult.count === 0) {
+        const existingItem = await tx.inventoryItem.findFirst({
+          where: { id: data.itemId, branchId },
+          select: { stockQuantity: true },
+        });
+        if (!existingItem) {
+          throw new NotFoundException('Inventory item not found in this branch.');
+        }
+        throw new BadRequestException('Insufficient stock');
       }
 
-      if (item.stockQuantity < data.quantity) {
-        throw new BadRequestException(`Insufficient stock. Only ${item.stockQuantity} remaining.`);
-      }
-
-      // 2. Decrement stock
-      const updatedItem = await tx.inventoryItem.update({
-        where: { id: data.itemId },
-        data: { stockQuantity: { decrement: data.quantity } },
+      const updatedItem = await tx.inventoryItem.findFirst({
+        where: { id: data.itemId, branchId },
       });
 
       // 3. Log stock transaction (OUT)
@@ -104,7 +119,9 @@ export class InventoryService {
       });
 
       // Fire and forget low stock check
-      this.checkLowStock(updatedItem).catch(err => this.logger.error('Failed to check low stock', err));
+      if (updatedItem) {
+        this.checkLowStock(updatedItem).catch(err => this.logger.error('Failed to check low stock', err));
+      }
 
       return issue;
     });

@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { DataExportProcessor } from './data-export.processor';
+import { DataExportProcessor, sanitizeCsvCell, sanitizeCsvRow } from './data-export.processor';
 import { tenantAls } from '../../../common/tenant/tenant.context';
 
 describe('DataExportProcessor (Tenant Isolation & Safety)', () => {
@@ -237,5 +237,52 @@ describe('DataExportProcessor (Tenant Isolation & Safety)', () => {
         return true;
       },
     );
+  });
+
+  it('neutralizes CSV formula injection prefixes and scopes feeInvoices via student.branchId and deletedAt: null', async () => {
+    assert.strictEqual(sanitizeCsvCell('=CMD|"/C calc"!A0'), "'=CMD|\"/C calc\"!A0");
+    assert.strictEqual(sanitizeCsvCell('+1234'), "'+1234");
+    assert.strictEqual(sanitizeCsvCell('-SUM(A1:A2)'), "'-SUM(A1:A2)");
+    assert.strictEqual(sanitizeCsvCell('@SUM(1+1)'), "'@SUM(1+1)");
+    assert.strictEqual(sanitizeCsvCell('\tpayload'), "'\tpayload");
+    assert.strictEqual(sanitizeCsvCell('\rpayload'), "'\rpayload");
+    assert.strictEqual(sanitizeCsvCell('Normal Student Name'), 'Normal Student Name');
+
+    const row = sanitizeCsvRow({ firstName: '=HYPERLINK("http://x")', status: 'ENROLLED' });
+    assert.strictEqual(row.firstName, '\'=HYPERLINK("http://x")');
+    assert.strictEqual(row.status, 'ENROLLED');
+
+    let capturedFeeWhere: any = null;
+    let capturedFeeSelect: any = null;
+    const mockPrisma: any = {
+      feeInvoice: {
+        findMany: async (query: any) => {
+          capturedFeeWhere = query.where;
+          capturedFeeSelect = query.select;
+          return [];
+        },
+      },
+    };
+
+    const processor = new DataExportProcessor(
+      mockPrisma,
+      { emitInAppNotification: () => {} } as any,
+      { send: async () => ({ ETag: 'ok' }) } as any,
+      { get: () => 'test-bucket' } as any,
+    );
+
+    await processor.process(
+      createMockJob('job-fee-invoices', {
+        branchId: branchA,
+        userId,
+        type: 'feeInvoices',
+      }),
+    );
+
+    assert.deepStrictEqual(capturedFeeWhere, {
+      student: { branchId: branchA },
+      deletedAt: null,
+    });
+    assert.ok(capturedFeeSelect?.invoiceNo);
   });
 });

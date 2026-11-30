@@ -1,7 +1,9 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { PayrollStatus, DayOfWeek } from '@prisma/client';
-import { parse, differenceInMinutes, getDaysInMonth, getDay } from 'date-fns';
+import { PayrollStatus, DayOfWeek, Prisma } from '@prisma/client';
+import { parse, differenceInMinutes, getDaysInMonth } from 'date-fns';
+import { checkPwnedPassword } from '../../utils/pwned-password.util';
+import { CreateTeacherDto, UpdatePayrollDto } from './dto/hr.dto';
 
 @Injectable()
 export class HrService {
@@ -170,7 +172,7 @@ export class HrService {
   /**
    * Create a new teacher (creates User and TeacherProfile)
    */
-  async createTeacher(branchId: string, data: any) {
+  async createTeacher(branchId: string, data: CreateTeacherDto) {
     // 1. Get the FACULTY role
     const role = await this.prisma.role.findUnique({
       where: { name: 'FACULTY' } 
@@ -180,13 +182,20 @@ export class HrService {
       throw new BadRequestException('Teacher role not found in system.');
     }
 
+    if (data.createAccount) {
+      if (!data.email || !data.password) {
+        throw new BadRequestException('Email and password are required to create an account.');
+      }
+      const isPwned = await checkPwnedPassword(data.password);
+      if (isPwned) {
+        throw new BadRequestException('This password has been exposed in a data breach. Please choose a different, secure password.');
+      }
+    }
+
     return this.prisma.$transaction(async (tx) => {
       let user = null;
 
-      if (data.createAccount) {
-        if (!data.email || !data.password) {
-          throw new BadRequestException('Email and password are required to create an account.');
-        }
+      if (data.createAccount && data.email && data.password) {
         const argon2 = require('argon2');
         const passwordHash = await argon2.hash(data.password);
 
@@ -209,9 +218,10 @@ export class HrService {
           phone: data.phone || null,
           address: data.address || null,
           specialization: data.specialization || null,
-          baseSalary: data.baseSalary || 0,
-          hourlyRate: data.hourlyRate || 0,
-          joiningDate: (data.joiningDate || data.joinDate) ? new Date(data.joiningDate || data.joinDate) : new Date(),
+          qualification: data.qualification || null,
+          baseSalary: data.baseSalary ?? 0,
+          hourlyRate: data.hourlyRate ?? 0,
+          joiningDate: (data.joiningDate || data.joinDate) ? new Date((data.joiningDate || data.joinDate)!) : new Date(),
         }
       });
 
@@ -223,7 +233,7 @@ export class HrService {
    * Get specific teacher details
    */
   async getTeacherById(branchId: string, id: string) {
-    const teacher = await this.prisma.teacherProfile.findUnique({
+    const teacher = await this.prisma.teacherProfile.findFirst({
       where: { id, branchId },
       include: {
         user: {
@@ -245,16 +255,29 @@ export class HrService {
   /**
    * Update a payroll record (bonus, deductions, status)
    */
-  async updatePayrollRecord(branchId: string, id: string, data: { bonus?: number; deductions?: number; status?: PayrollStatus }) {
-    const payroll = await this.prisma.payrollRecord.findUnique({
+  async updatePayrollRecord(branchId: string, id: string, data: UpdatePayrollDto) {
+    const payroll = await this.prisma.payrollRecord.findFirst({
       where: { id, branchId }
     });
     
     if (!payroll) throw new NotFoundException('Payroll record not found');
 
-    const updateData: any = { ...data };
-    if (data.status === PayrollStatus.PAID && payroll.status !== PayrollStatus.PAID) {
-      updateData.paymentDate = new Date();
+    if (payroll.status === PayrollStatus.PAID) {
+      throw new BadRequestException('Cannot modify a payroll record that has already been PAID.');
+    }
+
+    const updateData: Prisma.PayrollRecordUpdateInput = {};
+    if (data.bonus !== undefined) {
+      updateData.bonus = data.bonus;
+    }
+    if (data.deductions !== undefined) {
+      updateData.deductions = data.deductions;
+    }
+    if (data.status !== undefined) {
+      updateData.status = data.status;
+      if (data.status === PayrollStatus.PAID) {
+        updateData.paymentDate = new Date();
+      }
     }
 
     return this.prisma.payrollRecord.update({

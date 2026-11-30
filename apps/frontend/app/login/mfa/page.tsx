@@ -8,12 +8,13 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { ShieldCheck, ArrowLeft } from 'lucide-react';
 import { apiClient } from '@/lib/api/client';
+import { useAuthStore } from '@/store/auth-store';
 import { useQueryClient } from '@tanstack/react-query';
 
 function MFAVerificationForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const userId = searchParams.get('userId');
+  const mfaChallengeToken = searchParams.get('challenge');
   const queryClient = useQueryClient();
 
   const [token, setToken] = useState('');
@@ -48,7 +49,7 @@ function MFAVerificationForm() {
       return;
     }
 
-    if (!userId) {
+    if (!mfaChallengeToken) {
       setError('Invalid session. Please log in again.');
       return;
     }
@@ -57,10 +58,13 @@ function MFAVerificationForm() {
     
     try {
       setError('');
-      // Send code to backend, which will set HttpOnly cookies directly
-      await apiClient.post('/auth/mfa/verify', { userId, token });
+      // Send code + single-use challenge token to backend, which sets HttpOnly cookies directly
+      const response = await apiClient.post('/auth/mfa/verify', { mfaChallengeToken, token });
       
-      // Backend sets HttpOnly cookies. Do not store tokens in localStorage.
+      // Backend sets HttpOnly cookies. Hydrate non-secret user profile in Zustand.
+      if (response.data?.user) {
+        useAuthStore.getState().setAuth(response.data.user);
+      }
       
       // Clear auth-related state to let user session refresh
       queryClient.clear();

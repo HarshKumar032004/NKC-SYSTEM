@@ -1,11 +1,11 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, UseGuards, Req } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, UseGuards } from '@nestjs/common';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { TimetableService } from './timetable.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
 import { CheckPolicies } from '../../casl/check-policies.decorator';
 import { Action } from '../../casl/action.enum';
-import { DayOfWeek } from '@prisma/client';
+import { CreateTimetableSessionDto, UpdateTimetableSessionDto } from './dto/timetable.dto';
 
 @Controller('timetable')
 @UseGuards(JwtAuthGuard, PoliciesGuard)
@@ -20,7 +20,7 @@ export class TimetableController {
 
   @Post()
   @CheckPolicies((ability) => ability.can(Action.Create, 'TimetableSession'))
-  createSession(@Body() body: { batchId: string; teacherId: string; roomId: string; dayOfWeek: DayOfWeek; startTime: string; endTime: string }, @ActiveBranch() branchId: string) {
+  createSession(@Body() body: CreateTimetableSessionDto, @ActiveBranch() branchId: string) {
     return this.timetableService.createSession(
       branchId,
       body.batchId,
@@ -34,7 +34,7 @@ export class TimetableController {
 
   @Put(':id')
   @CheckPolicies((ability) => ability.can(Action.Update, 'TimetableSession'))
-  updateSession(@Param('id') id: string, @Body() body: any, @ActiveBranch() branchId: string) {
+  updateSession(@Param('id') id: string, @Body() body: UpdateTimetableSessionDto, @ActiveBranch() branchId: string) {
     return this.timetableService.updateSession(id, branchId, body);
   }
 

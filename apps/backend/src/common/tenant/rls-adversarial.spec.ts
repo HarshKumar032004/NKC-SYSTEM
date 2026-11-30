@@ -1,0 +1,451 @@
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert';
+import { PrismaClient } from '@prisma/client';
+import { FIXTURE_IDS } from '../../../prisma/e2e-fixtures';
+import { PrismaService } from '../../prisma/prisma.service';
+import { tenantAls } from './tenant.context';
+
+// Authenticate directly as the non-superuser, unprivileged runtime role nkc_app
+const APP_DATABASE_URL =
+  process.env.APP_DATABASE_URL ||
+  'postgresql://nkc_app:test_nkc_app_secret@127.0.0.1:5432/nkc_test?schema=public';
+
+describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
+  let prisma: PrismaClient;
+  let prismaService: PrismaService;
+  const MAIN_BRANCH_ID = '9005f29a-cc72-45cc-850c-85aa99b75117';
+  const NORTH_BRANCH_ID = FIXTURE_IDS.BRANCH_NORTH_ID;
+
+  before(async () => {
+    // Ensure DATABASE_URL is explicitly pointing to the unprivileged test database
+    process.env.DATABASE_URL = APP_DATABASE_URL;
+
+    prisma = new PrismaClient({
+      datasources: {
+        db: { url: APP_DATABASE_URL },
+      },
+    });
+    await prisma.$connect();
+
+    prismaService = new PrismaService();
+    await prismaService.$connect();
+
+    // Safe test-database guard: verify database name contains 'test'
+    const [dbMeta] = (await prisma.$queryRaw`SELECT current_database() as db`) as any[];
+    assert.ok(
+      typeof dbMeta?.db === 'string' && dbMeta.db.includes('test'),
+      `Safety guard: current_database must be a test database, got: ${dbMeta?.db}`,
+    );
+
+    // Verify session user is genuine nkc_app
+    const [who] = (await prisma.$queryRaw`SELECT current_user, session_user`) as any[];
+    assert.strictEqual(who.current_user, 'nkc_app', 'Must execute as nkc_app role');
+    assert.strictEqual(who.session_user, 'nkc_app', 'Session user must be nkc_app');
+
+    // Verify nkc_app is NOSUPERUSER NOBYPASSRLS NOCREATEROLE
+    const [roleMeta] = (await prisma.$queryRaw`
+      SELECT rolsuper, rolbypassrls, rolcreaterole FROM pg_roles WHERE rolname = 'nkc_app'
+    `) as any[];
+    assert.strictEqual(roleMeta.rolsuper, false, 'nkc_app must NOT be a superuser');
+    assert.strictEqual(roleMeta.rolbypassrls, false, 'nkc_app must NOT have BYPASSRLS');
+    assert.strictEqual(roleMeta.rolcreaterole, false, 'nkc_app must NOT have CREATEROLE');
+  });
+
+  after(async () => {
+    await prisma.$disconnect();
+    await prismaService.$disconnect();
+  });
+
+  it('ADV-01: Fail-closed on missing/empty tenant context', async () => {
+    // Queries executed with no app.current_branch_id or app.bypass_rls
+    const studentCount = await prisma.student.count();
+    assert.strictEqual(studentCount, 0, 'Students query must return 0 rows when context is absent');
+
+    const branchCount = await prisma.branch.count();
+    assert.strictEqual(branchCount, 0, 'Branches query must return 0 rows when context is absent');
+
+    const courseCount = await prisma.course.count();
+    assert.strictEqual(courseCount, 0, 'Courses query must return 0 rows when context is absent');
+
+    const batchCount = await prisma.batch.count();
+    assert.strictEqual(batchCount, 0, 'Batches query must return 0 rows when context is absent');
+
+    const enrollmentCount = await prisma.enrollment.count();
+    assert.strictEqual(enrollmentCount, 0, 'Enrollments query must return 0 rows when context is absent');
+  });
+
+  it('ADV-02: Direct cross-branch read isolation', async () => {
+    // 1. In Branch North context, search for Rohan Verma (in Main Branch)
+    const northResult = await prisma.$transaction([
+      prisma.$queryRaw`SELECT set_config('app.current_branch_id', ${NORTH_BRANCH_ID}, true)`,
+      prisma.student.findUnique({
+        where: { id: FIXTURE_IDS.STUDENT_LIFECYCLE_ID },
+      }),
+    ]);
+    assert.strictEqual(northResult[1], null, 'Branch North context must NOT see Main Branch student');
+
+    // 2. In Branch Main context, search for Rohan Verma
+    const mainResult = await prisma.$transaction([
+      prisma.$queryRaw`SELECT set_config('app.current_branch_id', ${MAIN_BRANCH_ID}, true)`,
+      prisma.student.findUnique({
+        where: { id: FIXTURE_IDS.STUDENT_LIFECYCLE_ID },
+      }),
+    ]);
+    assert.notStrictEqual(mainResult[1], null, 'Branch Main context must find Rohan Verma');
+    assert.strictEqual((mainResult[1] as any).firstName, 'Rohan');
+
+    // 3. In Branch North context, search for Dev Sharma (in North Branch)
+    const devResult = await prisma.$transaction([
+      prisma.$queryRaw`SELECT set_config('app.current_branch_id', ${NORTH_BRANCH_ID}, true)`,
+      prisma.student.findUnique({
+        where: { id: FIXTURE_IDS.STUDENT_NORTH_ID },
+      }),
+    ]);
+    assert.notStrictEqual(devResult[1], null, 'Branch North context must find Dev Sharma');
+    assert.strictEqual((devResult[1] as any).firstName, 'Dev');
+  });
+
+  it('ADV-03: Direct cross-branch insert prevention (WITH CHECK violation)', async () => {
+    // In Branch North context, attempt to insert a student into Main Branch
+    let threwRlsError = false;
+    try {
+      await prisma.$transaction([
+        prisma.$queryRaw`SELECT set_config('app.current_branch_id', ${NORTH_BRANCH_ID}, true)`,
+        prisma.student.create({
+          data: {
+            enrollmentNumber: 'NKC-ADV-0001',
+            firstName: 'Attacker',
+            lastName: 'CrossBranch',
+            dob: new Date('2005-01-01'),
+            gender: 'MALE',
+            branchId: MAIN_BRANCH_ID, // Alien branch!
+            status: 'ENROLLED',
+            paymentType: 'LUMP_SUM',
+            updatedAt: new Date(),
+          },
+        }),
+      ]);
+    } catch (error: any) {
+      threwRlsError = true;
+      assert.match(
+        error.message,
+        /violates row-level security policy for table (?:\\"|")?students(?:\\"|")?/i,
+        'Must fail with RLS WITH CHECK policy violation',
+      );
+    }
+    assert.strictEqual(threwRlsError, true, 'Cross-branch insert must be rejected by PostgreSQL RLS');
+  });
+
+  it('ADV-04: Branch hopping update attack prevention (WITH CHECK violation)', async () => {
+    // In Branch North context, attempt to change Dev Sharma branchId to Main Branch
+    let threwRlsError = false;
+    try {
+      await prisma.$transaction([
+        prisma.$queryRaw`SELECT set_config('app.current_branch_id', ${NORTH_BRANCH_ID}, true)`,
+        prisma.student.update({
+          where: { id: FIXTURE_IDS.STUDENT_NORTH_ID },
+          data: {
+            branchId: MAIN_BRANCH_ID, // Attempt to transfer branch
+            updatedAt: new Date(),
+          },
+        }),
+      ]);
+    } catch (error: any) {
+      threwRlsError = true;
+      assert.match(
+        error.message,
+        /violates row-level security policy for table (?:\\"|")?students(?:\\"|")?/i,
+        'Branch transfer must fail with RLS WITH CHECK violation',
+      );
+    }
+    assert.strictEqual(threwRlsError, true, 'Branch hopping update must be rejected by PostgreSQL RLS');
+  });
+
+  it('ADV-05: Alien row update hijack prevention (USING clause hides record)', async () => {
+    // In Branch North context, attempt to update Main Branch student's address
+    let errorOrNotFound = false;
+    try {
+      await prisma.$transaction([
+        prisma.$queryRaw`SELECT set_config('app.current_branch_id', ${NORTH_BRANCH_ID}, true)`,
+        prisma.student.update({
+          where: { id: FIXTURE_IDS.STUDENT_LIFECYCLE_ID },
+          data: {
+            address: 'Hacked Address',
+            updatedAt: new Date(),
+          },
+        }),
+      ]);
+    } catch (error: any) {
+      errorOrNotFound = true;
+      // Prisma throws Record to update not found (P2025) because RLS filtered it out
+      assert.match(
+        error.message,
+        /No record was found for an update|Record to update not found|P2025/i,
+      );
+    }
+    assert.strictEqual(errorOrNotFound, true, 'Alien row update must fail because row is invisible');
+  });
+
+  it('ADV-06: Cross-branch foreign-key stitching prevention (Multi-parent junction)', async () => {
+    // Attempt to link Dev Sharma (North) to Batch Main 2 (Main)
+    // 1. In North context:
+    let northAttemptFailed = false;
+    try {
+      await prisma.$transaction([
+        prisma.$queryRaw`SELECT set_config('app.current_branch_id', ${NORTH_BRANCH_ID}, true)`,
+        prisma.enrollment.create({
+          data: {
+            studentId: FIXTURE_IDS.STUDENT_NORTH_ID, // North student
+            batchId: FIXTURE_IDS.BATCH_MAIN_2_ID, // Main batch
+            status: 'ACTIVE',
+          },
+        }),
+      ]);
+    } catch (error: any) {
+      northAttemptFailed = true;
+      assert.match(
+        error.message,
+        /violates row-level security policy for table (?:\\"|")?enrollments(?:\\"|")?/i,
+        'Enrollment multi-parent stitching must fail in North context',
+      );
+    }
+    assert.strictEqual(northAttemptFailed, true, 'Cross-branch enrollment stitching must fail');
+
+    // 2. In Main context:
+    let mainAttemptFailed = false;
+    try {
+      await prisma.$transaction([
+        prisma.$queryRaw`SELECT set_config('app.current_branch_id', ${MAIN_BRANCH_ID}, true)`,
+        prisma.enrollment.create({
+          data: {
+            studentId: FIXTURE_IDS.STUDENT_NORTH_ID, // North student
+            batchId: FIXTURE_IDS.BATCH_MAIN_2_ID, // Main batch
+            status: 'ACTIVE',
+          },
+        }),
+      ]);
+    } catch (error: any) {
+      mainAttemptFailed = true;
+      assert.match(
+        error.message,
+        /violates row-level security policy for table (?:\\"|")?enrollments(?:\\"|")?/i,
+        'Enrollment multi-parent stitching must fail in Main context',
+      );
+    }
+    assert.strictEqual(mainAttemptFailed, true, 'Cross-branch enrollment stitching must fail');
+  });
+
+  it('ADV-07: Soft-delete immutability & safe reactivation under RLS', async () => {
+    // In Main Branch context, soft-delete Rohan's enrollment, verify visibility, and reactivate
+    const result = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT set_config('app.current_branch_id', ${MAIN_BRANCH_ID}, true)`;
+
+      // Soft-delete
+      const updated = await tx.enrollment.update({
+        where: { id: FIXTURE_IDS.ENROLLMENT_LIFECYCLE_ID },
+        data: {
+          deletedAt: new Date(),
+          status: 'DROPPED',
+        },
+      });
+      assert.strictEqual(updated.status, 'DROPPED');
+      assert.notStrictEqual(updated.deletedAt, null);
+
+      // Verify row is still accessible to active branch queries for reactivation lookup
+      const found = await tx.enrollment.findUnique({
+        where: { id: FIXTURE_IDS.ENROLLMENT_LIFECYCLE_ID },
+      });
+      assert.notStrictEqual(found, null);
+
+      // Safe reactivation
+      const reactivated = await tx.enrollment.update({
+        where: { id: FIXTURE_IDS.ENROLLMENT_LIFECYCLE_ID },
+        data: {
+          deletedAt: null,
+          status: 'ACTIVE',
+        },
+      });
+      assert.strictEqual(reactivated.status, 'ACTIVE');
+      assert.strictEqual(reactivated.deletedAt, null);
+
+      return reactivated;
+    });
+
+    assert.strictEqual(result.status, 'ACTIVE');
+  });
+
+  it('ADV-08: Direct SQL session bypass behavior', async () => {
+    // In nkc_app session, setting app.bypass_rls = 'true' enables global reads
+    const bypassResult = await prisma.$transaction([
+      prisma.$queryRaw`SELECT set_config('app.bypass_rls', 'true', true)`,
+      prisma.student.count(),
+    ]);
+    assert.ok(
+      (bypassResult[1] as number) > 1,
+      'When bypass_rls is true, global student count is returned',
+    );
+
+    // After transaction finishes, verify fail-closed immediately returns
+    const countAfter = await prisma.student.count();
+    assert.strictEqual(countAfter, 0, 'Outside bypass transaction, count immediately resets to 0');
+  });
+
+  it('ADV-09: Connection / transaction context isolation (Pool Reset)', async () => {
+    // Tx 1: Set context to Main and query
+    await prisma.$transaction([
+      prisma.$queryRaw`SELECT set_config('app.current_branch_id', ${MAIN_BRANCH_ID}, true)`,
+      prisma.student.findMany({ select: { id: true }, take: 5 }),
+    ]);
+
+    // Tx 2: Run query on the same client pool with NO context
+    const cleanCount = await prisma.student.count();
+    assert.strictEqual(cleanCount, 0, 'No context leak across pooled connections');
+  });
+
+  it('ADV-10: Cross-exam subject stitching defense', async () => {
+    // In Main Branch context, verify that inserting exam results requires subject to match exam
+    const mainExam = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT set_config('app.current_branch_id', ${MAIN_BRANCH_ID}, true)`;
+      return tx.exam.findFirst({
+        where: { branchId: MAIN_BRANCH_ID },
+        include: { subjects: true },
+      });
+    });
+
+    if (mainExam && mainExam.subjects.length > 0) {
+      // Create a foreign dummy UUID for subject_id
+      const fakeSubjectId = 'e0000000-0000-4000-e000-999999999999';
+      let examResultFailed = false;
+      try {
+        await prisma.$transaction([
+          prisma.$queryRaw`SELECT set_config('app.current_branch_id', ${MAIN_BRANCH_ID}, true)`,
+          prisma.examResult.create({
+            data: {
+              examId: mainExam.id,
+              studentId: FIXTURE_IDS.STUDENT_LIFECYCLE_ID,
+              subjectId: fakeSubjectId,
+              marksObtained: 85,
+              updatedAt: new Date(),
+            },
+          }),
+        ]);
+      } catch (error: any) {
+        examResultFailed = true;
+        // Either RLS or FK constraint fails because subject does not belong to exam
+        assert.ok(error);
+      }
+      assert.strictEqual(examResultFailed, true, 'Stitched exam subject must be rejected');
+    }
+  });
+
+  it('ADV-11: SuperAdmin branch existence lookup under real PostgreSQL RLS', async () => {
+    // 1. Valid active branch lookup using tenantAls with requested branch ID and bypassRls: false
+    // Verifies the exact PrismaService.$extends and transaction hook behavior
+    const validBranch = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv11-1' },
+      async () => {
+        return prismaService.branch.findFirst({
+          where: { id: MAIN_BRANCH_ID, isActive: true },
+          select: { id: true, name: true, code: true, isActive: true },
+        });
+      },
+    );
+    assert.notStrictEqual(validBranch, null, 'Valid active branch must be returned under tenant context');
+    assert.strictEqual(validBranch?.id, MAIN_BRANCH_ID);
+    assert.strictEqual(validBranch?.isActive, true);
+
+    // 2. Non-existent branch lookup fails to find any row
+    const nonExistentBranchId = '00000000-0000-4000-a000-000000000000';
+    const nonExistentBranch = await tenantAls.run(
+      { branchId: nonExistentBranchId, bypassRls: false, requestId: 'req-adv11-2' },
+      async () => {
+        return prismaService.branch.findFirst({
+          where: { id: nonExistentBranchId, isActive: true },
+          select: { id: true, name: true, code: true, isActive: true },
+        });
+      },
+    );
+    assert.strictEqual(nonExistentBranch, null, 'Non-existent branch must return null');
+
+    // 3. Cross-branch probing: setting context to Branch Main, but querying for Branch North
+    // PostgreSQL RLS policy on branches enforces (id = current_setting('app.current_branch_id')::uuid)
+    // Therefore, querying North Branch while context is Main Branch MUST return null
+    const crossBranchProbe = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv11-3' },
+      async () => {
+        return prismaService.branch.findFirst({
+          where: { id: NORTH_BRANCH_ID, isActive: true },
+          select: { id: true, name: true, code: true, isActive: true },
+        });
+      },
+    );
+    assert.strictEqual(crossBranchProbe, null, 'Cross-branch probe must return null under RLS');
+
+    // 4. Outside tenant context, query fail-closes (zero rows visible)
+    const contextFreeBranch = await prismaService.branch.findFirst({
+      where: { id: MAIN_BRANCH_ID },
+    });
+    assert.strictEqual(contextFreeBranch, null, 'Branch query outside tenant context must return null');
+  });
+
+  it('ADV-12: Concurrent Branch A and Branch B database transaction isolation', async () => {
+    // Execute multiple interleaved queries concurrently across Branch Main and Branch North
+    const concurrencyFactor = 10;
+    const tasks = Array.from({ length: concurrencyFactor * 2 }, (_, i) => {
+      const isMain = i % 2 === 0;
+      const targetBranchId = isMain ? MAIN_BRANCH_ID : NORTH_BRANCH_ID;
+
+      return tenantAls.run(
+        { branchId: targetBranchId, bypassRls: false, requestId: `req-adv12-${i}` },
+        async () => {
+          const students = await prismaService.student.findMany({
+            select: { id: true, branchId: true },
+            take: 20,
+          });
+          return { targetBranchId, students };
+        },
+      );
+    });
+
+    const results = await Promise.all(tasks);
+
+    // Verify every single task preserved strict tenant isolation without contamination
+    for (const { targetBranchId, students } of results) {
+      assert.ok(students.length > 0, `Expected students for branch ${targetBranchId}`);
+      for (const s of students) {
+        assert.strictEqual(
+          s.branchId,
+          targetBranchId,
+          `Student ${s.id} branchId ${s.branchId} must match transaction context ${targetBranchId}`,
+        );
+      }
+    }
+
+    // Verify disjoint sets between Main and North
+    const mainStudentIds = new Set(
+      results
+        .filter((r) => r.targetBranchId === MAIN_BRANCH_ID)
+        .flatMap((r) => r.students.map((s) => s.id)),
+    );
+    const northStudentIds = new Set(
+      results
+        .filter((r) => r.targetBranchId === NORTH_BRANCH_ID)
+        .flatMap((r) => r.students.map((s) => s.id)),
+    );
+
+    assert.ok(mainStudentIds.size > 0, 'Must have found Main Branch students');
+    assert.ok(northStudentIds.size > 0, 'Must have found North Branch students');
+
+    for (const northId of northStudentIds) {
+      assert.strictEqual(
+        mainStudentIds.has(northId),
+        false,
+        `Main and North student sets must be disjoint (leaked: ${northId})`,
+      );
+    }
+
+    // Verify clean connection pool afterwards: queries outside tenant context return 0
+    const cleanStudentCount = await prismaService.student.count();
+    assert.strictEqual(cleanStudentCount, 0, 'Clean pool after concurrent transactions must return 0');
+  });
+});

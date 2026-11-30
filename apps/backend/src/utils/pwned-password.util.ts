@@ -7,7 +7,9 @@ export async function checkPwnedPassword(password: string): Promise<boolean> {
   const suffix = hash.slice(5);
 
   try {
-    const response = await fetch(`https://api.pwnedpasswords.com/range/${prefix}`);
+    const response = await fetch(`https://api.pwnedpasswords.com/range/${prefix}`, {
+      signal: AbortSignal.timeout(3000),
+    });
     if (!response.ok) {
       // If the API fails, we fail open so users can still reset passwords
       console.warn(`[HIBP API Error] Status: ${response.status}`);

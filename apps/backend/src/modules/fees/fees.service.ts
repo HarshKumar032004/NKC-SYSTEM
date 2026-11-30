@@ -11,6 +11,8 @@ import { maskPii } from '../../utils/mask-pii.util';
 import { Redis } from 'ioredis';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
+import { CreateFeeStructureDto } from './dto/fees.dto';
+
 @Injectable()
 export class FeesService {
   private readonly bucketName: string;
@@ -33,11 +35,12 @@ export class FeesService {
     });
   }
 
-  async createFeeStructure(branchId: string, data: { name: string; totalAmount: number }) {
+  async createFeeStructure(branchId: string, data: CreateFeeStructureDto) {
     return this.prisma.feeStructure.create({
       data: {
-        ...data,
-        branchId
+        name: data.name,
+        totalAmount: data.totalAmount,
+        branchId,
       }
     });
   }
@@ -45,7 +48,7 @@ export class FeesService {
   async getFeeLedger(branchId: string) {
     // Basic aggregation: Fetch students with their due installments
     return this.prisma.student.findMany({
-      where: { branchId },
+      where: { branchId, deletedAt: null },
       include: {
         feeInstallments: {
           orderBy: { dueDate: 'asc' }
@@ -58,7 +61,7 @@ export class FeesService {
 
   async getStudentLedger(studentId: string, branchId: string) {
     const student = await this.prisma.student.findFirst({
-      where: { id: studentId, branchId },
+      where: { id: studentId, branchId, deletedAt: null },
       include: {
         feeInstallments: {
           include: { feeStructure: true },

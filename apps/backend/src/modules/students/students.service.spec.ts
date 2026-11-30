@@ -35,9 +35,11 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
         findUnique: async () => null,
       },
       batch: {
+        findFirst: async () => null,
         findUnique: async () => null,
       },
       lead: {
+        findFirst: async () => null,
         update: async () => null,
       },
       feeStructure: {
@@ -722,6 +724,7 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
 
       const service = createService({
         batch: {
+          findFirst: async () => mockBatchData,
           findUnique: async () => mockBatchData,
         },
         branch: {
@@ -780,7 +783,7 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
     it('creation: isHosteler false creates zero boarding installments', async () => {
       const createdInstallments: any[] = [];
       const service = createService({
-        batch: { findUnique: async () => mockBatchData },
+        batch: { findFirst: async () => mockBatchData, findUnique: async () => mockBatchData },
         branch: { findUnique: async () => mockBranchData },
         student: {
           create: async ({ data }: any) => ({
@@ -803,7 +806,7 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
     it('creation: paymentType INSTALLMENT splits each boarding fee into 2 installments (1 mo, 4 mos) in integer paise', async () => {
       const createdInstallments: any[] = [];
       const service = createService({
-        batch: { findUnique: async () => mockBatchData },
+        batch: { findFirst: async () => mockBatchData, findUnique: async () => mockBatchData },
         branch: { findUnique: async () => mockBranchData },
         student: {
           create: async ({ data }: any) => ({
@@ -838,7 +841,7 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
     it('creation: excludes discountPercent from boarding fees (tuition scholarship does not discount boarding)', async () => {
       const createdInstallments: any[] = [];
       const service = createService({
-        batch: { findUnique: async () => mockBatchData },
+        batch: { findFirst: async () => mockBatchData, findUnique: async () => mockBatchData },
         branch: { findUnique: async () => mockBranchData },
         student: {
           create: async ({ data }: any) => ({
@@ -1069,7 +1072,7 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
       const createdInstallments: any[] = [];
       const createdStructures: any[] = [];
       const service = createService({
-        batch: { findUnique: async () => mockBatchData },
+        batch: { findFirst: async () => mockBatchData, findUnique: async () => mockBatchData },
         branch: {
           findUnique: async () => ({
             ...mockBranchData,
@@ -1113,7 +1116,7 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
       const lockCalls: string[] = [];
 
       const createMockPrisma = (currentStudentId: string, targetInstallmentList: any[]) => ({
-        batch: { findUnique: async () => mockBatchData },
+        batch: { findFirst: async () => mockBatchData, findUnique: async () => mockBatchData },
         branch: { findUnique: async () => mockBranchData },
         student: {
           create: async ({ data }: any) => ({
@@ -1277,7 +1280,7 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
     it('integration: tuition fee installments use addMonthsClamped for INSTALLMENT and +15d for LUMP_SUM', async () => {
       const createdInstallments: any[] = [];
       const service = createService({
-        batch: { findUnique: async () => mockBatchData },
+        batch: { findFirst: async () => mockBatchData, findUnique: async () => mockBatchData },
         branch: { findUnique: async () => mockBranchData },
         student: {
           create: async ({ data }: any) => ({
@@ -1335,7 +1338,7 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
     it('integration: boarding fee installments use addMonthsClamped for INSTALLMENT and +15d for LUMP_SUM', async () => {
       const createdInstallments: any[] = [];
       const service = createService({
-        batch: { findUnique: async () => mockBatchData },
+        batch: { findFirst: async () => mockBatchData, findUnique: async () => mockBatchData },
         branch: { findUnique: async () => mockBranchData },
         student: {
           create: async ({ data }: any) => ({

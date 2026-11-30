@@ -17,15 +17,9 @@ import { ConfigService } from '@nestjs/config';
 import { ExamStatus } from '@prisma/client';
 
 import { STORAGE_CLIENT } from '../storage/storage.module';
+import { BulkMarksDto, CreateExamDto } from './dto/exams.dto';
 
-export interface BulkMarksDto {
-  subjectId: string;
-  marks: {
-    studentId: string;
-    marksObtained: number;
-    remarks?: string;
-  }[];
-}
+export { BulkMarksDto };
 
 @Injectable()
 export class ExamsService {
@@ -39,12 +33,31 @@ export class ExamsService {
   ) {}
 
   async saveMarks(branchId: string, examId: string, payload: BulkMarksDto) {
-    const subject = await this.prisma.examSubject.findUnique({
-      where: { id: payload.subjectId }
+    const subject = await this.prisma.examSubject.findFirst({
+      where: {
+        id: payload.subjectId,
+        examId,
+        exam: { branchId },
+      },
     });
     
-    if (!subject || subject.examId !== examId) {
+    if (!subject) {
       throw new BadRequestException('Invalid subject for this exam.');
+    }
+
+    const uniqueStudentIds = Array.from(new Set(payload.marks.map((record) => record.studentId)));
+    if (uniqueStudentIds.length > 0) {
+      const validStudents = await this.prisma.student.findMany({
+        where: {
+          id: { in: uniqueStudentIds },
+          branchId,
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+      if (validStudents.length !== uniqueStudentIds.length) {
+        throw new BadRequestException('One or more students do not belong to this branch.');
+      }
     }
 
     // Validate marks
@@ -98,7 +111,7 @@ export class ExamsService {
     if (!exam) throw new NotFoundException('Exam not found');
 
     const results = await this.prisma.examResult.findMany({
-      where: { examId },
+      where: { examId, student: { branchId, deletedAt: null } },
       include: { subject: true, student: true }
     });
 
@@ -275,9 +288,14 @@ export class ExamsService {
   }
 
   // Basic CRUD for frontend
-  async createExam(branchId: string, payload: any) {
+  async createExam(branchId: string, payload: CreateExamDto) {
     const { name, batchId, examDate, subjects, invigilatorId } = payload;
-    const totalMarks = subjects.reduce((sum: number, s: any) => sum + s.maxMarks, 0);
+    for (const s of subjects) {
+      if (s.passingMarks > s.maxMarks) {
+        throw new BadRequestException(`Passing marks for subject "${s.name}" cannot exceed max marks (${s.maxMarks}).`);
+      }
+    }
+    const totalMarks = subjects.reduce((sum, s) => sum + s.maxMarks, 0);
 
     return this.prisma.exam.create({
       data: {
@@ -289,7 +307,7 @@ export class ExamsService {
         totalMarks,
         status: ExamStatus.SCHEDULED,
         subjects: {
-          create: subjects.map((s: any) => ({
+          create: subjects.map((s) => ({
             name: s.name,
             maxMarks: s.maxMarks,
             passingMarks: s.passingMarks

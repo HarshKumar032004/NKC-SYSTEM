@@ -79,10 +79,21 @@ export class AttendanceService {
         .toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata', hour12: false })
         .substring(0, 5); // "HH:mm"
 
+      const userId = (user as any).id || (user as any).sub;
+      const teacherProfile = await this.prisma.teacherProfile.findFirst({
+        where: { userId, branchId },
+        select: { id: true },
+      });
+
+      if (!teacherProfile) {
+        throw new ForbiddenException('Teacher profile not found for this branch.');
+      }
+
       // Find the active session for this teacher and batch today
       const session = await this.prisma.timetableSession.findFirst({
         where: {
-          teacherId: user.id,
+          teacherId: teacherProfile.id,
+          branchId,
           batchId,
           dayOfWeek: currentDayOfWeek,
         },
@@ -571,7 +582,15 @@ export class AttendanceService {
       // Branch administrators remain restricted to their own branch. Super
       // admins may inspect the explicitly selected branch.
     } else {
-      whereClause.teacherId = user.id;
+      const userId = user.id || user.sub;
+      const teacherProfile = await this.prisma.teacherProfile.findFirst({
+        where: { userId, branchId: activeBranchId },
+        select: { id: true },
+      });
+      if (!teacherProfile) {
+        return [];
+      }
+      whereClause.teacherId = teacherProfile.id;
     }
 
     return this.prisma.timetableSession.findMany({

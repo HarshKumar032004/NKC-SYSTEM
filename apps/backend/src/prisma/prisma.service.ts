@@ -117,6 +117,26 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     return extended as unknown as this;
   }
 
+  /**
+   * Executes a callback inside an interactive transaction with PostgreSQL RLS
+   * context variables (`app.current_branch_id`, `app.bypass_rls`) applied from
+   * `tenantAls` so standalone raw SQL queries enforce tenant isolation.
+   */
+  async withTenantTransaction<T>(
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    const context = tenantAls.getStore();
+    return this.$transaction(async (tx) => {
+      if (context?.branchId) {
+        await tx.$queryRaw`SELECT set_config('app.current_branch_id', ${context.branchId}, true)`;
+      }
+      if (context?.bypassRls) {
+        await tx.$queryRaw`SELECT set_config('app.bypass_rls', 'true', true)`;
+      }
+      return fn(tx);
+    });
+  }
+
   async onModuleInit(): Promise<void> {
     await this.$connect();
     this.logger.log('✅ Prisma connected to PostgreSQL');

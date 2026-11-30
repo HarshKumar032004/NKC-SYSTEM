@@ -1,8 +1,8 @@
 import { Controller, Post, UseGuards } from '@nestjs/common';
 import { AlertsService } from './alerts.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { PoliciesGuard } from '../../common/guards/policies.guard';
-import { CheckPolicies } from '../../common/decorators/check-policies.decorator';
+import { PoliciesGuard } from '../../casl/policies.guard';
+import { CheckPolicies } from '../../casl/check-policies.decorator';
 import { Action } from '../../casl/action.enum';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 

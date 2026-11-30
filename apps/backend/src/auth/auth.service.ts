@@ -5,7 +5,7 @@ import * as argon2 from 'argon2';
 import { Redis } from 'ioredis';
 import * as otplib from 'otplib';
 import * as qrcode from 'qrcode';
-import { randomUUID, randomBytes } from 'crypto';
+import { randomUUID, randomBytes, createHash } from 'crypto';
 
 import { PrismaService } from '../prisma/prisma.service';
 import { checkPwnedPassword } from '../utils/pwned-password.util';
@@ -29,14 +29,70 @@ export class AuthService {
   ) {}
 
   // 15 mins lockout
-  private LOCKOUT_DURATION = 15 * 60; 
+  private LOCKOUT_DURATION = 15 * 60;
   private MAX_FAILED_ATTEMPTS = 5;
 
+  private hashToken(token: string): string {
+    return createHash('sha256').update(token).digest('hex');
+  }
+
+  private async checkAndConsumeTotpReplay(userId: string, token: string): Promise<void> {
+    const replayKey = `mfa_used_totp:${userId}:${token}`;
+    const acquired = await this.redisClient.set(replayKey, '1', 'EX', 90, 'NX');
+    if (!acquired) {
+      throw new UnauthorizedException('MFA token has already been used. Please wait for the next code.');
+    }
+  }
+
+  async revokeAllUserSessions(userId: string): Promise<void> {
+    if (typeof this.redisClient.scan === 'function') {
+      let cursor = '0';
+      do {
+        const [nextCursor, keys] = await this.redisClient.scan(
+          cursor,
+          'MATCH',
+          `refresh_token:${userId}:*`,
+          'COUNT',
+          100,
+        );
+        cursor = nextCursor;
+        if (keys.length > 0) {
+          await this.redisClient.del(...keys);
+        }
+      } while (cursor !== '0');
+    }
+
+    const invalidBeforeSec = String(Math.floor(Date.now() / 1000));
+    await this.redisClient.set(`token_invalid_before:${userId}`, invalidBeforeSec, 'EX', 604800);
+  }
+
+  verifyRefreshTokenPayload(refreshToken: string): JwtPayload {
+    try {
+      const payload = this.jwtService.verify<JwtPayload>(refreshToken, {
+        secret: this.configService.get<string>('JWT_REFRESH_SECRET'),
+      });
+      if (!payload?.sub || !payload?.jti) {
+        throw new UnauthorizedException('Invalid refresh token structure');
+      }
+      return payload;
+    } catch {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+  }
+
   async validateUser(email: string, pass: string, ip: string): Promise<any> {
-    const attemptKey = `login_attempts:${email}:${ip}`;
-    const attempts = await this.redisClient.get(attemptKey);
-    
-    if (attempts && parseInt(attempts) >= this.MAX_FAILED_ATTEMPTS) {
+    const ipAttemptKey = `login_attempts:${email}:${ip}`;
+    const acctAttemptKey = `login_attempts_acct:${email}`;
+
+    const [ipAttempts, acctAttempts] = await Promise.all([
+      this.redisClient.get(ipAttemptKey),
+      this.redisClient.get(acctAttemptKey),
+    ]);
+
+    if (
+      (ipAttempts && parseInt(ipAttempts, 10) >= this.MAX_FAILED_ATTEMPTS) ||
+      (acctAttempts && parseInt(acctAttempts, 10) >= this.MAX_FAILED_ATTEMPTS)
+    ) {
       throw new UnauthorizedException('Account temporarily locked due to too many failed attempts. Try again later.');
     }
 
@@ -50,7 +106,10 @@ export class AuthService {
     const DUMMY_HASH = '$argon2id$v=19$m=65536,t=3,p=4$vJ7W0F9mHqWwN9N7qH6z/A$p3lWJgWwT9N2V8u7O3X2F8K7W6L5R5D3W5N9L6F8Z8';
 
     if (!user || !user.isActive) {
-      await this.incrementFailedAttempts(attemptKey);
+      await Promise.all([
+        this.incrementFailedAttempts(ipAttemptKey),
+        this.incrementFailedAttempts(acctAttemptKey),
+      ]);
       // Perform dummy verify to prevent timing attacks
       try { await argon2.verify(DUMMY_HASH, pass); } catch {}
       throw new UnauthorizedException('Invalid credentials');
@@ -58,12 +117,18 @@ export class AuthService {
 
     const isPasswordValid = await argon2.verify(user.passwordHash, pass);
     if (!isPasswordValid) {
-      await this.incrementFailedAttempts(attemptKey);
+      await Promise.all([
+        this.incrementFailedAttempts(ipAttemptKey),
+        this.incrementFailedAttempts(acctAttemptKey),
+      ]);
       throw new UnauthorizedException('Invalid credentials');
     }
 
     // On success, reset attempts
-    await this.redisClient.del(attemptKey);
+    await Promise.all([
+      this.redisClient.del(ipAttemptKey),
+      this.redisClient.del(acctAttemptKey),
+    ]);
     return user;
   }
 
@@ -78,7 +143,7 @@ export class AuthService {
     if (ip && userAgent) {
       const currentDevice = `${ip}|${userAgent}`;
       const lastDevice = await this.redisClient.get(`device:${user.id}`);
-      
+
       if (lastDevice && lastDevice !== currentDevice) {
         this.logger.warn(`[Security Alert Email Queued] Unrecognized device detected for user ${user.id} (${user.email}). IP: ${ip} | User-Agent: ${userAgent}`);
         // Run asynchronously so it doesn't block the login request if SMTP is slow/failing
@@ -88,7 +153,7 @@ export class AuthService {
           { ip, userAgent, email: user.email }
         ).catch(e => this.logger.error('Failed to send background alert', e));
       }
-      
+
       await this.redisClient.set(`device:${user.id}`, currentDevice);
     }
 
@@ -101,7 +166,9 @@ export class AuthService {
     }
 
     if (user.mfaSecret) {
-      return { mfa_required: true, userId: user.id };
+      const mfaChallengeToken = randomBytes(32).toString('hex');
+      await this.redisClient.set(`mfa_challenge:${mfaChallengeToken}`, user.id, 'EX', 300);
+      return { mfa_required: true, mfaChallengeToken };
     }
 
     await this.prisma.user.update({
@@ -114,7 +181,7 @@ export class AuthService {
 
   async setupMfa(userId: string) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user) throw new UnauthorizedException();
+    if (!user || !user.isActive) throw new UnauthorizedException();
 
     const plainBackupCodes = Array.from({ length: 10 }, () => randomBytes(4).toString('hex').toUpperCase());
     const hashedBackupCodes = await Promise.all(plainBackupCodes.map(code => argon2.hash(code)));
@@ -126,7 +193,7 @@ export class AuthService {
     // Save the secret and backup codes to pending status.
     await this.prisma.user.update({
       where: { id: userId },
-      data: { 
+      data: {
         mfaPendingSecret: secret,
         backupCodes: hashedBackupCodes
       },
@@ -135,8 +202,7 @@ export class AuthService {
     return { secret, qrCodeDataUrl, backupCodes: plainBackupCodes };
   }
 
-  async verifyMfa(userId: string, token: string) {
-    // Check per-user rate limit (max 5 attempts per 15 minutes)
+  private async checkMfaRateLimit(userId: string): Promise<void> {
     const rateLimitKey = `mfa_attempts:${userId}`;
     const attempts = await this.redisClient.incr(rateLimitKey);
     if (attempts === 1) {
@@ -151,68 +217,148 @@ export class AuthService {
       );
       throw new UnauthorizedException('Too many MFA attempts. Please try again later.');
     }
+  }
 
-    const user = await this.prisma.user.findUnique({ 
+  async confirmMfaSetup(userId: string, token: string) {
+    await this.checkMfaRateLimit(userId);
+
+    const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      include: { role: true } 
+      include: { role: true },
     });
-    
-    if (!user || (!user.mfaSecret && !user.mfaPendingSecret)) {
-      throw new BadRequestException('MFA not set up for this user');
+
+    if (!user || !user.isActive) {
+      throw new UnauthorizedException('Access Denied');
     }
 
-    // Check against pending secret if they are verifying for the first time
-    const secretToVerify = user.mfaPendingSecret || user.mfaSecret;
+    if (!user.mfaPendingSecret) {
+      throw new BadRequestException('No pending MFA setup found');
+    }
 
-    let isBackupCode = false;
-    let matchedHashIndex = -1;
-
-    // Check backup codes if token matches standard backup code length
-    if (token.length === 8 && user.backupCodes && user.backupCodes.length > 0) {
-      for (let i = 0; i < user.backupCodes.length; i++) {
-        if (await argon2.verify(user.backupCodes[i], token)) {
-          isBackupCode = true;
-          matchedHashIndex = i;
-          break;
-        }
+    const normalizedToken = token.trim();
+    let isValid = false;
+    if (/^\d{6}$/.test(normalizedToken)) {
+      try {
+        const verifyResult: any = otplib.verifySync({ token: normalizedToken, secret: user.mfaPendingSecret });
+        isValid = typeof verifyResult === 'boolean' ? verifyResult : verifyResult?.valid === true;
+      } catch {
+        isValid = false;
       }
     }
-
-    if (!isBackupCode) {
-      const verifyResult: any = otplib.verifySync({ token, secret: secretToVerify! });
-      const isValid = typeof verifyResult === 'boolean' ? verifyResult : verifyResult?.valid === true;
-      if (!isValid) {
-        throw new UnauthorizedException('Invalid MFA token');
-      }
+    if (!isValid) {
+      throw new UnauthorizedException('Invalid MFA token');
     }
 
-    const updateData: any = {
-      lastLoginAt: new Date(),
-    };
-    if (user.mfaPendingSecret) {
-      updateData.mfaSecret = user.mfaPendingSecret;
-      updateData.mfaPendingSecret = null;
-    }
-
-    if (isBackupCode) {
-      updateData.backupCodes = user.backupCodes.filter((_, i) => i !== matchedHashIndex);
-    }
+    await this.checkAndConsumeTotpReplay(user.id, normalizedToken);
 
     await this.prisma.user.update({
       where: { id: userId },
-      data: updateData,
+      data: {
+        mfaSecret: user.mfaPendingSecret,
+        mfaPendingSecret: null,
+      },
     });
 
-    // Clear MFA attempts on success
     await this.redisClient.del(`mfa_attempts:${userId}`);
+    return { success: true };
+  }
+
+  async verifyMfa(mfaChallengeToken: string, token: string) {
+    const userId = await this.redisClient.get(`mfa_challenge:${mfaChallengeToken}`);
+    if (!userId) {
+      throw new UnauthorizedException('Invalid or expired MFA challenge');
+    }
+
+    // Check per-user rate limit (max 5 attempts per 15 minutes)
+    await this.checkMfaRateLimit(userId);
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { role: true }
+    });
+
+    if (!user || !user.isActive) {
+      throw new UnauthorizedException('Access Denied');
+    }
+
+    if (!user.mfaSecret) {
+      throw new BadRequestException('MFA not set up for this user');
+    }
+
+    const normalizedToken = token.trim();
+    const isBackupCandidate = normalizedToken.length === 8 && Array.isArray(user.backupCodes) && user.backupCodes.length > 0;
+
+    if (isBackupCandidate) {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
+
+        const lockedUser = await tx.user.findUnique({
+          where: { id: userId },
+          include: { role: true },
+        });
+
+        if (!lockedUser || !lockedUser.isActive) {
+          throw new UnauthorizedException('Access Denied');
+        }
+
+        let matchedHashIndex = -1;
+        if (lockedUser.backupCodes && lockedUser.backupCodes.length > 0) {
+          for (let i = 0; i < lockedUser.backupCodes.length; i++) {
+            if (await argon2.verify(lockedUser.backupCodes[i], normalizedToken)) {
+              matchedHashIndex = i;
+              break;
+            }
+          }
+        }
+
+        if (matchedHashIndex === -1) {
+          throw new UnauthorizedException('Invalid MFA token');
+        }
+
+        await tx.user.update({
+          where: { id: userId },
+          data: {
+            lastLoginAt: new Date(),
+            backupCodes: lockedUser.backupCodes.filter((_, i) => i !== matchedHashIndex),
+          },
+        });
+      });
+    } else {
+      let isValid = false;
+      if (/^\d{6}$/.test(normalizedToken)) {
+        try {
+          const verifyResult: any = otplib.verifySync({ token: normalizedToken, secret: user.mfaSecret });
+          isValid = typeof verifyResult === 'boolean' ? verifyResult : verifyResult?.valid === true;
+        } catch {
+          isValid = false;
+        }
+      }
+      if (!isValid) {
+        throw new UnauthorizedException('Invalid MFA token');
+      }
+
+      await this.checkAndConsumeTotpReplay(user.id, normalizedToken);
+
+      await this.prisma.user.update({
+        where: { id: userId },
+        data: { lastLoginAt: new Date() },
+      });
+    }
+
+    // Clear MFA attempts and consume challenge on success
+    await Promise.all([
+      this.redisClient.del(`mfa_attempts:${userId}`),
+      this.redisClient.del(`mfa_challenge:${mfaChallengeToken}`),
+    ]);
 
     return this.generateTokens(user);
   }
 
   async generateTokens(user: any) {
-    const jti = randomUUID();
+    const accessJti = randomUUID();
+    const refreshJti = randomUUID();
 
-    const payload: JwtPayload = {
+    const basePayload = {
       sub: user.id,
       email: user.email,
       role: user.role.name,
@@ -220,10 +366,18 @@ export class AuthService {
       isSystemRole: user.role.isSystem,
     };
 
-    const accessToken = this.jwtService.sign(payload);
+    const accessPayload: JwtPayload = {
+      ...basePayload,
+      jti: accessJti,
+    };
+
+    const accessToken = this.jwtService.sign(accessPayload);
 
     // Embed the JTI in the refresh token payload
-    const rtPayload = { ...payload, jti };
+    const rtPayload: JwtPayload = {
+      ...basePayload,
+      jti: refreshJti,
+    };
     const refreshToken = this.jwtService.sign(rtPayload, {
       secret: this.configService.get<string>('JWT_REFRESH_SECRET'),
       expiresIn: '7d',
@@ -231,10 +385,10 @@ export class AuthService {
 
     // Hash the refresh token before storing it in Redis
     const rtHash = await argon2.hash(refreshToken);
-    
+
     // Store in Redis with 7 days TTL (in seconds: 7 * 24 * 60 * 60 = 604800)
     // Key format: refresh_token:${userId}:${jti}
-    const redisKey = `refresh_token:${user.id}:${jti}`;
+    const redisKey = `refresh_token:${user.id}:${refreshJti}`;
     await this.redisClient.set(redisKey, rtHash, 'EX', 604800);
 
     return {
@@ -249,7 +403,18 @@ export class AuthService {
     };
   }
 
-  async refreshTokens(userId: string, refreshToken: string, oldJti: string) {
+  async refreshTokens(userId: string, refreshToken: string, oldJti: string, tokenIat?: number) {
+    const invalidBeforeRaw = await this.redisClient.get(`token_invalid_before:${userId}`);
+    if (invalidBeforeRaw) {
+      const invalidBeforeSec = Number(invalidBeforeRaw);
+      if (
+        !Number.isFinite(invalidBeforeSec) ||
+        (typeof tokenIat === 'number' && tokenIat <= invalidBeforeSec)
+      ) {
+        throw new UnauthorizedException('Access Denied: Session invalidated');
+      }
+    }
+
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       include: { role: true },
@@ -261,9 +426,10 @@ export class AuthService {
 
     const redisKey = `refresh_token:${userId}:${oldJti}`;
     const rtHash = await this.redisClient.get(redisKey);
-    
+
     if (!rtHash) {
-      // Token rotation or replay attack protection trigger
+      // Token rotation reuse detection: invalidate all active sessions for this user
+      await this.revokeAllUserSessions(userId);
       throw new UnauthorizedException('Access Denied: Token previously used or invalid');
     }
 
@@ -279,8 +445,17 @@ export class AuthService {
     return this.generateTokens(user);
   }
 
-  async logout(userId: string, jti: string) {
-    await this.redisClient.del(`refresh_token:${userId}:${jti}`);
+  async logout(userId: string, refreshJti?: string, accessJti?: string) {
+    const ops: Promise<any>[] = [];
+    if (refreshJti) {
+      ops.push(this.redisClient.del(`refresh_token:${userId}:${refreshJti}`));
+    }
+    if (accessJti) {
+      ops.push(this.redisClient.set(`revoked_access:${accessJti}`, '1', 'EX', 900));
+    }
+    if (ops.length > 0) {
+      await Promise.all(ops);
+    }
     return { success: true };
   }
 
@@ -292,14 +467,29 @@ export class AuthService {
     if (!user || !user.isActive) return { success: true, message: 'If an account exists, a reset link has been sent.' };
 
     const resetToken = randomUUID() + randomUUID();
-    
-    // Store in Redis (15 mins = 900 seconds)
-    await this.redisClient.setex(`reset_token:${resetToken}`, 900, user.id);
+    const resetTokenHash = this.hashToken(resetToken);
 
-    const resetLink = `https://nkcims.com/reset-password?token=${resetToken}`;
+    // Store SHA-256 hash in Redis (15 mins = 900 seconds)
+    await this.redisClient.setex(`reset_token:${resetTokenHash}`, 900, user.id);
+
+    const configuredFrontendUrl =
+      this.configService.get<string>('FRONTEND_URL') || process.env.FRONTEND_URL;
+    const nodeEnv =
+      this.configService.get<string>('NODE_ENV') || process.env.NODE_ENV;
+
+    let frontendBaseUrl = configuredFrontendUrl?.trim();
+    if (!frontendBaseUrl) {
+      if (nodeEnv === 'production') {
+        throw new Error('FRONTEND_URL must be configured in production');
+      }
+      frontendBaseUrl = 'http://localhost:3000';
+    }
+    const normalizedBaseUrl = frontendBaseUrl.replace(/\/+$/, '');
+    const resetLink = `${normalizedBaseUrl}/reset-password?token=${resetToken}`;
     const fromEmail = this.configService.get<string>('MAIL_FROM') || 'noreply@nkcims.com';
 
-    await this.mailerService.sendMail({
+    // Dispatch asynchronously so response timing does not leak account existence
+    void this.mailerService.sendMail({
       to: email,
       from: fromEmail,
       subject: 'NKC IMS - Password Reset Request',
@@ -311,14 +501,17 @@ export class AuthService {
         <a href="${resetLink}">Reset Password</a>
         <p>If you did not request this, please ignore this email.</p>
       `,
+    }).catch((err) => {
+      this.logger.error(`Failed to send password reset email to ${email}`, err);
     });
-    
+
     return { success: true, message: 'If an account exists, a reset link has been sent.' };
   }
 
   async resetPassword(token: string, newPassword: string) {
-    const userId = await this.redisClient.get(`reset_token:${token}`);
-    
+    const resetTokenHash = this.hashToken(token);
+    const userId = await this.redisClient.get(`reset_token:${resetTokenHash}`);
+
     if (!userId) {
       throw new BadRequestException('Invalid or expired reset token');
     }
@@ -344,8 +537,9 @@ export class AuthService {
       },
     });
 
-    // Invalidate the token so it can't be reused
-    await this.redisClient.del(`reset_token:${token}`);
+    // Invalidate the reset token and revoke all existing sessions
+    await this.redisClient.del(`reset_token:${resetTokenHash}`);
+    await this.revokeAllUserSessions(matchedUser.id);
 
     return { success: true, message: 'Password has been successfully reset.' };
   }
@@ -374,6 +568,8 @@ export class AuthService {
       where: { id: userId },
       data: { passwordHash },
     });
+
+    await this.revokeAllUserSessions(userId);
 
     return { success: true, message: 'Password changed successfully.' };
   }

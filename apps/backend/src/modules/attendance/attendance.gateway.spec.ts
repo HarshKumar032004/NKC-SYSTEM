@@ -124,6 +124,35 @@ describe('AttendanceGateway & Branch Room Authorization', () => {
     assert.strictEqual(joinedRoomEvent, `branch_${branchB}`);
   });
 
+  it('rejects STUDENT role attempting to join their own branch broadcast room', () => {
+    const gateway = new AttendanceGateway(jwtService);
+    const joinedRooms: string[] = [];
+    let emittedError: any = null;
+
+    const studentSocket: any = {
+      id: 'sock-att-student',
+      data: {
+        user: {
+          sub: '66666666-6666-6666-6666-666666666666',
+          email: 'student@nkc.edu',
+          role: 'STUDENT',
+          branchId: branchA,
+        },
+      },
+      join: (room: string) => joinedRooms.push(room),
+      emit: (event: string, payload: any) => {
+        if (event === 'error') emittedError = payload;
+      },
+    };
+
+    gateway.handleJoinBranch(studentSocket, branchA);
+    assert.strictEqual(joinedRooms.length, 0, 'Student must never join branch broadcast room');
+    assert.deepStrictEqual(emittedError, {
+      code: 'FORBIDDEN',
+      message: 'Students cannot join branch broadcast rooms',
+    });
+  });
+
   it('emitAttendanceUpdate broadcasts to the specific branch room', () => {
     const gateway = new AttendanceGateway(jwtService);
     let targetedRoom = '';
