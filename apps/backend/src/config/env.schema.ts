@@ -9,22 +9,65 @@ export const envValidationSchema = Joi.object({
   TRUST_PROXY: Joi.string().allow('').optional(),
   // Prisma connection URL (takes precedence for Prisma; built from parts for raw SQL if needed)
   DATABASE_URL: Joi.string().uri({ scheme: ['postgresql', 'postgres'] }).required(),
-  // Individual parts kept for non-Prisma usage / health checks
-  DATABASE_HOST: Joi.string().hostname().default('localhost'),
-  DATABASE_PORT: Joi.number().port().default(6432),
-  DATABASE_USER: Joi.string().default('nkc_user'),
-  DATABASE_PASSWORD: Joi.string()
-    .when('NODE_ENV', {
+  // Individual parts kept for non-Prisma usage / health checks (optional when DATABASE_URL is set)
+  DATABASE_HOST: Joi.string()
+    .hostname()
+    .when('DATABASE_URL', {
+      is: Joi.exist(),
+      then: Joi.optional(),
+      otherwise: Joi.string().hostname().default('localhost'),
+    }),
+  DATABASE_PORT: Joi.number()
+    .port()
+    .when('DATABASE_URL', {
+      is: Joi.exist(),
+      then: Joi.optional(),
+      otherwise: Joi.number().port().default(6432),
+    }),
+  DATABASE_USER: Joi.string().when('DATABASE_URL', {
+    is: Joi.exist(),
+    then: Joi.optional(),
+    otherwise: Joi.string().default('nkc_user'),
+  }),
+  DATABASE_PASSWORD: Joi.string().when('DATABASE_URL', {
+    is: Joi.exist(),
+    then: Joi.optional(),
+    otherwise: Joi.when('NODE_ENV', {
       is: 'production',
       then: Joi.string().invalid('changeme').required().messages({
         'any.invalid': 'DATABASE_PASSWORD cannot use default "changeme" in production',
       }),
       otherwise: Joi.string().default('changeme'),
     }),
-  DATABASE_NAME: Joi.string().default('nkc_db'),
-  REDIS_HOST: Joi.string().hostname().default('localhost'),
-  REDIS_PORT: Joi.number().port().default(6379),
+  }),
+  DATABASE_NAME: Joi.string().when('DATABASE_URL', {
+    is: Joi.exist(),
+    then: Joi.optional(),
+    otherwise: Joi.string().default('nkc_db'),
+  }),
   REDIS_URL: Joi.string().uri({ scheme: ['redis', 'rediss'] }).optional(),
+  REDIS_HOST: Joi.string()
+    .hostname()
+    .when('REDIS_URL', {
+      is: Joi.exist(),
+      then: Joi.optional(),
+      otherwise: Joi.when('NODE_ENV', {
+        is: 'production',
+        then: Joi.required(),
+        otherwise: Joi.string().hostname().default('localhost'),
+      }),
+    }),
+  REDIS_PORT: Joi.number()
+    .port()
+    .when('REDIS_URL', {
+      is: Joi.exist(),
+      then: Joi.optional(),
+      otherwise: Joi.when('NODE_ENV', {
+        is: 'production',
+        then: Joi.required(),
+        otherwise: Joi.number().port().default(6379),
+      }),
+    }),
   JWT_ACCESS_SECRET: Joi.string()
     .when('NODE_ENV', {
       is: 'production',
@@ -65,13 +108,14 @@ export interface EnvVars {
   FRONTEND_URL?: string;
   TRUST_PROXY?: string;
   DATABASE_URL: string;
-  DATABASE_HOST: string;
-  DATABASE_PORT: number;
-  DATABASE_USER: string;
-  DATABASE_PASSWORD: string;
-  DATABASE_NAME: string;
-  REDIS_HOST: string;
-  REDIS_PORT: number;
+  DATABASE_HOST?: string;
+  DATABASE_PORT?: number;
+  DATABASE_USER?: string;
+  DATABASE_PASSWORD?: string;
+  DATABASE_NAME?: string;
+  REDIS_URL?: string;
+  REDIS_HOST?: string;
+  REDIS_PORT?: number;
   JWT_ACCESS_SECRET: string;
   JWT_REFRESH_SECRET: string;
   COOKIE_SECRET?: string;
@@ -87,6 +131,4 @@ export interface EnvVars {
   SMTP_USER: string;
   SMTP_PASS: string;
   MAIL_FROM: string;
-  // Redis
-  REDIS_URL: string;
 }
