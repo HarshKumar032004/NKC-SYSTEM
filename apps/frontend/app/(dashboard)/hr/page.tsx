@@ -102,7 +102,7 @@ const columns: ColumnDef<Teacher>[] = [
 
 export default function TeacherDirectoryPage() {
   const userRole = useAuthStore(s => s.user?.role);
-  const canManageHR = userRole === 'SUPER_ADMIN' || userRole === 'HR_ADMIN' || userRole === 'BRANCH_MANAGER';
+  const canManageHR = userRole === 'SUPER_ADMIN' || userRole === 'BRANCH_ADMIN' || userRole === 'HR_ADMIN' || userRole === 'BRANCH_MANAGER';
   const queryClient = useQueryClient();
   const [isOpen, setIsOpen] = useState(false);
   

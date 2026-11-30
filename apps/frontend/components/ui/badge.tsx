@@ -81,9 +81,9 @@ export function StatusBadge({ status }: { status: string }) {
     OVERDUE:           { label: "Overdue",        variant: "error"    },
     PENDING:           { label: "Pending",        variant: "pending"  },
     // Exam statuses
+    SCHEDULED:         { label: "Scheduled",      variant: "info"     },
+    MARKING:           { label: "Marking",        variant: "warning"  },
     PUBLISHED:         { label: "Published",      variant: "success"  },
-    DRAFT:             { label: "Draft",          variant: "warning"  },
-    COMPLETED:         { label: "Completed",      variant: "info"     },
     // Admission statuses
     NEW:               { label: "New",            variant: "info"     },
     CONTACTED:         { label: "Contacted",      variant: "primary"  },

@@ -34,12 +34,6 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
   const [receiptUrl, setReceiptUrl] = useState<string | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState<string>('');
 
-  useEffect(() => {
-    if (isOpen) {
-      setIdempotencyKey(crypto.randomUUID());
-    }
-  }, [isOpen]);
-
   const maxPayable = installment ? (installment.amountDue - installment.amountPaid) / 100 : 0;
 
   const form = useForm<PaymentFormValues>({
@@ -50,6 +44,22 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
       referenceNumber: '',
     },
   });
+
+  const { reset } = form;
+
+  useEffect(() => {
+    if (isOpen) {
+      setReceiptUrl(null);
+      setIdempotencyKey(crypto.randomUUID());
+      if (installment) {
+        reset({
+          amount: (installment.amountDue - installment.amountPaid) / 100,
+          paymentMethod: 'CASH',
+          referenceNumber: '',
+        });
+      }
+    }
+  }, [isOpen, installment, reset]);
 
   const paymentMutation = useMutation({
     mutationFn: async (data: PaymentFormValues) => {
@@ -129,7 +139,7 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel>Payment Method</FormLabel>
-                    <Select onValueChange={field.onChange} defaultValue={field.value}>
+                    <Select onValueChange={field.onChange} value={field.value}>
                       <FormControl>
                         <SelectTrigger>
                           <SelectValue placeholder="Select method" />

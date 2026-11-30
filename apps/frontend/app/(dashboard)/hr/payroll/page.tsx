@@ -39,7 +39,7 @@ import { useAuthStore } from '@/store/auth-store';
 
 export default function PayrollProcessingPage() {
   const userRole = useAuthStore(s => s.user?.role);
-  const canManageHR = userRole === 'SUPER_ADMIN' || userRole === 'HR_ADMIN' || userRole === 'BRANCH_MANAGER';
+  const canManageHR = userRole === 'SUPER_ADMIN' || userRole === 'BRANCH_ADMIN' || userRole === 'HR_ADMIN' || userRole === 'BRANCH_MANAGER';
   const queryClient = useQueryClient();
   const [targetMonth, setTargetMonth] = useState(new Date().getMonth() + 1);
   const [targetYear, setTargetYear] = useState(new Date().getFullYear());

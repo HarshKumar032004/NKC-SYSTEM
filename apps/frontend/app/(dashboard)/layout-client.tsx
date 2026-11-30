@@ -2,7 +2,7 @@
 
 import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { useAuthStore } from '@/store/auth-store';
 import type { UserProfile } from '@/store/auth-store';
@@ -131,6 +131,7 @@ export default function DashboardLayout({
   initialUser?: UserProfile | null;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
   const storedUser = useAuthStore(s => s.user);
   const user = storedUser ?? initialUser;
   const activeBranchId = useAuthStore(s => s.activeBranchId);
@@ -143,6 +144,21 @@ export default function DashboardLayout({
       useAuthStore.getState().setAuth(initialUser);
     }
   }, [initialUser]);
+
+  useEffect(() => {
+    if (!activeBranchId || typeof document === 'undefined') return;
+    const expectedCookie = `activeBranchId=${encodeURIComponent(activeBranchId)}`;
+    const hasCookie = document.cookie.split('; ').some((cookie) => cookie === expectedCookie);
+    if (!hasCookie) {
+      document.cookie = `${expectedCookie}; Path=/; SameSite=Lax; Max-Age=2592000`;
+      router.refresh();
+    }
+  }, [activeBranchId, router]);
+
+  const handleBranchChange = (branchId: string) => {
+    setBranchId(branchId);
+    router.refresh();
+  };
 
   const handleLogout = async (e?: React.MouseEvent) => {
     e?.preventDefault();
@@ -157,12 +173,13 @@ export default function DashboardLayout({
       setBranches(res.data);
       if (res.data.length > 0 && !useAuthStore.getState().activeBranchId) {
         setBranchId(res.data[0].id);
+        router.refresh();
       }
     }).catch((err) => {
       if (err.name !== 'CanceledError' && err.code !== 'ERR_CANCELED') console.error(err);
     });
     return () => controller.abort();
-  }, [setBranchId]);
+  }, [setBranchId, router]);
 
   const parent = getParentLabel(pathname);
   const pageLabel = getPageLabel(pathname);
@@ -332,7 +349,7 @@ export default function DashboardLayout({
                         <DropdownMenuSeparator />
                         <DropdownMenuRadioGroup
                           value={activeBranchId ?? undefined}
-                          onValueChange={setBranchId}
+                          onValueChange={handleBranchChange}
                         >
                           {branches.length > 0 ? branches.map((branch) => (
                             <DropdownMenuRadioItem key={branch.id} value={branch.id}>

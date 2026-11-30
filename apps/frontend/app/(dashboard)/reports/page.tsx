@@ -59,7 +59,13 @@ export default function ReportsDashboard() {
     };
   }, []);
 
-  const handleExport = async (type: string) => {
+  const EXPORT_OPTIONS = [
+    { type: 'students', label: 'Export Students' },
+    { type: 'leads', label: 'Export Leads' },
+    { type: 'feeInvoices', label: 'Export Fee Invoices' },
+  ] as const;
+
+  const handleExport = async (type: 'students' | 'leads' | 'feeInvoices') => {
     try {
       setIsExporting(type);
       await apiClient.post('/reports/export', { type, branchId: activeBranchId });
@@ -98,23 +104,23 @@ export default function ReportsDashboard() {
           <h1 className="text-2xl font-bold tracking-tight">Analytics & Reports</h1>
           <p className="text-sm text-slate-500">Real-time performance metrics and data exports.</p>
         </div>
-        <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={() => handleExport('financial')} disabled={!!isExporting}>
-            {isExporting === 'financial' ? (
-              <Activity className="w-4 h-4 mr-2 animate-spin" />
-            ) : (
-              <DownloadCloud className="w-4 h-4 mr-2" />
-            )}
-            Export Financials
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => handleExport('academic')} disabled={!!isExporting}>
-            {isExporting === 'academic' ? (
-              <Activity className="w-4 h-4 mr-2 animate-spin" />
-            ) : (
-              <DownloadCloud className="w-4 h-4 mr-2" />
-            )}
-            Export Academics
-          </Button>
+        <div className="flex flex-wrap gap-2">
+          {EXPORT_OPTIONS.map(({ type, label }) => (
+            <Button
+              key={type}
+              variant="outline"
+              size="sm"
+              onClick={() => handleExport(type)}
+              disabled={!!isExporting}
+            >
+              {isExporting === type ? (
+                <Activity className="w-4 h-4 mr-2 animate-spin" />
+              ) : (
+                <DownloadCloud className="w-4 h-4 mr-2" />
+              )}
+              {label}
+            </Button>
+          ))}
         </div>
       </div>
 

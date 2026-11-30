@@ -96,9 +96,9 @@ export default function ExamsDashboardPage() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="ALL">All statuses</SelectItem>
-            <SelectItem value="DRAFT">Draft</SelectItem>
+            <SelectItem value="SCHEDULED">Scheduled</SelectItem>
+            <SelectItem value="MARKING">Marking</SelectItem>
             <SelectItem value="PUBLISHED">Published</SelectItem>
-            <SelectItem value="COMPLETED">Completed</SelectItem>
           </SelectContent>
         </Select>
 

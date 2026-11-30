@@ -34,10 +34,18 @@ import { Package, AlertTriangle, IdCard, Send } from 'lucide-react';
 import { Loading } from '@/components/ui/loading';
 import { toast } from 'sonner';
 
+type InventoryCategory = 'BOOK' | 'UNIFORM' | 'MERCH';
+
+const INVENTORY_CATEGORY_LABELS: Record<InventoryCategory, string> = {
+  BOOK: 'Books',
+  UNIFORM: 'Uniform',
+  MERCH: 'Merchandise',
+};
+
 interface InventoryItem {
   id: string;
   name: string;
-  category: string;
+  category: InventoryCategory | string;
   sku: string;
   stockQuantity: number;
   minStockThreshold: number;
@@ -56,9 +64,16 @@ export default function InventoryDashboardPage() {
   const [issueRemarks, setIssueRemarks] = useState('');
 
   // Add Modal State
-  const [newItemData, setNewItemData] = useState({
+  const [newItemData, setNewItemData] = useState<{
+    name: string;
+    category: InventoryCategory;
+    sku: string;
+    price: number;
+    minStockThreshold: number;
+    initialStock: number;
+  }>({
     name: '',
-    category: 'STATIONERY',
+    category: 'BOOK',
     sku: '',
     price: 0,
     minStockThreshold: 10,
@@ -98,7 +113,7 @@ export default function InventoryDashboardPage() {
       toast.success('Inventory item created successfully!');
       setNewItemData({
         name: '',
-        category: 'STATIONERY',
+        category: 'BOOK',
         sku: '',
         price: 0,
         minStockThreshold: 10,
@@ -121,11 +136,15 @@ export default function InventoryDashboardPage() {
     {
       accessorKey: 'category',
       header: 'Category',
-      cell: ({ row }) => (
-        <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-1 text-xs font-medium text-slate-800">
-          {row.getValue('category')}
-        </span>
-      ),
+      cell: ({ row }) => {
+        const category = row.getValue('category') as string;
+        const label = INVENTORY_CATEGORY_LABELS[category as InventoryCategory] ?? category;
+        return (
+          <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-1 text-xs font-medium text-slate-800">
+            {label}
+          </span>
+        );
+      },
     },
     {
       accessorKey: 'stockQuantity',
@@ -357,13 +376,11 @@ export default function InventoryDashboardPage() {
                     id="category"
                     className="flex h-10 w-full items-center justify-between rounded-md border border-slate-200 bg-white px-3 py-2 text-sm ring-offset-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-950 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-800 dark:bg-slate-950 dark:ring-offset-slate-950 dark:placeholder:text-slate-400 dark:focus:ring-slate-300"
                     value={newItemData.category}
-                    onChange={e => setNewItemData({...newItemData, category: e.target.value})}
+                    onChange={e => setNewItemData({...newItemData, category: e.target.value as InventoryCategory})}
                   >
+                    <option value="BOOK">Books</option>
                     <option value="UNIFORM">Uniform</option>
-                    <option value="STATIONERY">Stationery</option>
-                    <option value="BOOKS">Books</option>
-                    <option value="EQUIPMENT">Equipment</option>
-                    <option value="OTHER">Other</option>
+                    <option value="MERCH">Merchandise</option>
                   </select>
                 </div>
                 <div className="space-y-2">

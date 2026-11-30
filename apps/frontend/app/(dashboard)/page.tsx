@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 
 import { serverFetch } from '@/lib/api/server';
+import { getSession } from '@/lib/auth/server';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -428,7 +429,8 @@ async function DashboardData({ activeBranchId }: { activeBranchId: string }) {
 
 export default async function DashboardPage() {
   const cookieStore = await cookies();
-  const activeBranchId = cookieStore.get('activeBranchId')?.value;
+  const session = await getSession();
+  const activeBranchId = cookieStore.get('activeBranchId')?.value || session?.branchId;
 
   if (!activeBranchId) {
     return (
