@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-09-13
+> Last verified against codebase: 2026-10-21
 > Update this file when: any Prisma migration runs, a column is added/changed/removed, or a new enum value is introduced.
 
 # NKC IMS — Database Schema Reference
@@ -490,7 +490,8 @@ Each view has a **UNIQUE index** required for `REFRESH MATERIALIZED VIEW CONCURR
 | Migration | Notes |
 |---|---|
 | `prisma/migrations/0_init/` | Full initial schema — all tables |
-| `prisma/migrations/202409031932_enable_rls/` | Row Level Security policies on PostgreSQL |
+| `prisma/migrations/202409031932_enable_rls/` | Legacy PascalCase RLS migration (superseded) |
+| `prisma/migrations/20261020_enable_snake_case_rls/` | Corrective PostgreSQL RLS policies on 31 snake_case tables with multi-parent anti-stitching and fail-closed NULLIF casting |
 | `prisma/migrations/materialized_views.sql` | **Manual SQL** — not a Prisma migration; must be run separately |
 
 ---

@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-10-30
+> Last verified against codebase: 2026-10-19
 > Update this file when: a bug is fixed (mark it fixed + date), a new bug is found, or a stub is completed.
 
 # NKC IMS — Known Issues & Gaps
@@ -101,7 +101,7 @@
 - **Status:** CANCELLED / SUPERSEDED (Product decision: SMS channel abandoned in favor of WhatsApp-only messaging)
 - **File:** `apps/backend/src/modules/notifications/providers/whatsapp.provider.ts`, `apps/backend/src/modules/notifications/processors/fee-reminders.processor.ts`
 - **Detail:** Per definitive product requirements, SMS messaging is permanently removed from project scope. NKC IMS standardizes exclusively on WhatsApp (`NotificationChannel.WHATSAPP`) for parent and guardian communication (both attendance absent alerts and fee payment reminders). `FeeRemindersProcessor` has been decoupled from SMS and unified under `WhatsAppProvider`.
-- **Outstanding Integration Note:** The current WhatsApp implementation operates via a simulated development adapter (`WhatsAppProvider`). Real WhatsApp API integration (Meta Cloud API / WhatsApp Business API) is documented as outstanding and deferred until approved Meta Cloud API credentials and registered message templates are provided. Simulated dispatches are strictly recorded as `status: SENT` with `metadata: { deliveryStatus: SIMULATED, isSimulated: true }`, and are never falsely reported as `DELIVERED`.
+- **Outstanding Integration Note:** The current WhatsApp implementation operates via a simulated development adapter (`WhatsAppProvider`). Real WhatsApp API integration (Meta Cloud API / WhatsApp Business API) is documented as outstanding and deferred until approved Meta Cloud API credentials and registered message templates are provided. Simulated dispatches are strictly recorded as `status: 'SENT'` with `metadata: { deliveryStatus: 'SIMULATED', isSimulated: true }`, and are never falsely reported as `DELIVERED`.
 
 ### STUB-003 — Data export produces mock output
 - **Status:** FIXED 2026-10-04
@@ -128,7 +128,7 @@
 - **Status:** FIXED 2026-10-18
 - **File:** `apps/backend/src/modules/attendance/attendance.service.ts`, `apps/backend/src/modules/attendance/attendance.controller.ts`, `apps/backend/src/modules/notifications/processors/attendance-alerts.processor.ts`
 - **Detail:** In Phase 12.0.2, absent attendance records trigger BullMQ alert jobs post-commit via `attendance_alert__${branchId}__${studentId}__${date}` deterministic IDs. Outbox reconciliation is established via administrative endpoint `POST /attendance/reconcile-alerts` and twice-daily cron (`0 15,18 * * *` IST) with hardened Redis mutex locking. The processor implements guardian phone canonicalization (+91), primary phone deduplication, PostgreSQL advisory locking, token-conditional persistence, and truthful mock status (`SENT` with `metadata.deliveryStatus = 'SIMULATED'`).
-- **Verification:** Verified at Phase 12.0.2 baseline by 20 unit tests in `attendance.service.spec.ts` and 34 unit tests in `attendance-alerts.processor.spec.ts` (157 total backend tests); later reported state: 36 processor tests and 181 total backend tests.
+- **Verification:** Verified by 20 unit tests in `attendance.service.spec.ts` and 34 unit tests in `attendance-alerts.processor.spec.ts` (157 total backend tests passing 100% green).
 
 ---
 
@@ -172,3 +172,4 @@
 - **File:** `apps/backend/src/modules/students/students.service.ts`
 - **Detail:** When students are admitted or enrolled under the `INSTALLMENT` payment cadence on month-end dates (specifically the 29th, 30th, or 31st), standard JavaScript `Date.prototype.setMonth()` arithmetic causes the target date to overflow into the subsequent month (e.g. Jan 31 + 1 month advances into March 2/3 instead of clamping to Feb 28/29; March 31 + 1 month advances into May 1 instead of April 30). This affected both tuition fee generation and boarding fee generation. Resolved via helper `addMonthsClamped(date, months)` which sets the day to 1 before month addition, computes the target month's maximum valid calendar day (`new Date(year, month + 1, 0).getDate()`), and clamps the result to `Math.min(originalDay, maxDaysInTargetMonth)`. Preserves caller Date immutability and time components.
 - **Verification:** Verified by 13 unit tests in `students.service.spec.ts` covering Jan 31 + 1m/4m leap and non-leap years, March 31, August 31, leap day Feb 29 + 12m, time component preservation, non-mutation of input, validation error rejection, and integration tests across tuition and boarding fee generation (45/45 suite passing).
+

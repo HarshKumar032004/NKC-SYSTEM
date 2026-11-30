@@ -4,8 +4,8 @@ import { resolve } from 'path';
 
 async function globalTeardown(config: FullConfig) {
   console.log('--- E2E Global Teardown ---');
-  if (process.env.KEEP_TEST_DB === 'true') {
-    console.log('KEEP_TEST_DB is set. Skipping container removal to preserve local backend connections.');
+  if (process.env.KEEP_TEST_DB !== 'false') {
+    console.log('KEEP_TEST_DB is enabled (default). Skipping container removal to preserve local test database.');
     return;
   }
   const rootDir = resolve(__dirname, '../../..');

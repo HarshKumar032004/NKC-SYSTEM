@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-10-30
+> Last verified against codebase: 2026-11-30
 > Update this file when: a new page is added, an endpoint is added/changed, or a business rule changes.
 
 # NKC IMS — Frontend & Backend Reference
@@ -143,15 +143,15 @@ Standard CRUD / analytics pages. See Section 2 for API details.
 **Request:** `{ email, password }`  
 **Steps:**
 
-1. Redis lockout: `login_attempts:<email>:<ip>` ≥ 5 → 401 "Account temporarily locked" (TTL 900s)
+1. Redis lockout: `login_attempts:<email>:<ip>` ≥ 5 OR `login_attempts_acct:<email>` ≥ 5 (using Fastify `req.ip`) → 401 "Account temporarily locked" (TTL 900s)
 2. DB: `findUnique({ where: { email }, include: { role } })`
-3. If not found or inactive: increment counter (sets 15-min TTL on first write), run dummy argon2 verify (timing attack prevention), throw 401
-4. `argon2.verify(hash, password)` — fail → increment counter, throw 401; success → DEL counter
+3. If not found or inactive: increment both counters (sets 15-min TTL on first write), run dummy argon2 verify (timing attack prevention), throw 401
+4. `argon2.verify(hash, password)` — fail → increment both counters, throw 401; success → DEL both counters
 5. Device fingerprint: `device:<userId>` Redis key — if IP+UA changed → `alertsService.sendSecurityAlert()` async
 6. SUPER_ADMIN: additional security alert email on every login
-7. If `user.mfaSecret` set → return `{ mfa_required: true, userId }` (no tokens issued; `last_login_at` remains unchanged). Otherwise, atomically update `users.last_login_at = now()`.
-8. `generateTokens()` → set HttpOnly `refreshToken` cookie (7d, sameSite: lax, secure in prod)  
-   **Response:** `{ accessToken, user: { id, email, role, branchId } }` OR `{ mfa_required: true, userId }`
+7. If `user.mfaSecret` set → generate random `mfaChallengeToken`, store `mfa_challenge:<token> → userId` in Redis (TTL 300s), return `{ mfa_required: true, mfaChallengeToken }` (no tokens issued; `last_login_at` remains unchanged). Otherwise, atomically update `users.last_login_at = now()`.
+8. `generateTokens()` → mint `accessToken` + `refreshToken` (both with `jti`), set HttpOnly cookies (`accessToken` 15m, `refreshToken` 7d, `maxAge` in seconds, sameSite: lax, secure in prod)  
+   **Response:** `{ user: { id, email, role, branchId } }` OR `{ mfa_required: true, mfaChallengeToken }`
    **DB:** `users`, `roles`
 
 ### Auth — `POST /auth/refresh`
@@ -160,42 +160,46 @@ Standard CRUD / analytics pages. See Section 2 for API details.
 **Request:** No body — reads `refreshToken` HttpOnly cookie  
 **Steps:**
 
-1. Base64-decode JWT payload to extract `sub` (userId) and `jti` — without full verification
-2. Redis `GET refresh_token:<userId>:<jti>` — if missing → 401 (replay/rotation protection)
-3. `argon2.verify(storedHash, refreshToken)` — if mismatch → 401
-4. Redis `DEL refresh_token:<userId>:<jti>` — invalidate old token
-5. `generateTokens()` → new pair, set new cookie (does NOT modify `last_login_at`)  
-   **Response:** `{ accessToken, user }`
+1. Cryptographically verify `refreshToken` signature/expiry (`JWT_REFRESH_SECRET`) to extract `sub` (userId), `jti`, and `iat`
+2. Check `token_invalid_before:<userId>` against `iat` — if invalidated → 401
+3. Redis `GET refresh_token:<userId>:<jti>` — if missing (reuse detection) → revoke all sessions (`revokeAllUserSessions`) and throw 401
+4. `argon2.verify(storedHash, refreshToken)` — if mismatch → 401
+5. Redis `DEL refresh_token:<userId>:<jti>` — invalidate old token
+6. `generateTokens()` → new pair, set new cookies (does NOT modify `last_login_at`)  
+   **Response:** `{ user }`
 
 ### Auth — `POST /auth/logout` _(JwtAuthGuard)_
 
-DEL `refresh_token:<userId>:<jti>` from Redis. Clear cookie.  
+Safely parse/verify `refreshToken` cookie, DEL `refresh_token:<userId>:<jti>`, revoke current `accessToken` via `revoked_access:<jti>` (TTL 900s), and always clear `refreshToken` + `accessToken` cookies.  
 **Response:** `{ success: true }`
 
 ### Auth — `POST /auth/mfa/setup` _(JwtAuthGuard)_
 
-Generate TOTP secret (otplib) → save to `user.mfaPendingSecret` → return `{ secret, qrCodeDataUrl }`.
+Generate TOTP secret (otplib) → save to `user.mfaPendingSecret` → return `{ secret, qrCodeDataUrl, backupCodes }`.
+
+### Auth — `POST /auth/mfa/confirm-setup` _(JwtAuthGuard)_
+
+**Rate:** 5 req/min per IP (prod). Redis counter `mfa_attempts:<userId>` — max 5 in 15 min → security alert.  
+Verify 6-digit TOTP against `user.mfaPendingSecret` with 90s replay guard (`mfa_used_totp:<userId>:<token>`), promote to `mfaSecret`, and clear `mfaPendingSecret`.
 
 ### Auth — `POST /auth/mfa/verify`
 
-**Rate:** 5 req/min per IP. Redis counter `mfa_attempts:<userId>` — max 5 in 15 min → security alert.  
-Verify TOTP against `mfaPendingSecret || mfaSecret` (or backup codes). If pending → promote to `mfaSecret`.  
-Upon successful verification, atomically update `users.last_login_at = now()`.  
-Return full token pair.
+**Rate:** 5 req/min per IP (prod). Redis counter `mfa_attempts:<userId>` — max 5 in 15 min → security alert.  
+Resolve `userId` from `mfa_challenge:<mfaChallengeToken>`, verify `user.isActive`, verify TOTP against `mfaSecret` (with 90s replay guard `mfa_used_totp`) or consume backup code inside a `SELECT ... FOR UPDATE` transaction, consume challenge token, atomically update `users.last_login_at = now()`, set HttpOnly cookies, and return `{ success: true, user }`.
 
 ### Auth — `POST /auth/forgot-password`
 
 **Rate:** 3 req/min. Always returns success (prevents email enumeration).  
-Token: `randomUUID() + randomUUID()`. Redis: `reset_token:<token> → userId`, TTL 900s.  
-Sends HTML email with reset link.
+Token: `randomUUID() + randomUUID()`. Redis: `reset_token:<sha256(token)> → userId`, TTL 900s.  
+Dispatches HTML email with reset link asynchronously (constant response timing).
 
 ### Auth — `POST /auth/reset-password`
 
-Read `userId` from Redis token. HIBP check on new password. argon2 hash. Update DB. DEL Redis key.
+Look up `userId` via `reset_token:<sha256(token)>`. HIBP check on new password. argon2 hash. Update DB. DEL Redis key and revoke all user sessions (`refresh_token:<userId>:*` + `token_invalid_before:<userId>`).
 
 ### Auth — `POST /auth/change-password` _(JwtAuthGuard)_
 
-Verify current password. HIBP check. Update hash.
+Verify current password. HIBP check. Update hash and revoke all user sessions (`refresh_token:<userId>:*` + `token_invalid_before:<userId>`).
 
 ---
 
@@ -332,12 +336,12 @@ Student ledger with `feeInstallments` (+ feeStructure) and `paymentTransactions`
 
 ### Fees — `POST /fees/student/:studentId/installments/:installmentId/pay`
 
-**Required header:** `Idempotency-Key: <UUID>`  
+**Required header:** `Idempotency-Key: <UUIDv4>`  
 **Request:** `{ amount: number (paise), paymentMethod, referenceNumber? }`  
 **Idempotency:**
 
-1. `GET idempotency:payment:<key>` — if `'PROCESSING'` → 400; if cached JSON → return immediately
-2. `SETNX idempotency:payment:<key> 'PROCESSING'` with 60s expire  
+1. `GET idempotency:payment:<branchId>:<studentId>:<installmentId>:<key>` — if `'PROCESSING'` → 400; if cached JSON has mismatched SHA-256 payload hash → 409; if matching → return cached response immediately
+2. `SET idempotency:payment:<branchId>:<studentId>:<installmentId>:<key> 'PROCESSING' EX 60 NX`  
    **Transaction (Serializable isolation, 3 retries on P2034/P2002):**
 3. Fetch installment — must belong to student + branch
 4. `amount` must exactly equal `amountDue - amountPaid` — mismatch → security alert email + 400
@@ -472,7 +476,7 @@ For each active teacher:
 
 ### HR — `PUT /hr/payroll/:id`
 
-**Request:** `{ bonus?, deductions?, status? }` — If status → PAID, sets `paymentDate = now()`.
+**Request:** `UpdatePayrollDto` (`{ bonus?, deductions?, status? }`) — Rejects updates if record is already `PAID`. If status → `PAID`, sets `paymentDate = now()`.
 
 ---
 
@@ -486,9 +490,9 @@ Standard CRUD. Creation/mutation requires `Manage` on `Branch`.
 
 ---
 
-### Operations — `GET /operations/batches?branchId=`
+### Operations — `GET /operations/batches`
 
-**Side effect:** Auto-creates any of the 8 standard batches that are missing (`7th`–`12th`, `NEET`, `JEE`). Creates a default "General" course if none exists. Returns all sorted in standard order.
+Requires active branch (`@ActiveBranch()`). Returns batches for the active branch sorted in standard order (`7th`–`12th`, `NEET`, `JEE`). Auto-initialization is available via `POST /operations/batches/init`. Auto-creates missing standard batches for the branch and a default "General" course if none exists.
 
 ### Operations — Rooms
 
@@ -680,12 +684,17 @@ Other roles →
 
 | Key                                 | Purpose                             | TTL                        |
 | ----------------------------------- | ----------------------------------- | -------------------------- |
-| `login_attempts:<email>:<ip>`       | Login lockout counter               | 900s                       |
+| `login_attempts:<email>:<ip>`       | Per-IP login lockout counter        | 900s                       |
+| `login_attempts_acct:<email>`       | Per-account login lockout counter   | 900s                       |
 | `device:<userId>`                   | Last seen IP+UA for device tracking | (not explicitly set)       |
 | `refresh_token:<userId>:<jti>`      | argon2 hash of refresh token        | 604800s (7d)               |
-| `reset_token:<token>`               | Password reset → userId             | 900s                       |
+| `revoked_access:<jti>`              | Logged-out access token blocklist   | 900s (15m)                 |
+| `token_invalid_before:<userId>`     | Session cutoff epoch (seconds)      | 604800s (7d)               |
+| `reset_token:<sha256>`              | Hashed password reset → userId      | 900s                       |
+| `mfa_challenge:<token>`             | Single-use login MFA challenge      | 300s (5m)                  |
+| `mfa_used_totp:<userId>:<token>`    | TOTP replay prevention marker       | 90s                        |
 | `mfa_attempts:<userId>`             | TOTP attempt counter                | 900s                       |
-| `idempotency:payment:<key>`         | Payment dedup lock / cache          | 60s (lock), 86400s (cache) |
+| `idempotency:payment:<branchId>:<studentId>:<installmentId>:<key>` | Scoped payment dedup lock / payload-hashed cache | 60s (lock), 86400s (cache) |
 | `seq:student:<branchId>`            | Enrollment number counter           | No TTL                     |
 | `seq:receipt:<branchId>:<year>`     | Receipt number counter              | No TTL                     |
 | `dashboard:kpis:<branchId>`         | Cached dashboard metrics            | 900s (15m)                 |
@@ -746,7 +755,7 @@ Tenant context is established per-request via `TenantInterceptor` using `AsyncLo
      - **No Inferred Global Mode**: SuperAdmin cannot omit the active branch on branch-scoped endpoints. Missing active branch throws `400 Bad Request`.
 
 3. **Global Branchless Access (`@AllowGlobalBranchAccess`)**:
-   - Routes that legitimately require cross-branch visibility or system-wide configuration (e.g. `GET /branches`, `GET /operations/branches`, `GET /operations/courses`, `GET /operations/batches`, `GET /students`) are explicitly annotated with `@AllowGlobalBranchAccess()`.
+   - Routes that legitimately require cross-branch visibility or system-wide configuration (e.g. `GET /branches`, `GET /operations/branches`, `GET /operations/courses`, `GET /students`) are explicitly annotated with `@AllowGlobalBranchAccess()`.
    - On these routes, a SuperAdmin is permitted to omit branch context, which runs `tenantAls` with `{ bypassRls: true }`.
    - Untrusted request inputs or general endpoints cannot trigger `bypassRls: true`.
 

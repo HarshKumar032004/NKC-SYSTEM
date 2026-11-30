@@ -1,6 +1,10 @@
 import { PrismaClient } from '@prisma/client';
 
-const prisma = new PrismaClient();
+const prisma = new PrismaClient({
+  datasources: {
+    db: { url: process.env.DIRECT_URL || process.env.DATABASE_URL },
+  },
+});
 
 export const FIXTURE_IDS = {
   BRANCH_NORTH_ID: 'f0000000-0000-4000-b000-000000000001',
@@ -253,6 +257,18 @@ export async function teardownFixtures() {
     });
     await prisma.batch.deleteMany({
       where: { id: FIXTURE_IDS.BATCH_MAIN_2_ID },
+    });
+    await prisma.feeInstallment.deleteMany({
+      where: { student: { firstName: { startsWith: 'HostelStudent' } } },
+    });
+    await prisma.enrollment.deleteMany({
+      where: { student: { firstName: { startsWith: 'HostelStudent' } } },
+    });
+    await prisma.guardian.deleteMany({
+      where: { student: { firstName: { startsWith: 'HostelStudent' } } },
+    });
+    await prisma.student.deleteMany({
+      where: { firstName: { startsWith: 'HostelStudent' } },
     });
     await prisma.student.deleteMany({
       where: { id: FIXTURE_IDS.STUDENT_NORTH_ID },

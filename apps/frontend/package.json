@@ -10,6 +10,7 @@
     "lint:fix": "eslint . --fix",
     "type-check": "tsc -p tsconfig.json --noEmit",
     "test": "echo \"No tests yet\"",
+    "test:e2e": "KEEP_TEST_DB=true playwright test",
     "clean": "rm -rf .next .turbo"
   },
   "dependencies": {
