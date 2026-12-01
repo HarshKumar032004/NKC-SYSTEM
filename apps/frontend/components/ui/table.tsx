@@ -5,7 +5,7 @@ const Table = React.forwardRef<
   HTMLTableElement,
   React.HTMLAttributes<HTMLTableElement>
 >(({ className, ...props }, ref) => (
-    <div className="relative w-full overflow-x-auto overscroll-x-contain">
+  <div className="relative w-full overflow-x-auto overscroll-x-contain">
     <table
       ref={ref}
       className={cn("w-full caption-bottom text-sm", className)}
@@ -21,7 +21,7 @@ const TableHeader = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <thead
     ref={ref}
-    className={cn("border-b border-border bg-surface-muted [&_tr]:border-b-0", className)}
+    className={cn("border-b border-border bg-muted/50 [&_tr]:border-b-0", className)}
     {...props}
   />
 ))
@@ -46,7 +46,7 @@ const TableFooter = React.forwardRef<
   <tfoot
     ref={ref}
     className={cn(
-      "border-t border-border bg-surface-muted font-medium [&>tr]:last:border-b-0",
+      "border-t border-border bg-muted/50 font-medium [&>tr]:last:border-b-0",
       className
     )}
     {...props}
@@ -61,10 +61,9 @@ const TableRow = React.forwardRef<
   <tr
     ref={ref}
     className={cn(
-      // Border + hover + selected state
-      "border-b border-border transition-colors duration-100",
-      "hover:bg-surface-muted",
-      "data-[state=selected]:bg-primary-subtle data-[state=selected]:border-primary/20",
+      "border-b border-border/80 transition-colors duration-150",
+      "hover:bg-muted/40",
+      "data-[state=selected]:border-primary/25 data-[state=selected]:bg-primary-subtle",
       className
     )}
     {...props}
@@ -78,10 +77,10 @@ const TableHead = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <th
     ref={ref}
-    scope="col"    /* WCAG: identifies this as a column header */
+    scope="col"
     className={cn(
       "h-10 px-4 text-left align-middle",
-      "text-[11px] font-semibold uppercase tracking-wider text-content-muted",
+      "text-[11px] font-semibold uppercase tracking-wider text-muted-foreground",
       "[&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px]",
       className
     )}

@@ -57,7 +57,6 @@ export function DataTableFilter({
         return;
       }
 
-      // Clean up empty values
       const cleaned: Record<string, string> = {};
       Object.keys(valuesToCommit).forEach((key) => {
         if (valuesToCommit[key] !== '' && valuesToCommit[key] !== 'ALL') {
@@ -94,14 +93,14 @@ export function DataTableFilter({
   );
 
   return (
-    <div className="flex flex-col sm:flex-row flex-wrap gap-3 items-center w-full mb-4">
-      <div className="relative flex-1 w-full sm:min-w-[250px] sm:max-w-md">
-        <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+    <div className="mb-4 flex w-full flex-col flex-wrap items-center gap-3 sm:flex-row">
+      <div className="relative w-full flex-1 sm:min-w-[250px] sm:max-w-md">
+        <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" aria-hidden="true" />
         <Input
           type="search"
           placeholder={searchPlaceholder}
           aria-label={searchPlaceholder}
-          className="bg-surface pl-8"
+          className="bg-card pl-9"
           value={draftValues.search || ''}
           onChange={(e) => handleValueChange('search', e.target.value)}
         />
@@ -113,7 +112,7 @@ export function DataTableFilter({
             value={draftValues[filter.id] || 'ALL'}
             onValueChange={(val) => handleValueChange(filter.id, val)}
           >
-            <SelectTrigger aria-label={filter.label} className="w-full bg-surface sm:w-[160px]">
+            <SelectTrigger aria-label={filter.label} className="w-full bg-card sm:w-[160px]">
               <SelectValue placeholder={filter.label} />
             </SelectTrigger>
             <SelectContent>
@@ -135,7 +134,7 @@ export function DataTableFilter({
           onClick={clearFilters}
           className="text-muted-foreground hover:text-foreground"
         >
-          <X className="mr-1 h-4 w-4" aria-hidden="true" />
+          <X className="h-4 w-4" aria-hidden="true" />
           Clear
         </Button>
       )}

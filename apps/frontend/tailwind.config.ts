@@ -1,4 +1,5 @@
 import tailwindcssAnimate from 'tailwindcss-animate';
+import headlessui from '@headlessui/tailwindcss';
 import type { Config } from 'tailwindcss';
 import colors from 'tailwindcss/colors';
 
@@ -12,6 +13,13 @@ const config: Config = {
   ],
   theme: {
     extend: {
+      fontFamily: {
+        sans: ['var(--font-sans)', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+        mono: ['var(--font-mono)', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace'],
+      },
+      backdropBlur: {
+        xs: '2px',
+      },
       colors: {
         border: {
           DEFAULT: 'hsl(var(--border))',
@@ -37,7 +45,7 @@ const config: Config = {
         },
         secondary: {
           DEFAULT: 'hsl(var(--secondary))',
-          foreground: 'hsl(var(--secondary-foreground))'
+          foreground: 'hsl(var(--secondary-foreground))',
         },
         muted: {
           DEFAULT: 'hsl(var(--muted))',
@@ -49,7 +57,12 @@ const config: Config = {
         },
         accent: {
           DEFAULT: 'hsl(var(--accent))',
-          foreground: 'hsl(var(--accent-foreground))'
+          foreground: 'hsl(var(--accent-foreground))',
+        },
+        highlight: {
+          DEFAULT: 'hsl(var(--highlight))',
+          foreground: 'hsl(var(--highlight-foreground))',
+          subtle: 'hsl(var(--highlight-subtle))',
         },
         destructive: {
           DEFAULT: 'hsl(var(--destructive))',
@@ -72,12 +85,12 @@ const config: Config = {
           subtle: 'hsl(var(--info-subtle))',
         },
         popover: {
-          DEFAULT: 'hsl(var(--surface-elevated))',
-          foreground: 'hsl(var(--foreground))',
+          DEFAULT: 'hsl(var(--popover))',
+          foreground: 'hsl(var(--popover-foreground))',
         },
         card: {
           DEFAULT: 'hsl(var(--card))',
-          foreground: 'hsl(var(--card-foreground))'
+          foreground: 'hsl(var(--card-foreground))',
         },
         sidebar: {
           DEFAULT: 'hsl(var(--sidebar-background))',
@@ -87,65 +100,65 @@ const config: Config = {
           accent: 'hsl(var(--sidebar-accent))',
           'accent-foreground': 'hsl(var(--sidebar-accent-foreground))',
           border: 'hsl(var(--sidebar-border))',
-          ring: 'hsl(var(--sidebar-ring))'
+          ring: 'hsl(var(--sidebar-ring))',
         },
-        // Tremor configuration
+        // Tremor configuration aligned to Warm Editorial Slate & Deep Emerald
         tremor: {
           brand: {
-            faint: colors.blue[50],
-            muted: colors.blue[200],
-            subtle: colors.blue[400],
-            DEFAULT: colors.blue[500],
-            emphasis: colors.blue[700],
+            faint: '#F0FDFA',
+            muted: colors.teal[200],
+            subtle: colors.teal[400],
+            DEFAULT: '#0F766E',
+            emphasis: '#0D645D',
             inverted: colors.white,
           },
           background: {
-            muted: colors.slate[50],
-            subtle: colors.slate[100],
-            DEFAULT: colors.white,
-            emphasis: colors.slate[700],
+            muted: '#F3F1EC',
+            subtle: '#FAF9F6',
+            DEFAULT: '#FFFFFF',
+            emphasis: '#44403C',
           },
           border: {
-            DEFAULT: colors.slate[200],
+            DEFAULT: '#E7E5E0',
           },
           ring: {
-            DEFAULT: colors.slate[200],
+            DEFAULT: '#E7E5E0',
           },
           content: {
-            subtle: colors.slate[400],
-            DEFAULT: colors.slate[500],
-            emphasis: colors.slate[700],
-            strong: colors.slate[900],
+            subtle: '#78716C',
+            DEFAULT: '#64605A',
+            emphasis: '#44403C',
+            strong: '#1C1917',
             inverted: colors.white,
           },
         },
         'dark-tremor': {
           brand: {
-            faint: '#0B1229',
-            muted: colors.blue[950],
-            subtle: colors.blue[800],
-            DEFAULT: colors.blue[500],
-            emphasis: colors.blue[400],
-            inverted: colors.blue[950],
+            faint: '#0D2422',
+            muted: colors.teal[950],
+            subtle: colors.teal[800],
+            DEFAULT: '#14B8A6',
+            emphasis: '#2DD4BF',
+            inverted: '#042F2E',
           },
           background: {
-            muted: '#131A2B',
-            subtle: colors.slate[800],
-            DEFAULT: colors.slate[900],
-            emphasis: colors.slate[300],
+            muted: '#1E2225',
+            subtle: '#0E1011',
+            DEFAULT: '#16191B',
+            emphasis: '#E7E5E4',
           },
           border: {
-            DEFAULT: colors.slate[800],
+            DEFAULT: '#272B2F',
           },
           ring: {
-            DEFAULT: colors.slate[800],
+            DEFAULT: '#272B2F',
           },
           content: {
-            subtle: colors.slate[600],
-            DEFAULT: colors.slate[500],
-            emphasis: colors.slate[200],
-            strong: colors.slate[50],
-            inverted: colors.slate[950],
+            subtle: '#78716C',
+            DEFAULT: '#A8A29E',
+            emphasis: '#E7E5E4',
+            strong: '#F5F5F4',
+            inverted: '#0E1011',
           },
         },
       },
@@ -155,12 +168,12 @@ const config: Config = {
         md: 'var(--shadow-md)',
         lg: 'var(--shadow-lg)',
         focus: '0 0 0 3px hsl(var(--focus-ring) / 0.16)',
-        'tremor-input': '0 1px 2px 0 rgb(0 0 0 / 0.05)',
-        'tremor-card': '0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)',
-        'tremor-dropdown': '0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)',
-        'dark-tremor-input': '0 1px 2px 0 rgb(0 0 0 / 0.05)',
-        'dark-tremor-card': '0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)',
-        'dark-tremor-dropdown': '0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)',
+        'tremor-input': '0 1px 2px 0 rgb(28 25 23 / 0.04)',
+        'tremor-card': '0 1px 3px 0 rgb(28 25 23 / 0.06), 0 1px 2px -1px rgb(28 25 23 / 0.04)',
+        'tremor-dropdown': '0 8px 20px -6px rgb(28 25 23 / 0.12), 0 3px 8px -3px rgb(28 25 23 / 0.06)',
+        'dark-tremor-input': '0 1px 2px 0 rgb(0 0 0 / 0.24)',
+        'dark-tremor-card': '0 2px 6px -1px rgb(0 0 0 / 0.35), 0 1px 3px 0 rgb(0 0 0 / 0.25)',
+        'dark-tremor-dropdown': '0 12px 24px -6px rgb(0 0 0 / 0.45), 0 4px 12px -2px rgb(0 0 0 / 0.3)',
       },
       borderRadius: {
         xs: 'var(--radius-xs)',
@@ -169,10 +182,10 @@ const config: Config = {
         sm: 'calc(var(--radius) - 4px)',
         xl: 'var(--radius-xl)',
         'tremor-small': '0.375rem',
-        'tremor-default': '0.5rem',
+        'tremor-default': '0.625rem',
         'tremor-full': '9999px',
-      }
-    }
+      },
+    },
   },
   safelist: [
     {
@@ -203,7 +216,7 @@ const config: Config = {
         /^(fill-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(?:50|100|200|300|400|500|600|700|800|900|950))$/,
     },
   ],
-  plugins: [tailwindcssAnimate, require('@headlessui/tailwindcss')],
+  plugins: [tailwindcssAnimate, headlessui],
 };
 
 export default config;

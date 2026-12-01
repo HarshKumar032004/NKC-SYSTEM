@@ -32,9 +32,9 @@ export function DataTablePagination({
   return (
     <nav
       aria-label="Table pagination"
-      className="flex items-center justify-between gap-4 border-t border-border bg-surface-muted px-4 py-3"
+      className="flex items-center justify-between gap-4 border-t border-border bg-muted/40 px-4 py-3"
     >
-      <p className="text-sm text-content-muted">
+      <p className="text-sm text-muted-foreground">
         Page <span className="numeric font-medium text-foreground">{pageIndex + 1}</span>{" "}
         of <span className="numeric font-medium text-foreground">{Math.max(pageCount, 1)}</span>
       </p>
@@ -73,11 +73,6 @@ export interface DataTableProps<TData> {
   className?: string
 }
 
-/**
- * Shared TanStack table presentation layer.
- * Columns own their rendering, alignment, status cells, and selection behavior;
- * this component owns the consistent shell and state treatment.
- */
 export function DataTable<TData>({
   table,
   caption,
@@ -92,7 +87,7 @@ export function DataTable<TData>({
   const columnCount = Math.max(table.getAllLeafColumns().length, 1)
 
   return (
-    <div className={cn("overflow-hidden rounded-lg border border-border bg-surface", className)}>
+    <div className={cn("overflow-hidden rounded-xl border border-border bg-card shadow-xs", className)}>
       {isLoading ? (
         <div role="status" aria-live="polite" aria-busy="true">
           <TableSkeleton rows={loadingRows} columns={columnCount} />
@@ -102,7 +97,7 @@ export function DataTable<TData>({
           {errorState}
         </div>
       ) : rows.length === 0 ? (
-        <div role="status" aria-live="polite" className="px-4 py-10 text-center text-sm text-content-muted">
+        <div role="status" aria-live="polite" className="px-4 py-10 text-center text-sm text-muted-foreground">
           {emptyState}
         </div>
       ) : (

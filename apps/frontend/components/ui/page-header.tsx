@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { cn } from '@/lib/utils';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { Button, type buttonVariants } from '@/components/ui/button';
 import type { VariantProps } from 'class-variance-authority';
 
 interface PageAction {
@@ -19,10 +19,6 @@ interface PageHeaderProps {
   description?: string;
   breadcrumbs?: React.ReactNode;
   actions?: PageAction[];
-  /**
-   * Additional className — note: spacing (mb-*) should be controlled
-   * at the page level, not inside this component.
-   */
   className?: string;
   children?: React.ReactNode;
 }
@@ -30,9 +26,6 @@ interface PageHeaderProps {
 /**
  * Consistent page header used across all IMS pages.
  * Shows title, optional subtitle, and action buttons on the right.
- *
- * IMPORTANT: This component does NOT add bottom margin.
- * Use gap-* on the parent flex container (the page's root div) to control spacing.
  */
 export function PageHeader({
   title,
@@ -46,11 +39,11 @@ export function PageHeader({
     <div className={cn('flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4', className)}>
       <div className="min-w-0">
         {breadcrumbs && <div className="mb-2 overflow-hidden">{breadcrumbs}</div>}
-        <h1 className="break-words text-xl font-semibold leading-tight text-foreground">
+        <h1 className="break-words text-xl font-semibold leading-tight tracking-tight text-foreground sm:text-2xl">
           {title}
         </h1>
         {description && (
-          <p className="mt-1 text-sm leading-snug text-content-muted">{description}</p>
+          <p className="mt-1 text-sm leading-snug text-muted-foreground">{description}</p>
         )}
       </div>
 

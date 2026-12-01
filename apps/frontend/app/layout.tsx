@@ -1,10 +1,44 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
-import { Toaster } from 'sonner';
+import { Plus_Jakarta_Sans, JetBrains_Mono } from 'next/font/google';
+import { SpeedInsights } from '@vercel/speed-insights/next';
 
 import './globals.css';
 import { Providers } from './providers';
-import { SpeedInsights } from "@vercel/speed-insights/next";
+import { Toaster } from '@/components/ui/sonner';
+
+const plusJakartaSans = Plus_Jakarta_Sans({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700'],
+  variable: '--font-sans',
+  display: 'swap',
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700'],
+  variable: '--font-mono',
+  display: 'swap',
+});
+
+const themeInitScript = `
+(function() {
+  try {
+    var stored = localStorage.getItem('nkc-theme');
+    var theme = stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'system';
+    var resolved = theme === 'system'
+      ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+      : theme;
+    var root = document.documentElement;
+    if (resolved === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    root.style.colorScheme = resolved;
+  } catch (e) {}
+})();
+`;
 
 export const metadata: Metadata = {
   title: 'NKC Institute Management System',
@@ -13,18 +47,19 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning>
-      <body>
-        <Providers>{children}</Providers>
-        <Toaster
-          position="bottom-right"
-          richColors
-          closeButton
-          toastOptions={{
-            duration: 4000,
-            style: { fontFamily: 'Inter, system-ui, sans-serif' },
-          }}
-        />
+    <html
+      lang="en"
+      className={`${plusJakartaSans.variable} ${jetbrainsMono.variable}`}
+      suppressHydrationWarning
+    >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
+      </head>
+      <body className="min-h-screen bg-background font-sans text-foreground antialiased">
+        <Providers>
+          {children}
+          <Toaster />
+        </Providers>
         {process.env.NODE_ENV === 'production' && <SpeedInsights />}
       </body>
     </html>

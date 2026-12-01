@@ -14,7 +14,7 @@ type EmptyStateType =
   | 'notices' | 'inventory' | 'documents' | 'search' | 'offline'
   | 'permission' | 'error' | 'generic';
 
-const emptyConfig: Record<
+const emptyConfig = new Map<
   EmptyStateType,
   {
     icon: React.ElementType;
@@ -23,21 +23,21 @@ const emptyConfig: Record<
     iconBg: string;
     iconColor: string;
   }
-> = {
-  students:   { icon: GraduationCap, title: 'No students yet',          description: 'Add your first student to get started.',                iconBg: 'bg-indigo-50',  iconColor: 'text-indigo-400'  },
-  exams:      { icon: ClipboardList, title: 'No exams scheduled',       description: 'Schedule an exam to manage grading and results.',       iconBg: 'bg-indigo-50',  iconColor: 'text-indigo-400'  },
-  fees:       { icon: CreditCard,    title: 'No fee records',           description: 'Fee invoices will appear here once generated.',         iconBg: 'bg-emerald-50', iconColor: 'text-emerald-400' },
-  attendance: { icon: CalendarCheck, title: 'No attendance records',    description: 'Select a date and batch to mark attendance.',          iconBg: 'bg-sky-50',     iconColor: 'text-sky-400'     },
-  staff:      { icon: Users,         title: 'No staff members',         description: 'Invite staff members to give them access.',            iconBg: 'bg-indigo-50',  iconColor: 'text-indigo-400'  },
-  notices:    { icon: Bell,          title: 'No active notices',        description: 'Post a notice to inform your staff and students.',     iconBg: 'bg-amber-50',   iconColor: 'text-amber-400'   },
-  inventory:  { icon: Package,       title: 'No inventory items',       description: 'Add items to track your inventory.',                   iconBg: 'bg-slate-100',  iconColor: 'text-slate-400'   },
-  documents:  { icon: FileText,      title: 'No documents uploaded',    description: 'Upload documents to keep them secure.',               iconBg: 'bg-slate-100',  iconColor: 'text-slate-400'   },
-  search:     { icon: Search,        title: 'No results found',         description: 'Try adjusting your search or filter criteria.',       iconBg: 'bg-slate-100',  iconColor: 'text-slate-400'   },
-  offline:    { icon: WifiOff,       title: "You're offline",           description: 'Check your internet connection and try again.',       iconBg: 'bg-slate-100',  iconColor: 'text-slate-400'   },
-  permission: { icon: Lock,          title: 'Access denied',            description: "You don't have permission to view this section.",     iconBg: 'bg-amber-50',   iconColor: 'text-amber-500'   },
-  error:      { icon: AlertTriangle, title: 'Something went wrong',     description: 'There was an error loading the data.',                iconBg: 'bg-red-50',     iconColor: 'text-red-400'     },
-  generic:    { icon: FileText,      title: 'Nothing here yet',         description: "Content will appear here once it's created.",         iconBg: 'bg-slate-100',  iconColor: 'text-slate-400'   },
-};
+>([
+  ['students',   { icon: GraduationCap, title: 'No students yet',          description: 'Add your first student to get started.',            iconBg: 'bg-primary-subtle border-primary/20',     iconColor: 'text-primary' }],
+  ['exams',      { icon: ClipboardList, title: 'No exams scheduled',       description: 'Schedule an exam to manage grading and results.',   iconBg: 'bg-primary-subtle border-primary/20',     iconColor: 'text-primary' }],
+  ['fees',       { icon: CreditCard,    title: 'No fee records',           description: 'Fee invoices will appear here once generated.',     iconBg: 'bg-success-subtle border-success/20',     iconColor: 'text-success' }],
+  ['attendance', { icon: CalendarCheck, title: 'No attendance records',    description: 'Select a date and batch to mark attendance.',       iconBg: 'bg-info-subtle border-info/20',           iconColor: 'text-info' }],
+  ['staff',      { icon: Users,         title: 'No staff members',         description: 'Invite staff members to give them access.',         iconBg: 'bg-primary-subtle border-primary/20',     iconColor: 'text-primary' }],
+  ['notices',    { icon: Bell,          title: 'No active notices',        description: 'Post a notice to inform your staff and students.',  iconBg: 'bg-warning-subtle border-warning/20',     iconColor: 'text-warning' }],
+  ['inventory',  { icon: Package,       title: 'No inventory items',       description: 'Add items to track your inventory.',                iconBg: 'bg-muted border-border',                  iconColor: 'text-muted-foreground' }],
+  ['documents',  { icon: FileText,      title: 'No documents uploaded',    description: 'Upload documents to keep them secure.',             iconBg: 'bg-muted border-border',                  iconColor: 'text-muted-foreground' }],
+  ['search',     { icon: Search,        title: 'No results found',         description: 'Try adjusting your search or filter criteria.',     iconBg: 'bg-muted border-border',                  iconColor: 'text-muted-foreground' }],
+  ['offline',    { icon: WifiOff,       title: "You're offline",           description: 'Check your internet connection and try again.',     iconBg: 'bg-muted border-border',                  iconColor: 'text-muted-foreground' }],
+  ['permission', { icon: Lock,          title: 'Access denied',            description: "You don't have permission to view this section.",   iconBg: 'bg-warning-subtle border-warning/20',     iconColor: 'text-warning' }],
+  ['error',      { icon: AlertTriangle, title: 'Something went wrong',     description: 'There was an error loading the data.',              iconBg: 'bg-destructive-subtle border-destructive/20', iconColor: 'text-destructive' }],
+  ['generic',    { icon: FileText,      title: 'Nothing here yet',         description: "Content will appear here once it's created.",       iconBg: 'bg-muted border-border',                  iconColor: 'text-muted-foreground' }],
+]);
 
 interface EmptyStateProps {
   type?: EmptyStateType;
@@ -61,7 +61,7 @@ export function EmptyState({
   retry,
   className,
 }: EmptyStateProps) {
-  const config = emptyConfig[type];
+  const config = emptyConfig.get(type) ?? emptyConfig.get('generic')!;
   const Icon = config.icon;
   const finalTitle = title ?? config.title;
   const finalDesc = description ?? config.description;
@@ -70,29 +70,28 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        'flex flex-col items-center justify-center py-16 px-6 text-center',
+        'flex flex-col items-center justify-center px-6 py-16 text-center',
         className
       )}
       role={isError ? 'alert' : 'status'}
       aria-live={isError ? 'assertive' : 'polite'}
     >
-      {/* Icon container */}
       <div
         className={cn(
-          'mb-4 flex h-12 w-12 items-center justify-center rounded-lg bg-muted',
-          config.iconBg.replace(/bg-[^ ]+/g, 'bg-muted')
+          'mb-4 flex h-12 w-12 items-center justify-center rounded-xl border',
+          config.iconBg
         )}
       >
-        <Icon className={cn('h-6 w-6', config.iconColor)} aria-hidden="true" />
+        <Icon className={cn('h-5 w-5', config.iconColor)} aria-hidden="true" />
       </div>
 
       <h3 className="mb-1 text-sm font-semibold text-foreground">{finalTitle}</h3>
-      <p className="mb-5 max-w-xs text-sm leading-relaxed text-content-muted">{finalDesc}</p>
+      <p className="mb-5 max-w-xs text-sm leading-relaxed text-muted-foreground">{finalDesc}</p>
 
       <div className="flex items-center gap-2">
         {retry && (
           <Button variant="outline" size="sm" onClick={retry}>
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
             Try again
           </Button>
         )}
@@ -104,12 +103,12 @@ export function EmptyState({
           >
             {action.href ? (
               <a href={action.href}>
-                {action.icon ?? <Plus className="h-3.5 w-3.5" />}
+                {action.icon ?? <Plus className="h-3.5 w-3.5" aria-hidden="true" />}
                 {action.label}
               </a>
             ) : (
               <>
-                {action.icon ?? <Plus className="h-3.5 w-3.5" />}
+                {action.icon ?? <Plus className="h-3.5 w-3.5" aria-hidden="true" />}
                 {action.label}
               </>
             )}

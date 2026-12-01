@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { io } from 'socket.io-client';
 import { Bell, CheckCheck, ExternalLink, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { isAxiosError } from 'axios';
 import {
   Popover,
   PopoverContent,
@@ -118,8 +119,11 @@ export function NotificationBell() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey });
     },
-    onError: (error: any) => {
-      toast.error(error?.response?.data?.message || 'Failed to mark notification as read');
+    onError: (error: unknown) => {
+      const message = isAxiosError<{ message?: string }>(error)
+        ? error.response?.data?.message
+        : undefined;
+      toast.error(message || 'Failed to mark notification as read');
     },
   });
 
@@ -128,8 +132,11 @@ export function NotificationBell() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey });
     },
-    onError: (error: any) => {
-      toast.error(error?.response?.data?.message || 'Failed to mark all notifications as read');
+    onError: (error: unknown) => {
+      const message = isAxiosError<{ message?: string }>(error)
+        ? error.response?.data?.message
+        : undefined;
+      toast.error(message || 'Failed to mark all notifications as read');
     },
   });
 
@@ -154,28 +161,39 @@ export function NotificationBell() {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon" className="relative" aria-label="Notifications">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="relative h-9 w-9 rounded-lg border border-transparent text-muted-foreground hover:border-border hover:bg-muted/70 hover:text-foreground"
+          aria-label="Notifications"
+        >
           <Bell className="h-4 w-4" aria-hidden="true" />
           {unreadCount > 0 && (
-            <Badge
-              variant="destructive"
-              className="numeric absolute -right-1 -top-1 min-w-4 justify-center px-1 py-0 text-[10px]"
+            <span
+              className="numeric absolute -right-0.5 -top-0.5 inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-semibold leading-none text-destructive-foreground shadow-xs ring-2 ring-background"
               aria-label={`${unreadCount} unread notifications`}
             >
               {unreadCount > 99 ? '99+' : unreadCount}
-            </Badge>
+            </span>
           )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-80 p-0" align="end">
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <h2 className="text-sm font-semibold text-foreground">Notifications</h2>
+      <PopoverContent className="w-80 overflow-hidden p-0 sm:w-96" align="end" sideOffset={8}>
+        <div className="flex items-center justify-between border-b border-border bg-muted/40 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-semibold text-foreground">Notifications</h2>
+            {unreadCount > 0 && (
+              <Badge variant="primary" className="numeric px-1.5 py-0 text-[10px]">
+                {unreadCount} new
+              </Badge>
+            )}
+          </div>
           {unreadCount > 0 && (
             <button
               type="button"
               disabled={markAllMutation.isPending}
               onClick={() => markAllMutation.mutate()}
-              className="inline-flex items-center gap-1 text-xs text-primary hover:underline disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-primary transition-colors hover:bg-primary-subtle hover:text-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
             >
               {markAllMutation.isPending ? (
                 <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
@@ -186,22 +204,22 @@ export function NotificationBell() {
             </button>
           )}
         </div>
-        <div className="max-h-80 overflow-y-auto overscroll-contain">
+        <div className="max-h-80 overflow-y-auto overscroll-contain divide-y divide-border/80">
           {!activeBranchId ? (
-            <div role="status" className="p-6 text-center text-sm text-content-muted">
+            <div role="status" className="p-6 text-center text-sm text-muted-foreground">
               Select a branch to view notifications
             </div>
           ) : isLoading ? (
-            <div role="status" className="flex items-center justify-center gap-2 p-8 text-sm text-content-muted">
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              Loading notifications...
+            <div role="status" className="flex items-center justify-center gap-2 p-8 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin text-primary" aria-hidden="true" />
+              Loading notifications…
             </div>
           ) : isError ? (
             <div role="alert" className="p-6 text-center text-sm text-destructive">
               Unable to load notifications
             </div>
           ) : notifications.length === 0 ? (
-            <div role="status" className="p-8 text-center text-sm text-content-muted">
+            <div role="status" className="p-8 text-center text-sm text-muted-foreground">
               No notifications yet
             </div>
           ) : (
@@ -213,27 +231,27 @@ export function NotificationBell() {
                   type="button"
                   onClick={() => handleNotificationClick(n)}
                   className={cn(
-                    'w-full border-b border-border p-3 text-left transition-colors hover:bg-surface-muted focus-visible:bg-surface-muted focus-visible:outline-none',
-                    !n.isRead && 'bg-primary-subtle/40',
+                    'w-full px-4 py-3 text-left transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none',
+                    !n.isRead && 'bg-primary-subtle/50 dark:bg-primary/10',
                   )}
                 >
                   <div className="mb-1 flex items-start justify-between gap-2">
-                    <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                    <span className="flex items-center gap-2 text-sm font-medium text-foreground">
                       {!n.isRead && (
                         <span
-                          className="inline-block h-2 w-2 shrink-0 rounded-full bg-primary"
+                          className="inline-block h-2 w-2 shrink-0 rounded-full bg-primary ring-2 ring-primary/20"
                           aria-label="Unread"
                         />
                       )}
-                      {n.title}
+                      <span className={cn(!n.isRead && 'font-semibold')}>{n.title}</span>
                     </span>
-                    <span className="shrink-0 text-[10px] text-content-subtle">
+                    <span className="numeric shrink-0 text-[11px] text-muted-foreground">
                       {formatNotificationTime(n.createdAt)}
                     </span>
                   </div>
-                  <p className="line-clamp-2 text-xs text-content-muted">{n.body}</p>
+                  <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">{n.body}</p>
                   {safeUrl && (
-                    <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-primary">
+                    <span className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-primary">
                       Open <ExternalLink className="h-3 w-3" aria-hidden="true" />
                     </span>
                   )}

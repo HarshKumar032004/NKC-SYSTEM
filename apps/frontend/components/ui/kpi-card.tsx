@@ -1,5 +1,5 @@
 import React from 'react';
-import { Card, Metric, Text, Flex, BadgeDelta, Color } from '@tremor/react';
+import { Card, Metric, Text, Flex, BadgeDelta, type Color } from '@tremor/react';
 import { cn } from '@/lib/utils';
 
 export interface KpiCardProps {
@@ -33,30 +33,30 @@ export function KpiCard({
   return (
     <Card
       className={cn(
-        "relative overflow-hidden transition-[transform,box-shadow,border-color] duration-200",
+        'relative overflow-hidden rounded-xl border border-border bg-card shadow-xs transition-[transform,box-shadow,border-color] duration-200',
         onClick
-          ? "cursor-pointer hover:-translate-y-0.5 hover:border-border-strong hover:shadow-md"
-          : "hover:shadow-sm",
+          ? 'cursor-pointer hover:-translate-y-0.5 hover:border-border-strong hover:shadow-md'
+          : 'hover:shadow-sm',
         className
       )}
-      decoration={tremorColor ? "top" : undefined}
+      decoration={tremorColor ? 'top' : undefined}
       decorationColor={tremorColor}
       onClick={onClick}
     >
       <Flex alignItems="start" className="mb-3">
-        <Text className="font-medium leading-tight text-content-muted">{title}</Text>
-        <div className={cn('h-8 w-8 rounded-lg flex items-center justify-center shrink-0', accentColor)}>
+        <Text className="font-medium leading-tight text-muted-foreground">{title}</Text>
+        <div className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg', accentColor)}>
           <Icon className="h-4 w-4" aria-hidden="true" />
         </div>
       </Flex>
 
-      <Metric className="mb-1">{value}</Metric>
+      <Metric className="numeric mb-1 text-foreground">{value}</Metric>
 
-      <Flex justifyContent="start" className="space-x-2 flex-wrap">
-        <Text className="text-xs text-content-muted">{description}</Text>
+      <Flex justifyContent="start" className="flex-wrap space-x-2">
+        <Text className="text-xs text-muted-foreground">{description}</Text>
         {trend && (
           <BadgeDelta
-            deltaType={isPositive ? "moderateIncrease" : "moderateDecrease"}
+            deltaType={isPositive ? 'moderateIncrease' : 'moderateDecrease'}
             size="xs"
           >
             {trend.label}

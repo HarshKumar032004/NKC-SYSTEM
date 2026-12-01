@@ -103,10 +103,10 @@ export function StudentSearchCombobox({
           disabled={disabled || !activeBranchId}
           className="w-full justify-between font-normal"
         >
-          <span className={cn('truncate', !value && 'text-content-muted')}>
+          <span className={cn('truncate', !value && 'text-muted-foreground')}>
             {triggerText}
           </span>
-          <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" aria-hidden="true" />
+          <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 text-muted-foreground opacity-70" aria-hidden="true" />
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-[var(--radix-popover-trigger-width)] min-w-[280px] p-0" align="start">
@@ -118,8 +118,8 @@ export function StudentSearchCombobox({
           />
           <CommandList>
             {isFetching ? (
-              <div className="flex items-center justify-center gap-2 py-6 text-xs text-content-muted">
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              <div className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin text-primary" aria-hidden="true" />
                 Searching students...
               </div>
             ) : students.length === 0 ? (
@@ -144,14 +144,14 @@ export function StudentSearchCombobox({
                       <div className="flex min-w-0 items-center gap-2">
                         <Check
                           className={cn(
-                            'h-4 w-4 shrink-0',
+                            'h-4 w-4 shrink-0 text-primary',
                             isSelected ? 'opacity-100' : 'opacity-0',
                           )}
                           aria-hidden="true"
                         />
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-medium">{fullName}</p>
-                          <p className="numeric truncate text-xs text-content-muted">
+                          <p className="truncate text-sm font-medium text-foreground">{fullName}</p>
+                          <p className="numeric truncate text-xs text-muted-foreground">
                             {student.enrollmentNumber}
                           </p>
                         </div>
@@ -212,10 +212,10 @@ export function BatchSearchCombobox({
           disabled={disabled || !activeBranchId}
           className="w-full justify-between font-normal"
         >
-          <span className={cn('truncate', !selectedBatch && 'text-content-muted')}>
+          <span className={cn('truncate', !selectedBatch && 'text-muted-foreground')}>
             {selectedBatch ? selectedBatch.name : placeholder}
           </span>
-          <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" aria-hidden="true" />
+          <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 text-muted-foreground opacity-70" aria-hidden="true" />
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-[var(--radix-popover-trigger-width)] min-w-[240px] p-0" align="start">
@@ -223,8 +223,8 @@ export function BatchSearchCombobox({
           <CommandInput placeholder="Filter batches..." />
           <CommandList>
             {isFetching && batches.length === 0 ? (
-              <div className="flex items-center justify-center gap-2 py-6 text-xs text-content-muted">
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              <div className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin text-primary" aria-hidden="true" />
                 Loading batches...
               </div>
             ) : (
@@ -246,15 +246,15 @@ export function BatchSearchCombobox({
                         <div className="flex items-center gap-2">
                           <Check
                             className={cn(
-                              'h-4 w-4 shrink-0',
+                              'h-4 w-4 shrink-0 text-primary',
                               isSelected ? 'opacity-100' : 'opacity-0',
                             )}
                             aria-hidden="true"
                           />
-                          <span className="text-sm font-medium">{batch.name}</span>
+                          <span className="text-sm font-medium text-foreground">{batch.name}</span>
                         </div>
                         {typeof batch.capacity === 'number' && (
-                          <span className="numeric text-xs text-content-muted">
+                          <span className="numeric text-xs text-muted-foreground">
                             Cap: {batch.capacity}
                           </span>
                         )}

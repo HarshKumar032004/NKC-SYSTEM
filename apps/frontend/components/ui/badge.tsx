@@ -3,22 +3,23 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "@/lib/utils"
 
 const badgeVariants = cva(
-  "inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-semibold leading-4 transition-colors tracking-wide",
+  "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold leading-4 tracking-wide transition-colors",
   {
     variants: {
       variant: {
-        // Neutral
-        default:     "border-transparent bg-muted text-secondary-foreground hover:bg-secondary",
-        secondary:   "border-transparent bg-muted text-content-muted hover:bg-secondary",
-        outline:     "border-border text-content-muted bg-transparent",
-        success:     "border-success/25 bg-success-subtle text-success",
-        error:       "border-destructive/25 bg-destructive-subtle text-destructive",
-        destructive: "border-destructive/25 bg-destructive-subtle text-destructive",
-        warning:     "border-warning/25 bg-warning-subtle text-warning",
-        info:        "border-info/25 bg-info-subtle text-info",
-        pending:     "border-warning/25 bg-warning-subtle text-warning",
-        inactive:    "border-border bg-muted text-content-muted",
-        primary:     "border-primary/20 bg-primary-subtle text-primary-hover",
+        // Neutral / Stone
+        default:     "border-border/80 bg-muted text-secondary-foreground",
+        secondary:   "border-transparent bg-secondary text-muted-foreground",
+        outline:     "border-border bg-transparent text-muted-foreground",
+        inactive:    "border-border bg-muted/70 text-muted-foreground",
+        // Semantic soft-tinted variants (Light + Dark safe)
+        success:     "border-emerald-500/25 bg-emerald-500/10 text-emerald-800 dark:border-emerald-400/25 dark:bg-emerald-500/15 dark:text-emerald-300",
+        error:       "border-rose-500/25 bg-rose-500/10 text-rose-800 dark:border-rose-400/25 dark:bg-rose-500/15 dark:text-rose-300",
+        destructive: "border-rose-500/25 bg-rose-500/10 text-rose-800 dark:border-rose-400/25 dark:bg-rose-500/15 dark:text-rose-300",
+        warning:     "border-amber-500/25 bg-amber-500/10 text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/15 dark:text-amber-300",
+        pending:     "border-amber-500/25 bg-amber-500/10 text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/15 dark:text-amber-300",
+        info:        "border-teal-500/25 bg-teal-500/10 text-teal-800 dark:border-teal-400/25 dark:bg-teal-500/15 dark:text-teal-300",
+        primary:     "border-primary/25 bg-primary-subtle text-primary",
       },
     },
     defaultVariants: {
@@ -28,16 +29,15 @@ const badgeVariants = cva(
 )
 
 // Maps variant → dot color for colorblind-accessible indicators
-const dotColorMap: Record<string, string> = {
-  success:     "bg-emerald-500",
-  error:       "bg-red-500",
-  destructive: "bg-red-500",
-  warning:     "bg-amber-500",
-  info:        "bg-sky-500",
-  pending:     "bg-orange-400",
-  primary:     "bg-indigo-500",
-  // neutral variants — no dot
-}
+const dotColorMap = new Map<string, string>([
+  ["success",     "bg-emerald-500"],
+  ["error",       "bg-rose-500"],
+  ["destructive", "bg-rose-500"],
+  ["warning",     "bg-amber-500"],
+  ["pending",     "bg-amber-500"],
+  ["info",        "bg-teal-500"],
+  ["primary",     "bg-primary"],
+])
 
 export interface BadgeProps
   extends React.HTMLAttributes<HTMLSpanElement>,
@@ -47,7 +47,7 @@ export interface BadgeProps
 }
 
 function Badge({ className, variant, showDot, ...props }: BadgeProps) {
-  const dotColor = variant ? dotColorMap[variant] : undefined
+  const dotColor = variant ? dotColorMap.get(variant) : undefined
 
   return (
     <span
@@ -63,41 +63,41 @@ function Badge({ className, variant, showDot, ...props }: BadgeProps) {
 }
 
 /** Map common IMS status strings to the correct badge variant */
-export function StatusBadge({ status }: { status: string }) {
-  const map: Record<string, { label: string; variant: BadgeProps["variant"] }> = {
-    // Student statuses
-    ENROLLED:          { label: "Enrolled",      variant: "success"  },
-    ACTIVE:            { label: "Active",         variant: "success"  },
-    ALUMNI:            { label: "Alumni",         variant: "info"     },
-    SUSPENDED:         { label: "Suspended",      variant: "warning"  },
-    TRANSFERRED:       { label: "Transferred",    variant: "warning"  },
-    WITHDRAWN:         { label: "Withdrawn",      variant: "inactive" },
-    DROPPED:           { label: "Dropped",        variant: "inactive" },
-    INACTIVE:          { label: "Inactive",       variant: "inactive" },
-    // Fee statuses
-    PAID:              { label: "Paid",           variant: "success"  },
-    FULLY_PAID:        { label: "Fully Paid",     variant: "success"  },
-    PARTIALLY_PAID:    { label: "Partial",        variant: "warning"  },
-    OVERDUE:           { label: "Overdue",        variant: "error"    },
-    PENDING:           { label: "Pending",        variant: "pending"  },
-    // Exam statuses
-    SCHEDULED:         { label: "Scheduled",      variant: "info"     },
-    MARKING:           { label: "Marking",        variant: "warning"  },
-    PUBLISHED:         { label: "Published",      variant: "success"  },
-    // Admission statuses
-    NEW:               { label: "New",            variant: "info"     },
-    CONTACTED:         { label: "Contacted",      variant: "primary"  },
-    DEMO_SCHEDULED:    { label: "Demo Sched.",    variant: "warning"  },
-    COUNSELED:         { label: "Counseled",      variant: "warning"  },
-    ADMISSION_PENDING: { label: "Adm. Pending",   variant: "pending"  },
-    CONVERTED:         { label: "Converted",      variant: "success"  },
-    // Generic
-    ARCHIVED:          { label: "Archived",       variant: "inactive" },
-    APPROVED:          { label: "Approved",       variant: "success"  },
-    REJECTED:          { label: "Rejected",       variant: "error"    },
-  }
+const STATUS_BADGE_MAP = new Map<string, { label: string; variant: BadgeProps["variant"] }>([
+  // Student statuses
+  ["ENROLLED",          { label: "Enrolled",      variant: "success"  }],
+  ["ACTIVE",            { label: "Active",        variant: "success"  }],
+  ["ALUMNI",            { label: "Alumni",        variant: "info"     }],
+  ["SUSPENDED",         { label: "Suspended",     variant: "warning"  }],
+  ["TRANSFERRED",       { label: "Transferred",   variant: "warning"  }],
+  ["WITHDRAWN",         { label: "Withdrawn",     variant: "inactive" }],
+  ["DROPPED",           { label: "Dropped",       variant: "inactive" }],
+  ["INACTIVE",          { label: "Inactive",      variant: "inactive" }],
+  // Fee statuses
+  ["PAID",              { label: "Paid",          variant: "success"  }],
+  ["FULLY_PAID",        { label: "Fully Paid",    variant: "success"  }],
+  ["PARTIALLY_PAID",    { label: "Partial",       variant: "warning"  }],
+  ["OVERDUE",           { label: "Overdue",       variant: "error"    }],
+  ["PENDING",           { label: "Pending",       variant: "pending"  }],
+  // Exam statuses
+  ["SCHEDULED",         { label: "Scheduled",     variant: "info"     }],
+  ["MARKING",           { label: "Marking",       variant: "warning"  }],
+  ["PUBLISHED",         { label: "Published",     variant: "success"  }],
+  // Admission statuses
+  ["NEW",               { label: "New",           variant: "info"     }],
+  ["CONTACTED",         { label: "Contacted",     variant: "primary"  }],
+  ["DEMO_SCHEDULED",    { label: "Demo Sched.",   variant: "warning"  }],
+  ["COUNSELED",         { label: "Counseled",     variant: "warning"  }],
+  ["ADMISSION_PENDING", { label: "Adm. Pending",  variant: "pending"  }],
+  ["CONVERTED",         { label: "Converted",     variant: "success"  }],
+  // Generic
+  ["ARCHIVED",          { label: "Archived",      variant: "inactive" }],
+  ["APPROVED",          { label: "Approved",      variant: "success"  }],
+  ["REJECTED",          { label: "Rejected",      variant: "error"    }],
+])
 
-  const config = map[status] ?? { label: status, variant: "default" as const }
+export function StatusBadge({ status }: { status: string }) {
+  const config = STATUS_BADGE_MAP.get(status) ?? { label: status, variant: "default" as const }
   return (
     <Badge variant={config.variant} showDot role="status" aria-label={`Status: ${config.label}`}>
       {config.label}

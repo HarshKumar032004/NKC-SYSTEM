@@ -53,21 +53,21 @@ export function MultiSelect({
           role="combobox"
           aria-expanded={open}
           className={cn(
-            'w-full justify-between hover:bg-transparent min-h-10 h-auto font-normal',
+            'h-auto min-h-9 w-full justify-between bg-card font-normal hover:bg-card',
             selected.length === 0 && 'text-muted-foreground',
             className
           )}
         >
-          <div className="flex flex-wrap gap-1 items-center">
+          <div className="flex flex-wrap items-center gap-1">
             {selected.length === 0 && placeholder}
             {selected.map((item) => {
               const option = options.find((o) => o.value === item);
               if (!option) return null;
               return (
                 <Badge
-                  variant="secondary"
+                  variant="primary"
                   key={item}
-                  className="mr-1 mb-1 font-normal bg-primary/10 hover:bg-primary/20 text-primary border-primary/20 transition-colors"
+                  className="font-normal transition-colors hover:bg-primary/15"
                   onClick={(e) => {
                     e.stopPropagation();
                     handleUnselect(item);
@@ -76,7 +76,8 @@ export function MultiSelect({
                   {option.label}
                   <button
                     type="button"
-                    className="ml-1 ring-offset-background rounded-full outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+                    aria-label={`Remove ${option.label}`}
+                    className="ml-1 rounded-sm outline-none ring-offset-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         handleUnselect(item);
@@ -92,33 +93,34 @@ export function MultiSelect({
                       handleUnselect(item);
                     }}
                   >
-                    <X className="h-3 w-3 text-primary/70 hover:text-primary" />
+                    <X className="h-3 w-3 text-primary/80 hover:text-primary" aria-hidden="true" />
                   </button>
                 </Badge>
               );
             })}
           </div>
-          <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
+          <ChevronsUpDown className="h-4 w-4 shrink-0 text-muted-foreground opacity-70" aria-hidden="true" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-full p-0" align="start">
-        <div className="max-h-64 overflow-auto p-1">
+      <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-1" align="start">
+        <div className="max-h-64 overflow-auto">
           {options.map((option) => {
             const isSelected = selected.includes(option.value);
             return (
-              <div
+              <button
+                type="button"
                 key={option.value}
                 onClick={() => handleSelect(option.value)}
                 className={cn(
-                  'relative flex w-full cursor-pointer select-none items-center rounded-sm py-2 pl-8 pr-2 text-sm outline-none hover:bg-accent hover:text-accent-foreground',
-                  isSelected ? 'bg-accent/50 text-accent-foreground font-medium' : ''
+                  'relative flex w-full cursor-pointer select-none items-center rounded-md py-2 pl-8 pr-2.5 text-left text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground',
+                  isSelected && 'bg-accent/60 font-medium text-accent-foreground'
                 )}
               >
                 <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center">
-                  {isSelected && <Check className="h-4 w-4 text-primary" />}
+                  {isSelected && <Check className="h-4 w-4 text-primary" aria-hidden="true" />}
                 </span>
                 {option.label}
-              </div>
+              </button>
             );
           })}
         </div>

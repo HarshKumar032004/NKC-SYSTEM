@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-09-27
+> Last verified against codebase: 2026-12-01
 > Update this file when: a new codebase-wide pattern is adopted or a new module type is introduced.
 
 # NKC IMS — Conventions
@@ -79,13 +79,14 @@ To add a new page fetching data:
 - **Handling:** Use disabled states, hide the control entirely, or implement explicit error boundaries. The frontend UI must honestly reflect current backend limitations.
 
 ### Frontend Design System
-- **Semantic tokens:** Shared UI primitives use the semantic Tailwind aliases `surface`, `surface-muted`, `surface-elevated`, `content-muted`, `content-subtle`, `primary-hover`, `primary-subtle`, `success`, `warning`, `info`, and `focus`. Existing shadcn token names remain supported for compatibility.
-- **Shared primitives:** Extend `components/ui` primitives and use variants/composition rather than creating domain-specific buttons, cards, badges, or tables.
+- **Theme & typography:** Uses the "Warm Editorial Slate & Deep Emerald" palette (`light` default + `.dark` class) with `Plus Jakarta Sans` (`--font-sans`), `JetBrains Mono` (`--font-mono`), and `.numeric` (`font-mono tabular-nums tracking-tight`). Theme state is managed SSR-safely via `components/theme/theme-provider.tsx` (`nkc-theme` in `localStorage` + system preference + pre-paint init script in `app/layout.tsx`) and toggled via `ThemeToggle` or the Command Palette (`⌘K`).
+- **Semantic tokens:** Shared UI primitives use the semantic Tailwind aliases `surface`, `surface-muted`, `surface-elevated`, `content-muted`, `content-subtle`, `primary-hover`, `primary-subtle`, `highlight`, `success`, `warning`, `info`, `focus`, and `sidebar` tokens. Existing shadcn token names remain supported for compatibility.
+- **Shared primitives:** Extend `components/ui` primitives (including `components/ui/sonner.tsx` for themed toasts) and use variants/composition rather than creating domain-specific buttons, cards, badges, or tables.
 - **Tables:** Use `components/ui/data-table.tsx` as the TanStack presentation foundation. Page-specific columns own business rendering; the shared component owns table state, loading, empty, error, and pagination presentation.
 - **Status:** Use semantic status variants and text labels; color is never the only status signal. Numeric values should use the `.numeric` utility for tabular alignment.
 - **Motion and accessibility:** Prefer explicit transition properties over `transition-all`, preserve visible `focus-visible` states, provide names for icon-only controls, and honor `prefers-reduced-motion`.
 - **Responsive behavior:** Shared overlays constrain viewport height and contain scrolling. Tables remain data tables and may use horizontal scrolling or a page-specific mobile strategy rather than being automatically converted to cards.
-- **Application shell:** The dashboard layout owns the primary navigation groups, branch context selector, command-palette trigger, notification control, breadcrumbs, and account menu. Keep business authorization decisions in the existing backend/CASL flow; shell navigation must not invent a role matrix.
+- **Application shell:** The dashboard layout owns the primary navigation groups, branch context selector, command-palette trigger, theme toggle, notification control, breadcrumbs, and account menu. Keep business authorization decisions in the existing backend/CASL flow; shell navigation must not invent a role matrix.
 - **Shell navigation:** Use the shared sidebar primitives with semantic active states (`aria-current="page"`) and an icon rail on desktop collapse. Mobile navigation uses the existing Radix Sheet behavior and must retain a visible/keyboard-accessible close control.
 - **Account actions:** Reuse the shared account menu for identity display, Settings navigation, and logout. Do not add unsupported profile/account actions without a product decision.
 

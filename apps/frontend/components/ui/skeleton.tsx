@@ -17,15 +17,13 @@ function Skeleton({
 function TableSkeleton({ rows = 5, columns = 5 }: { rows?: number; columns?: number }) {
   return (
     <div className="w-full">
-      {/* Header */}
-      <div className="flex gap-3 border-b border-border bg-surface-muted px-3 py-2.5" aria-hidden="true">
+      <div className="flex gap-3 border-b border-border bg-muted/50 px-4 py-3" aria-hidden="true">
         {Array.from({ length: columns }).map((_, i) => (
           <Skeleton key={i} className="h-3.5 flex-1" style={{ maxWidth: i === 0 ? 80 : undefined }} />
         ))}
       </div>
-      {/* Rows */}
       {Array.from({ length: rows }).map((_, rowIdx) => (
-        <div key={rowIdx} className="flex gap-3 border-b border-border px-3 py-3.5 last:border-0" aria-hidden="true">
+        <div key={rowIdx} className="flex gap-3 border-b border-border/80 px-4 py-3.5 last:border-0" aria-hidden="true">
           {Array.from({ length: columns }).map((_, colIdx) => (
             <div key={colIdx} className="flex-1">
               {colIdx === 1 ? (
@@ -50,17 +48,28 @@ function TableSkeleton({ rows = 5, columns = 5 }: { rows?: number; columns?: num
   )
 }
 
+const kpiColClassMap = new Map<number, string>([
+  [1, "lg:grid-cols-1"],
+  [2, "lg:grid-cols-2"],
+  [3, "lg:grid-cols-3"],
+  [4, "lg:grid-cols-4"],
+  [5, "lg:grid-cols-5"],
+  [6, "lg:grid-cols-6"],
+])
+
 /** A row of KPI card skeletons */
 function KpiCardSkeleton({ count = 4 }: { count?: number }) {
+  const lgCols = kpiColClassMap.get(count) ?? "lg:grid-cols-4"
+
   return (
-    <div className={`grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-${count}`}>
+    <div className={cn("grid grid-cols-1 gap-4 sm:grid-cols-2", lgCols)}>
       {Array.from({ length: count }).map((_, i) => (
-        <div key={i} className="rounded-lg border border-border bg-surface p-5" aria-hidden="true">
-          <div className="flex items-center justify-between mb-3">
+        <div key={i} className="rounded-xl border border-border bg-card p-5 shadow-xs" aria-hidden="true">
+          <div className="mb-3 flex items-center justify-between">
             <Skeleton className="h-3.5 w-28" />
-            <Skeleton className="h-5 w-16 rounded-full" />
+            <Skeleton className="h-5 w-16 rounded-md" />
           </div>
-          <Skeleton className="h-7 w-20 mb-1.5" />
+          <Skeleton className="mb-1.5 h-7 w-20" />
           <Skeleton className="h-3 w-32" />
         </div>
       ))}
@@ -73,7 +82,7 @@ function CardBodySkeleton({ lines = 4 }: { lines?: number }) {
   return (
     <div className="space-y-3 p-1">
       {Array.from({ length: lines }).map((_, i) => (
-        <div key={i} className="flex justify-between items-center py-2 border-b last:border-0">
+        <div key={i} className="flex items-center justify-between border-b border-border/80 py-2 last:border-0">
           <Skeleton className="h-3.5 w-28" />
           <Skeleton className="h-3.5 w-20" />
         </div>
@@ -86,7 +95,6 @@ function CardBodySkeleton({ lines = 4 }: { lines?: number }) {
 function PageSkeleton() {
   return (
     <div className="flex flex-col gap-6">
-      {/* Page header */}
       <div className="flex items-center justify-between">
         <div className="space-y-1.5">
           <Skeleton className="h-6 w-40" />
@@ -94,13 +102,11 @@ function PageSkeleton() {
         </div>
         <Skeleton className="h-9 w-28 rounded-md" />
       </div>
-      {/* Filter bar */}
       <div className="flex gap-3">
-        <Skeleton className="h-9 flex-1 max-w-sm rounded-md" />
+        <Skeleton className="h-9 max-w-sm flex-1 rounded-md" />
         <Skeleton className="h-9 w-24 rounded-md" />
       </div>
-      {/* Table */}
-      <div className="rounded-lg border border-border bg-surface overflow-hidden" aria-hidden="true">
+      <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs" aria-hidden="true">
         <TableSkeleton rows={7} columns={5} />
       </div>
     </div>

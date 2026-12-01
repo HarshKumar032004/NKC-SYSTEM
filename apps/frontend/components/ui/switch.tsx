@@ -27,11 +27,12 @@ const Switch = React.forwardRef<HTMLButtonElement, SwitchProps>(
         type="button"
         role="switch"
         aria-checked={isChecked}
+        data-state={isChecked ? "checked" : "unchecked"}
         disabled={disabled}
         onClick={handleClick}
         className={cn(
-          "inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent bg-muted p-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:bg-primary",
-          isChecked && "bg-primary",
+          "inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full border border-border-strong/60 bg-muted p-0.5 transition-[background-color,border-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50",
+          isChecked && "border-primary bg-primary",
           className
         )}
         {...props}
@@ -39,7 +40,7 @@ const Switch = React.forwardRef<HTMLButtonElement, SwitchProps>(
         <span
           aria-hidden="true"
           className={cn(
-            "pointer-events-none block h-4 w-4 rounded-full bg-surface shadow-xs transition-transform",
+            "pointer-events-none block h-4 w-4 rounded-full bg-card shadow-xs transition-transform duration-150",
             isChecked && "translate-x-4"
           )}
         />

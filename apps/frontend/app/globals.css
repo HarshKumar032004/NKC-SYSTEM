@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -7,108 +5,118 @@
 @layer base {
   :root {
     /* ============================================
-       BRAND — Azure Blue (Modern SaaS)
+       BRAND — Deep Emerald Teal (Warm Editorial)
        ============================================ */
-    --primary:                221 83% 53%;     /* #2563eb */
-    --primary-foreground:     0 0% 100%;
-    --primary-hover:          221 83% 47%;     /* #1d4ed8 */
-    --primary-light:          214 100% 97%;    /* #f0fdf4 soft blue/gray */
+    --primary:                175.3 77.4% 26.1%; /* #0F766E */
+    --primary-foreground:     0 0% 100%;         /* #FFFFFF */
+    --primary-hover:          175.2 77% 22.2%;   /* #0D645D */
+    --primary-light:          166.2 76.5% 96.7%; /* #F0FDFA */
 
     /* ============================================
-       BACKGROUNDS
+       BACKGROUNDS & SURFACES (Light — Warm Alabaster)
        ============================================ */
-    --background:             210 20% 98.5%;   /* Crisp faint cool-white */
-    --background-subtle:      210 20% 97%;     /* Slightly darker for depth */
-    --foreground:             222 47% 11%;     /* Deep slate #0f172a */
+    --background:             45 28.6% 97.3%;    /* #FAF9F6 */
+    --background-subtle:      43 22% 95%;        /* #F5F3EE */
+    --foreground:             24 9.8% 10%;       /* #1C1917 */
 
-    /* Semantic surface and content aliases. Keep the shadcn names below
-       for compatibility while giving shared primitives stable vocabulary. */
-    --surface:                0 0% 100%;
-    --surface-muted:          210 20% 97%;
-    --surface-elevated:       0 0% 100%;
-    --foreground-muted:       215 16% 47%;
-    --foreground-subtle:      215 16% 57%;
+    /* Semantic surface and content aliases */
+    --surface:                0 0% 100%;         /* #FFFFFF */
+    --surface-muted:          43 22% 94.5%;      /* #F4F2ED */
+    --surface-elevated:       0 0% 100%;         /* #FFFFFF */
+    --foreground-muted:       36 5.3% 37.3%;     /* #64605A */
+    --foreground-subtle:      38 5.4% 41%;       /* #6E6A63 */
 
-    --card:                   0 0% 100%;       /* #FFFFFF */
-    --card-foreground:        222 47% 11%;
+    --card:                   0 0% 100%;         /* #FFFFFF */
+    --card-foreground:        24 9.8% 10%;       /* #1C1917 */
 
-    --muted:                  210 20% 96%;     /* slate-100/zinc-100 */
-    --muted-foreground:       215 16% 47%;     /* slate-500 */
+    --popover:                0 0% 100%;         /* #FFFFFF */
+    --popover-foreground:     24 9.8% 10%;       /* #1C1917 */
 
-    --secondary:              210 20% 96%;
-    --secondary-foreground:   215 28% 17%;     /* slate-800 */
+    --muted:                  42.9 22.6% 93.9%;  /* #F3F1EC */
+    --muted-foreground:       36 5.3% 37.3%;     /* #64605A */
 
-    --accent:                 214 100% 97%;    /* Very light azure */
-    --accent-foreground:      221 83% 47%;     /* Azure text */
+    --secondary:              42.9 20% 93.1%;    /* #F1EFEA */
+    --secondary-foreground:   24 9.8% 10%;       /* #1C1917 */
+
+    --accent:                 166.2 76.5% 96.7%; /* #F0FDFA */
+    --accent-foreground:      175.3 77.4% 26.1%; /* #0F766E */
+
+    --highlight:              32.1 94.6% 43.7%;  /* #D97706 */
+    --highlight-foreground:   0 0% 100%;         /* #FFFFFF */
+    --highlight-subtle:       48 100% 96.1%;     /* #FFFBEB */
 
     /* ============================================
        SEMANTIC STATES
        ============================================ */
-    --destructive:            0 84% 60%;       /* #EF4444 */
+    --destructive:            345.3 82.7% 40.8%; /* #BE123C */
     --destructive-foreground: 0 0% 100%;
-    --destructive-subtle:     0 86% 97%;
-    --success:                142 71% 35%;
+    --destructive-subtle:     355.7 100% 97.3%;  /* #FFF1F2 */
+
+    --success:                162.9 93.5% 24.3%; /* #047857 */
     --success-foreground:     0 0% 100%;
-    --success-subtle:         142 76% 95%;
-    --warning:                38 92% 40%;
+    --success-subtle:         151.8 81% 95.9%;   /* #ECFDF5 */
+
+    --warning:                26 90.5% 37.1%;    /* #B45309 */
     --warning-foreground:     0 0% 100%;
-    --warning-subtle:         48 100% 96%;
-    --info:                   199 89% 48%;
+    --warning-subtle:         48 100% 96.1%;     /* #FFFBEB */
+
+    --info:                   184 82% 28%;       /* #0D7482 */
     --info-foreground:        0 0% 100%;
-    --info-subtle:            204 100% 97%;
+    --info-subtle:            180 76% 95%;       /* #E6F9FA */
 
     /* ============================================
-       BORDERS & INPUTS
+       BORDERS, INPUTS & FOCUS
        ============================================ */
-    --border:                 214 32% 91%;     /* #E2E8F0 */
-    --border-strong:          214 32% 82%;     /* #CBD5E1 */
-    --input:                  0 0% 100%;
-    --ring:                   221 83% 53%;     /* Azure ring */
-    --focus-ring:             221 83% 53%;
+    --border:                 42.9 12.7% 89.2%;  /* #E7E5E0 */
+    --border-strong:          40 9.9% 82.2%;     /* #D6D3CD */
+    --input:                  42.9 12.7% 89.2%;  /* #E7E5E0 */
+    --ring:                   175.3 77.4% 26.1%; /* #0F766E */
+    --focus-ring:             175.3 77.4% 26.1%; /* #0F766E */
 
     /* ============================================
-       SIDEBAR
+       SIDEBAR (Signature Deep Charcoal Contrast)
        ============================================ */
-    --sidebar-background:         0 0% 100%;
-    --sidebar-foreground:         215 16% 47%;
-    --sidebar-primary:            221 83% 53%;
-    --sidebar-primary-foreground: 0 0% 100%;
-    --sidebar-accent:             214 100% 97%;
-    --sidebar-accent-foreground:  221 83% 47%;
-    --sidebar-border:             214 32% 91%;
-    --sidebar-ring:               221 83% 53%;
+    --sidebar:                    210 10.5% 7.5%;    /* #111315 */
+    --sidebar-background:         var(--sidebar);
+    --sidebar-foreground:         20 5.9% 90%;       /* #E7E5E4 */
+    --sidebar-primary:            173.4 80.4% 40%;   /* #14B8A6 */
+    --sidebar-primary-foreground: 178.6 84.3% 10%;   /* #042F2E */
+    --sidebar-accent:             210 11.8% 13.3%;   /* #1E2226 */
+    --sidebar-accent-foreground:  60 9.1% 97.8%;     /* #FAFAF9 */
+    --sidebar-border:             210 10.5% 14.9%;   /* #22262A */
+    --sidebar-ring:               173.4 80.4% 40%;   /* #14B8A6 */
 
     /* ============================================
        BORDER RADIUS SCALE
        ============================================ */
-    --radius-xs:   0.25rem;   /* 4px  — badges, chips, checkboxes */
-    --radius-sm:   0.375rem;  /* 6px  — inputs, buttons */
-    --radius:      0.5rem;    /* 8px  — cards, modals, dropdowns */
-    --radius-md:   0.625rem;  /* 10px — medium panels */
-    --radius-lg:   0.75rem;   /* 12px — drawers, notifications */
-    --radius-xl:   1rem;      /* 16px — empty state icon containers */
-    --radius-full: 9999px;    /* avatars, pills */
+    --radius-xs:   0.25rem;   /* 4px */
+    --radius-sm:   0.375rem;  /* 6px */
+    --radius:      0.625rem;  /* 10px */
+    --radius-md:   0.75rem;   /* 12px */
+    --radius-lg:   0.875rem;  /* 14px */
+    --radius-xl:   1rem;      /* 16px */
+    --radius-full: 9999px;
 
     /* ============================================
-       SHADOW SCALE - Premium Modern SaaS
+       SHADOW SCALE — Warm Editorial Tint
        ============================================ */
-    --shadow-xs:  0 1px 2px rgba(0, 0, 0, 0.04);
-    --shadow-sm:  0 2px 8px -2px rgba(0, 0, 0, 0.05), 0 1px 4px -1px rgba(0,0,0,0.03);
-    --shadow-md:  0 12px 24px -6px rgba(0, 0, 0, 0.08), 0 4px 12px -3px rgba(0,0,0,0.04);
-    --shadow-lg:  0 24px 48px -12px rgba(0, 0, 0, 0.12), 0 12px 24px -6px rgba(0,0,0,0.06);
+    --shadow-xs:  0 1px 2px rgba(28, 25, 23, 0.04);
+    --shadow-sm:  0 1px 3px rgba(28, 25, 23, 0.05), 0 1px 2px -1px rgba(28, 25, 23, 0.03);
+    --shadow-md:  0 10px 24px -6px rgba(28, 25, 23, 0.08), 0 3px 8px -3px rgba(28, 25, 23, 0.04);
+    --shadow-lg:  0 20px 44px -12px rgba(28, 25, 23, 0.14), 0 8px 18px -6px rgba(28, 25, 23, 0.06);
 
     /* ============================================
        TRANSITIONS
        ============================================ */
-    --transition-fast:   100ms ease;
-    --transition:        150ms ease;
-    --transition-slow:   200ms ease;
+    --transition-fast:   120ms cubic-bezier(0.16, 1, 0.3, 1);
+    --transition:        180ms cubic-bezier(0.16, 1, 0.3, 1);
+    --transition-slow:   240ms cubic-bezier(0.16, 1, 0.3, 1);
 
     /* ============================================
-       COMPONENT SIZES
+       COMPONENT SIZES & SPACING SCALE
        ============================================ */
     --header-height:       3.5rem;    /* 56px */
-    --sidebar-width:       15rem;     /* 240px */
+    --sidebar-width:       15.5rem;   /* 248px */
     --sidebar-collapsed:   3.75rem;   /* 60px */
     --input-height:        2.25rem;   /* 36px */
     --button-height:       2.25rem;   /* 36px */
@@ -116,7 +124,6 @@
     --nav-item-height:     2.25rem;   /* 36px */
     --table-row-height:    2.75rem;   /* 44px */
 
-    /* 4px spacing scale used by shared primitives. */
     --space-1: 0.25rem;
     --space-2: 0.5rem;
     --space-3: 0.75rem;
@@ -129,31 +136,95 @@
   }
 
   .dark {
-    --background:             222 47% 8%;
-    --background-subtle:      222 40% 11%;
-    --foreground:             210 40% 98%;
-    --surface:                222 40% 12%;
-    --surface-muted:          222 32% 16%;
-    --surface-elevated:       222 36% 15%;
-    --foreground-muted:       215 20% 70%;
-    --foreground-subtle:      215 16% 58%;
-    --card:                   222 40% 12%;
-    --card-foreground:        210 40% 98%;
-    --muted:                  222 32% 16%;
-    --muted-foreground:       215 20% 70%;
-    --secondary:              222 32% 16%;
-    --secondary-foreground:   210 40% 98%;
-    --accent:                 221 45% 20%;
-    --accent-foreground:      214 100% 85%;
-    --border:                 217 25% 24%;
-    --border-strong:          217 20% 34%;
-    --input:                  222 36% 15%;
-    --ring:                   213 94% 68%;
-    --focus-ring:             213 94% 68%;
-    --sidebar-background:     222 40% 10%;
-    --sidebar-foreground:     215 20% 70%;
-    --sidebar-accent:         221 45% 20%;
-    --sidebar-accent-foreground: 214 100% 85%;
+    /* ============================================
+       BRAND — Luminous Emerald Teal (Dark Mode)
+       ============================================ */
+    --primary:                173.4 80.4% 40%;   /* #14B8A6 */
+    --primary-foreground:     178.6 84.3% 10%;   /* #042F2E */
+    --primary-hover:          172.5 66% 50.4%;   /* #2DD4BF */
+    --primary-light:          174.8 37.7% 12%;   /* #132A28 */
+
+    /* ============================================
+       BACKGROUNDS & SURFACES (Dark — Warm Obsidian)
+       ============================================ */
+    --background:             200 9.7% 6.1%;     /* #0E1011 */
+    --background-subtle:      202 10% 8%;        /* #121517 */
+    --foreground:             60 4.8% 95.9%;     /* #F5F5F4 */
+
+    --surface:                204 10.2% 9.6%;    /* #16191B */
+    --surface-muted:          205.7 10.4% 13.1%; /* #1E2225 */
+    --surface-elevated:       205.7 11.1% 12.4%; /* #1C2023 */
+    --foreground-muted:       24 5.4% 63.9%;     /* #A8A29E */
+    --foreground-subtle:      30 5.1% 55%;       /* #928C86 */
+
+    --card:                   204 10.2% 9.6%;    /* #16191B */
+    --card-foreground:        60 4.8% 95.9%;     /* #F5F5F4 */
+
+    --popover:                205.7 11.1% 12.4%; /* #1C2023 */
+    --popover-foreground:     60 4.8% 95.9%;     /* #F5F5F4 */
+
+    --muted:                  205.7 10.4% 13.1%; /* #1E2225 */
+    --muted-foreground:       24 5.4% 63.9%;     /* #A8A29E */
+
+    --secondary:              206.7 12.7% 13.9%; /* #1F2428 */
+    --secondary-foreground:   60 4.8% 95.9%;     /* #F5F5F4 */
+
+    --accent:                 174.8 37.7% 12%;   /* #132A28 */
+    --accent-foreground:      168 76% 84%;       /* #CCFBF1 */
+
+    --highlight:              37.7 92.1% 50.2%;  /* #F59E0B */
+    --highlight-foreground:   24 9.8% 10%;       /* #1C1917 */
+    --highlight-subtle:       38.8 60.7% 11%;    /* #2D210B */
+
+    /* ============================================
+       SEMANTIC STATES (Dark Mode)
+       ============================================ */
+    --destructive:            349.7 89.2% 60.2%; /* #F43F5E */
+    --destructive-foreground: 0 0% 100%;
+    --destructive-subtle:     343.3 57.3% 14.7%; /* #3B101C */
+
+    --success:                160.1 84.1% 39.4%; /* #10B981 */
+    --success-foreground:     178.6 84.3% 10%;
+    --success-subtle:         162 53.6% 11%;     /* #0D2B22 */
+
+    --warning:                37.7 92.1% 50.2%;  /* #F59E0B */
+    --warning-foreground:     24 9.8% 10%;
+    --warning-subtle:         38.8 60.7% 11%;    /* #2D210B */
+
+    --info:                   172.5 66% 50.4%;   /* #2DD4BF */
+    --info-foreground:        178.6 84.3% 10%;
+    --info-subtle:            175.4 44.8% 11.4%; /* #102A28 */
+
+    /* ============================================
+       BORDERS, INPUTS & FOCUS (Dark Mode)
+       ============================================ */
+    --border:                 210 9.3% 16.9%;    /* #272B2F */
+    --border-strong:          210 9.7% 24.3%;    /* #383E44 */
+    --input:                  210 9.3% 16.9%;    /* #272B2F */
+    --ring:                   173.4 80.4% 40%;   /* #14B8A6 */
+    --focus-ring:             173.4 80.4% 40%;   /* #14B8A6 */
+
+    /* ============================================
+       SIDEBAR (Deeper Matte Slate — Dark Mode)
+       ============================================ */
+    --sidebar:                    200 13% 4.5%;      /* #0A0C0D */
+    --sidebar-background:         var(--sidebar);
+    --sidebar-foreground:         20 5.9% 90%;       /* #E7E5E4 */
+    --sidebar-primary:            172.5 66% 50.4%;   /* #2DD4BF */
+    --sidebar-primary-foreground: 178.6 84.3% 10%;   /* #042F2E */
+    --sidebar-accent:             210 11.5% 10.2%;   /* #171A1D */
+    --sidebar-accent-foreground:  60 9.1% 97.8%;     /* #FAFAF9 */
+    --sidebar-border:             210 11.4% 13.7%;   /* #1F2327 */
+    --sidebar-ring:               172.5 66% 50.4%;   /* #2DD4BF */
+
+    /* ============================================
+       SHADOW SCALE — Dark Mode
+       ============================================ */
+    --shadow-xs:  0 1px 2px rgba(0, 0, 0, 0.24);
+    --shadow-sm:  0 2px 6px -1px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.25);
+    --shadow-md:  0 12px 28px -6px rgba(0, 0, 0, 0.45), 0 4px 12px -2px rgba(0, 0, 0, 0.3);
+    --shadow-lg:  0 24px 48px -12px rgba(0, 0, 0, 0.6), 0 12px 24px -6px rgba(0, 0, 0, 0.4);
+
     color-scheme: dark;
   }
 }
@@ -171,11 +242,11 @@
   }
 
   body {
-    @apply text-foreground antialiased;
-    background-color: hsl(var(--background));
-    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    @apply bg-background text-foreground antialiased;
+    font-family: var(--font-sans), system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
     line-height: 1.5;
+    transition: background-color 200ms ease, color 200ms ease;
   }
 
   /* ── HEADINGS ──────────────────────────────── */
@@ -185,30 +256,30 @@
     text-wrap: balance;
   }
 
-  /* ── GLOBAL FOCUS RING ─────────────────────── */
+  /* ── GLOBAL FOCUS RING (Emerald) ───────────── */
   :focus-visible {
     outline: 2px solid hsl(var(--focus-ring));
     outline-offset: 2px;
     border-radius: 4px;
   }
 
-  /* ── INPUT FOCUS — override with ring approach  */
+  /* ── INPUT FOCUS — emerald ring approach ───── */
   input:focus-visible,
   select:focus-visible,
   textarea:focus-visible {
     outline: none;
     border-color: hsl(var(--primary)) !important;
-    box-shadow: 0 0 0 3px hsl(var(--focus-ring) / 0.16) !important;
+    box-shadow: 0 0 0 3px hsl(var(--focus-ring) / 0.18) !important;
   }
 
   input[aria-invalid='true']:focus-visible,
   select[aria-invalid='true']:focus-visible,
   textarea[aria-invalid='true']:focus-visible {
     border-color: hsl(var(--destructive)) !important;
-    box-shadow: 0 0 0 3px hsl(var(--destructive) / 0.16) !important;
+    box-shadow: 0 0 0 3px hsl(var(--destructive) / 0.18) !important;
   }
 
-  /* ── SCROLLBAR ─────────────────────────────── */
+  /* ── SCROLLBARS ────────────────────────────── */
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -217,11 +288,11 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: hsl(var(--border));
-    border-radius: 3px;
+    background: hsl(var(--border-strong) / 0.65);
+    border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: hsl(var(--muted-foreground) / 0.35);
+    background: hsl(var(--muted-foreground) / 0.5);
   }
 }
 
@@ -254,54 +325,57 @@
 }
 
 .page-enter {
-  animation: fade-in 180ms ease forwards;
+  animation: fade-in 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 /* ============================================
-   STATUS BADGE UTILITY CLASSES
+   UTILITIES & SEMANTIC BADGE TOKENS
    ============================================ */
 @layer utilities {
-  /* Filled soft badges */
-  .badge-success  { @apply bg-success-subtle text-success border-success/25; }
-  .badge-error    { @apply bg-destructive-subtle text-destructive border-destructive/25; }
-  .badge-warning  { @apply bg-warning-subtle text-warning border-warning/25; }
-  .badge-info     { @apply bg-info-subtle text-info border-info/25; }
-  .badge-pending  { @apply bg-warning-subtle text-warning border-warning/25; }
-  .badge-inactive { @apply bg-muted text-content-muted border-border; }
-  .badge-primary  { @apply bg-primary-subtle text-primary-hover border-primary/20; }
+  .badge-success  { @apply border-emerald-500/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300; }
+  .badge-error    { @apply border-rose-500/25 bg-rose-500/10 text-rose-800 dark:text-rose-300; }
+  .badge-warning  { @apply border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-300; }
+  .badge-info     { @apply border-teal-500/25 bg-teal-500/10 text-teal-800 dark:text-teal-300; }
+  .badge-pending  { @apply border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-300; }
+  .badge-inactive { @apply border-border bg-muted text-muted-foreground; }
+  .badge-primary  { @apply border-primary/25 bg-primary-subtle text-primary dark:text-primary; }
 
-  /* Status dot indicators (used inside badges for colorblind accessibility) */
-  .status-dot-success  { @apply bg-success; }
-  .status-dot-error    { @apply bg-destructive; }
-  .status-dot-warning  { @apply bg-warning; }
-  .status-dot-info     { @apply bg-info; }
-  .status-dot-pending  { @apply bg-warning; }
-  .status-dot-inactive { @apply bg-content-subtle; }
+  /* Status dot indicators (colorblind accessibility) */
+  .status-dot-success  { @apply bg-emerald-500; }
+  .status-dot-error    { @apply bg-rose-500; }
+  .status-dot-warning  { @apply bg-amber-500; }
+  .status-dot-info     { @apply bg-teal-500; }
+  .status-dot-pending  { @apply bg-amber-500; }
+  .status-dot-inactive { @apply bg-muted-foreground; }
   .status-dot-primary  { @apply bg-primary; }
 
   .numeric {
-    font-variant-numeric: tabular-nums;
+    @apply font-mono tabular-nums tracking-tight;
+  }
+
+  .surface-transition {
+    transition: background-color 200ms ease, border-color 200ms ease, color 200ms ease, box-shadow 200ms ease;
   }
 }
 
 /* ============================================
-   DATA TABLE — Base styles
+   DATA TABLE — Warm Editorial Base Styles
    ============================================ */
 .data-table thead tr {
-  background-color: hsl(var(--muted) / 0.6);
+  background-color: hsl(var(--muted) / 0.5);
 }
 
 .data-table thead th {
-  font-size: 0.6875rem;       /* 11px */
+  font-size: 0.6875rem;
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: hsl(var(--muted-foreground));
-  padding: 10px 16px;         /* fixed: was 12px, now matches td */
+  padding: 10px 16px;
 }
 
 .data-table tbody tr {
-  border-bottom: 1px solid hsl(var(--border));
+  border-bottom: 1px solid hsl(var(--border) / 0.8);
   transition: background-color var(--transition-fast);
 }
 
@@ -312,14 +386,14 @@
 .data-table tbody td {
   padding: 12px 16px;
   font-size: 0.875rem;
-  color: hsl(var(--secondary-foreground));
+  color: hsl(var(--foreground));
 }
 
 /* ============================================
    SONNER TOAST OVERRIDES
    ============================================ */
 [data-sonner-toaster] {
-  font-family: 'Inter', system-ui, sans-serif !important;
+  font-family: var(--font-sans), system-ui, sans-serif !important;
 }
 
 [data-sonner-toast] {
@@ -327,6 +401,30 @@
   font-size: 0.875rem !important;
   font-weight: 400 !important;
   box-shadow: var(--shadow-md) !important;
+}
+
+[data-sonner-toast][data-type='success'] {
+  background: hsl(var(--surface-elevated)) !important;
+  border: 1px solid hsl(var(--success) / 0.3) !important;
+  color: hsl(var(--success)) !important;
+}
+
+[data-sonner-toast][data-type='error'] {
+  background: hsl(var(--surface-elevated)) !important;
+  border: 1px solid hsl(var(--destructive) / 0.3) !important;
+  color: hsl(var(--destructive)) !important;
+}
+
+[data-sonner-toast][data-type='warning'] {
+  background: hsl(var(--surface-elevated)) !important;
+  border: 1px solid hsl(var(--warning) / 0.3) !important;
+  color: hsl(var(--warning)) !important;
+}
+
+[data-sonner-toast][data-type='info'] {
+  background: hsl(var(--surface-elevated)) !important;
+  border: 1px solid hsl(var(--info) / 0.3) !important;
+  color: hsl(var(--info)) !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -348,42 +446,20 @@
   }
 }
 
-[data-sonner-toast][data-type='success'] {
-  background: hsl(var(--surface-elevated)) !important;
-  border: 1px solid hsl(var(--success) / 0.25) !important;
-  color: hsl(var(--success)) !important;
-}
-
-[data-sonner-toast][data-type='error'] {
-  background: hsl(var(--surface-elevated)) !important;
-  border: 1px solid hsl(var(--destructive) / 0.25) !important;
-  color: hsl(var(--destructive)) !important;
-}
-
-[data-sonner-toast][data-type='warning'] {
-  background: hsl(var(--surface-elevated)) !important;
-  border: 1px solid hsl(var(--warning) / 0.25) !important;
-  color: hsl(var(--warning)) !important;
-}
-
-[data-sonner-toast][data-type='info'] {
-  background: hsl(var(--surface-elevated)) !important;
-  border: 1px solid hsl(var(--info) / 0.25) !important;
-  color: hsl(var(--info)) !important;
-}
-
 /* ============================================
    CARD — Standard elevation
    ============================================ */
 .card-base {
   background: hsl(var(--card));
   border: 1px solid hsl(var(--border));
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-sm);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xs);
+  transition: box-shadow var(--transition), border-color var(--transition);
 }
 
 .card-base:hover {
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-sm);
+  border-color: hsl(var(--border-strong));
 }
 
 /* ============================================
@@ -409,33 +485,69 @@
 }
 
 /* ============================================
-   SIDEBAR — Active item flush border fix
-   ============================================ */
-[data-sidebar='menu-button'][data-active='true'] {
-  position: relative;
-}
-
-[data-sidebar='menu-button'][data-active='true']::before {
-  content: '';
-  position: absolute;
-  left: -8px;          /* extends to the sidebar edge past px-2 */
-  top: 0;
-  bottom: 0;
-  width: 3px;
-  background: hsl(var(--primary));
-  border-radius: 0 4px 4px 0;
-  box-shadow: 1px 0 8px hsl(var(--primary) / 0.3);
-}
-
-/* ============================================
-   MODERN PREMIUM UTILITIES
+   MODERN UTILITY PANELS
    ============================================ */
 .glass-panel {
-  background: hsl(var(--surface) / 0.98);
+  background: hsl(var(--surface) / 0.92);
+  backdrop-filter: blur(12px);
   border: 1px solid hsl(var(--border));
   box-shadow: var(--shadow-sm);
 }
 
 .mesh-bg {
   background-color: hsl(var(--background));
+}
+
+/* ============================================
+   FULLCALENDAR — Warm Editorial Token Mapping
+   ============================================ */
+.nkc-timetable .fc {
+  --fc-page-bg-color: transparent;
+  --fc-neutral-bg-color: hsl(var(--muted) / 0.45);
+  --fc-neutral-text-color: hsl(var(--muted-foreground));
+  --fc-border-color: hsl(var(--border));
+  --fc-today-bg-color: hsl(var(--primary) / 0.045);
+  --fc-now-indicator-color: hsl(var(--highlight));
+  --fc-event-bg-color: hsl(var(--primary));
+  --fc-event-border-color: hsl(var(--primary-hover));
+  --fc-event-text-color: hsl(var(--primary-foreground));
+  font-family: var(--font-sans), system-ui, sans-serif;
+  color: hsl(var(--foreground));
+}
+
+.nkc-timetable .fc .fc-col-header-cell {
+  background-color: hsl(var(--muted) / 0.55);
+  padding: 0.5rem 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: hsl(var(--muted-foreground));
+}
+
+.nkc-timetable .fc .fc-timegrid-axis-cushion,
+.nkc-timetable .fc .fc-timegrid-slot-label-cushion {
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.725rem;
+  color: hsl(var(--muted-foreground));
+}
+
+.nkc-timetable .fc .fc-timegrid-event {
+  border-radius: 0.5rem;
+  box-shadow: var(--shadow-xs);
+  border-width: 1px;
+  padding: 2px 4px;
+  cursor: pointer;
+  transition: transform var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.nkc-timetable .fc .fc-timegrid-event:hover {
+  box-shadow: var(--shadow-sm);
+}
+
+.nkc-timetable .fc .fc-scrollgrid {
+  border-radius: 0.625rem;
+  overflow: hidden;
+  border-color: hsl(var(--border));
 }
