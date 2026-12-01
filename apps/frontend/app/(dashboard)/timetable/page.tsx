@@ -11,6 +11,7 @@ import { CalendarPlus, Filter, Loader2, X } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -85,18 +86,21 @@ export default function TimetablePage() {
     queryKey: ['timetable-filter-batches', activeBranchId],
     queryFn: async () => (await apiClient.get<FilterEntityOption[]>('/operations/batches')).data,
     enabled: !!activeBranchId && filterType === 'BATCH',
+    staleTime: 5 * 60 * 1000,
   });
 
   const { data: teachers = [] } = useQuery<FilterEntityOption[]>({
     queryKey: ['timetable-filter-teachers', activeBranchId],
     queryFn: async () => (await apiClient.get<FilterEntityOption[]>('/hr/teachers')).data,
     enabled: !!activeBranchId && filterType === 'TEACHER',
+    staleTime: 5 * 60 * 1000,
   });
 
   const { data: rooms = [] } = useQuery<FilterEntityOption[]>({
     queryKey: ['timetable-filter-rooms', activeBranchId],
     queryFn: async () => (await apiClient.get<FilterEntityOption[]>('/operations/rooms')).data,
     enabled: !!activeBranchId && filterType === 'ROOM',
+    staleTime: 5 * 60 * 1000,
   });
 
   const secondaryOptions =
@@ -142,14 +146,11 @@ export default function TimetablePage() {
       return res.data;
     },
     onSuccess: () => {
-      toast.success('Session schedule updated');
+      toast.success('Session schedule updated.');
       queryClient.invalidateQueries({ queryKey: ['timetable-sessions'] });
     },
     onError: (err: unknown) => {
-      const message =
-        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
-        'Failed to update session';
-      toast.error(message);
+      toast.error(getApiErrorMessage(err, 'Failed to update session.'));
       queryClient.invalidateQueries({ queryKey: ['timetable-sessions'] });
     },
   });

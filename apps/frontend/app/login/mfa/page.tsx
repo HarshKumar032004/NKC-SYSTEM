@@ -3,15 +3,14 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { isAxiosError } from 'axios';
 import { useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, ArrowLeft, KeyRound, ShieldCheck } from 'lucide-react';
 import { AuthShell } from '@/components/auth/auth-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Loading } from '@/components/ui/loading';
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { useAuthStore } from '@/store/auth-store';
 import { cn } from '@/lib/utils';
 
@@ -83,10 +82,7 @@ function MFAVerificationForm() {
         router.push('/');
         router.refresh();
       } catch (err: unknown) {
-        const message = isAxiosError<{ message?: string }>(err)
-          ? err.response?.data?.message
-          : undefined;
-        setError(message || 'Invalid verification code. Please try again.');
+        setError(getApiErrorMessage(err, 'Invalid verification code. Please try again.'));
         setToken('');
         setActiveSlot(0);
         isSubmittingRef.current = false;
@@ -140,12 +136,12 @@ function MFAVerificationForm() {
 
   return (
     <AuthShell
-      eyebrow="Two-Factor Verification"
-      title={isBackupMode ? 'Use a backup code' : 'Verify your identity'}
+      eyebrow="Super Admin Two-Factor Verification"
+      title={isBackupMode ? 'Use a backup code' : 'Verify Super Admin identity'}
       description={
         isBackupMode
           ? 'Enter one of your single-use 8-character recovery codes.'
-          : 'Enter the 6-digit code from your authenticator app.'
+          : 'Enter the 6-digit code from your authenticator app to complete Super Admin sign-in.'
       }
       icon={
         isBackupMode ? (
@@ -299,13 +295,14 @@ export default function MFAPage() {
     <Suspense
       fallback={
         <AuthShell
-          eyebrow="Two-Factor Verification"
-          title="Verify your identity"
+          eyebrow="Super Admin Two-Factor Verification"
+          title="Verify Super Admin identity"
           description="Preparing security verification…"
           icon={<ShieldCheck className="h-5 w-5" aria-hidden="true" />}
         >
-          <div className="py-6">
-            <Loading variant="inline" text="Loading verification form…" />
+          <div className="space-y-3 py-4" aria-busy="true" aria-label="Loading verification form">
+            <div className="mx-auto h-11 w-full rounded-lg bg-muted animate-pulse" />
+            <div className="h-10 w-full rounded-lg bg-muted animate-pulse" />
           </div>
         </AuthShell>
       }

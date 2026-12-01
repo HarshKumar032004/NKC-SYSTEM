@@ -14,6 +14,7 @@ import {
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
@@ -131,12 +132,10 @@ export default function MaintenanceExpensesPage() {
         paymentMode: 'CASH',
         explanation: '',
       });
-      toast.success('Maintenance expense logged');
+      toast.success('Maintenance expense logged.');
     },
     onError: (err: unknown) => {
-      const apiMsg = (err as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(Array.isArray(apiMsg) ? apiMsg.join(', ') : apiMsg || 'Failed to log expense');
+      toast.error(getApiErrorMessage(err, 'Failed to log expense.'));
     },
   });
 
@@ -150,12 +149,10 @@ export default function MaintenanceExpensesPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['maintenance-expenses', activeBranchId] });
-      toast.success('Ticket marked as resolved');
+      toast.success('Ticket marked as resolved.');
     },
     onError: (err: unknown) => {
-      const apiMsg = (err as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      toast.error(apiMsg || 'Failed to resolve ticket');
+      toast.error(getApiErrorMessage(err, 'Failed to resolve ticket.'));
     },
     onSettled: () => {
       setResolvingId(null);
@@ -333,7 +330,7 @@ export default function MaintenanceExpensesPage() {
                   Cancel
                 </Button>
                 <Button type="submit" isLoading={createExpenseMutation.isPending}>
-                  Log Expense
+                  {createExpenseMutation.isPending ? 'Logging…' : 'Log Expense'}
                 </Button>
               </DialogFooter>
             </form>

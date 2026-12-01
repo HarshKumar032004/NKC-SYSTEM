@@ -3,7 +3,6 @@
 import { Suspense, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { isAxiosError } from 'axios';
 import {
   AlertCircle,
   ArrowLeft,
@@ -20,6 +19,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Loading } from '@/components/ui/loading';
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { cn } from '@/lib/utils';
 
 interface PasswordRequirement {
@@ -92,10 +92,7 @@ function ResetPasswordForm() {
       await apiClient.post('/auth/reset-password', { token, newPassword });
       setSuccess(true);
     } catch (err: unknown) {
-      const message = isAxiosError<{ message?: string }>(err)
-        ? err.response?.data?.message
-        : undefined;
-      setError(message || 'Invalid or expired reset token. Please request a new link.');
+      setError(getApiErrorMessage(err, 'Invalid or expired reset token. Please request a new link.'));
     } finally {
       setLoading(false);
     }

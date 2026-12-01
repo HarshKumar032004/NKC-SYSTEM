@@ -2,8 +2,8 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { isAxiosError } from 'axios';
 import { AlertCircle, ArrowLeft, KeyRound, Mail, MailCheck, RotateCcw } from 'lucide-react';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { AuthShell } from '@/components/auth/auth-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -41,10 +41,7 @@ export default function ForgotPasswordPage() {
       setSubmittedEmail(trimmed);
       setSuccess(true);
     } catch (err: unknown) {
-      const message = isAxiosError<{ message?: string }>(err)
-        ? err.response?.data?.message
-        : undefined;
-      setError(message || 'Unable to process your request right now. Please try again.');
+      setError(getApiErrorMessage(err, 'Unable to process your request right now. Please try again.'));
     } finally {
       setLoading(false);
     }

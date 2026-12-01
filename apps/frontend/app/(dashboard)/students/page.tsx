@@ -3,7 +3,7 @@
 import { Suspense, useCallback, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Filter, GraduationCap, Layers, Loader2, Plus, UserCheck, Users, X } from 'lucide-react';
 
 import { apiClient } from '@/lib/api/client';
@@ -12,10 +12,10 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { DataTableFilter } from '@/components/ui/data-table-filter';
-import { Loading } from '@/components/ui/loading';
 import { PageHeader } from '@/components/ui/page-header';
 import { cn } from '@/lib/utils';
 import { StudentList, type StudentListItem } from './components/student-list';
+import StudentsLoading from './loading';
 
 const FILTER_KEYS = ['search', 'status', 'batchId', 'isHosteler', 'feeStatus'] as const;
 type StudentFilterKey = (typeof FILTER_KEYS)[number];
@@ -114,6 +114,7 @@ function StudentsPageContent() {
         })
       ).data,
     enabled: !!activeBranchId,
+    staleTime: 5 * 60 * 1000,
   });
 
   const { filters, invalidKeys } = useMemo(
@@ -173,6 +174,7 @@ function StudentsPageContent() {
     getNextPageParam: (lastPage) =>
       lastPage.meta?.hasMore ? (lastPage.meta.nextCursor ?? undefined) : undefined,
     enabled: !!activeBranchId && !waitingForBatchValidation,
+    placeholderData: keepPreviousData,
   });
 
   const students = useMemo(
@@ -351,7 +353,7 @@ function StudentsPageContent() {
 
 export default function StudentsPage() {
   return (
-    <Suspense fallback={<Loading variant="page" text="Loading students…" />}>
+    <Suspense fallback={<StudentsLoading />}>
       <StudentsPageContent />
     </Suspense>
   );

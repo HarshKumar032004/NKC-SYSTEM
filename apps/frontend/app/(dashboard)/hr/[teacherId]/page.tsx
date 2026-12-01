@@ -21,6 +21,7 @@ import {
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
@@ -258,16 +259,10 @@ export default function TeacherProfilePage({
       queryClient.invalidateQueries({ queryKey: ['teacher', teacherId] });
       queryClient.invalidateQueries({ queryKey: ['teachers'] });
       setIsEditOpen(false);
-      toast.success('Teacher profile updated successfully');
+      toast.success('Teacher profile updated.');
     },
     onError: (err: unknown) => {
-      const message = (err as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(
-        Array.isArray(message)
-          ? message.join(', ')
-          : message || 'Failed to update teacher profile',
-      );
+      toast.error(getApiErrorMessage(err, 'Failed to update teacher profile.'));
     },
   });
 
@@ -540,9 +535,17 @@ export default function TeacherProfilePage({
             </CardHeader>
             <CardContent className="p-6">
               {scheduleLoading ? (
-                <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  Loading schedule…
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2" aria-busy="true" aria-label="Loading weekly schedule">
+                  {[0, 1, 2, 3].map((slot) => (
+                    <div key={slot} className="space-y-3 rounded-xl border border-border bg-muted/25 p-4">
+                      <div className="flex items-center justify-between border-b border-border/70 pb-2">
+                        <Skeleton className="h-4 w-24" />
+                        <Skeleton className="h-5 w-16 rounded-full" />
+                      </div>
+                      <Skeleton className="h-14 w-full rounded-lg" />
+                      <Skeleton className="h-14 w-full rounded-lg" />
+                    </div>
+                  ))}
                 </div>
               ) : weeklySummary.groupedDays.length === 0 ? (
                 <EmptyState
@@ -885,7 +888,7 @@ export default function TeacherProfilePage({
                 Cancel
               </Button>
               <Button type="submit" isLoading={updateTeacherMutation.isPending}>
-                Save Changes
+                {updateTeacherMutation.isPending ? 'Saving…' : 'Save Changes'}
               </Button>
             </DialogFooter>
           </form>

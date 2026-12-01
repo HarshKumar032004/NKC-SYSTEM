@@ -17,6 +17,7 @@ import { toast } from 'sonner';
 import * as z from 'zod';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -138,9 +139,7 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
       }
     },
     onError: (err: unknown) => {
-      const apiMsg = (err as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(Array.isArray(apiMsg) ? apiMsg.join(', ') : apiMsg || 'Payment processing failed');
+      toast.error(getApiErrorMessage(err, 'Payment processing failed.'));
     },
   });
 
@@ -313,7 +312,7 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
                   Cancel
                 </Button>
                 <Button type="submit" isLoading={paymentMutation.isPending}>
-                  Confirm Payment
+                  {paymentMutation.isPending ? 'Recording…' : 'Confirm Payment'}
                 </Button>
               </DialogFooter>
             </form>

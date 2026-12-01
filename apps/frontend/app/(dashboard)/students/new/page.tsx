@@ -24,6 +24,7 @@ import {
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -41,7 +42,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Loading } from '@/components/ui/loading';
+import { Skeleton } from '@/components/ui/skeleton';
 import { MultiSelect } from '@/components/ui/multi-select';
 import { PageHeader } from '@/components/ui/page-header';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -213,13 +214,12 @@ function NewStudentPageContent() {
         );
       }
 
-      toast.success('Student admitted and enrolled successfully.');
+      toast.success('Student admitted and enrolled.');
       router.push(`/students/${studentId}`);
     } catch (error: unknown) {
       console.error('Failed to create student:', error);
       setIsUploading(false);
-      const message = error instanceof Error ? error.message : undefined;
-      toast.error(message || 'Failed to create student or upload documents.');
+      toast.error(getApiErrorMessage(error, 'Failed to create student or upload documents.'));
       router.push('/students');
     }
   };
@@ -951,7 +951,17 @@ function NewStudentPageContent() {
 
 export default function NewStudentPage() {
   return (
-    <Suspense fallback={<Loading variant="page" text="Loading admission form…" />}>
+    <Suspense
+      fallback={
+        <div className="space-y-6" aria-busy="true" aria-label="Loading admission form">
+          <div className="space-y-2 border-b border-border/80 pb-5">
+            <Skeleton className="h-7 w-56" />
+            <Skeleton className="h-4 w-80 max-w-full" />
+          </div>
+          <Skeleton className="h-[460px] w-full rounded-xl" />
+        </div>
+      }
+    >
       <NewStudentPageContent />
     </Suspense>
   );

@@ -1,12 +1,23 @@
 import { QueryClient } from '@tanstack/react-query';
+import { extractApiErrorStatus } from '@/lib/api-error';
+
+function shouldRetryQuery(failureCount: number, error: unknown): boolean {
+  const status = extractApiErrorStatus(error);
+  // Never retry deterministic 4xx client or authorization errors.
+  if (status !== undefined && status >= 400 && status < 500) {
+    return false;
+  }
+  return failureCount < 1;
+}
 
 function makeQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
       queries: {
-        staleTime: 5 * 60 * 1000, // 5 minutes
-        retry: 1, // Only retry once before failing
-        refetchOnWindowFocus: false, // Don't refetch on window focus automatically
+        staleTime: 60 * 1000, // 60s — avoids redundant refetches across quick route switches
+        gcTime: 10 * 60 * 1000, // 10m — instant back/forward cache hits
+        refetchOnWindowFocus: false,
+        retry: shouldRetryQuery,
       },
     },
   });

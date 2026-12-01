@@ -21,6 +21,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { getApiErrorMessage } from '@/lib/api-error';
 
 import { apiClient } from '@/lib/api/client';
 import { useAuthStore } from '@/store/auth-store';
@@ -79,9 +80,7 @@ export default function SettingsPage() {
       toast.info('Scan the QR code in your authenticator app and confirm with a 6-digit code.');
     },
     onError: (err: unknown) => {
-      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      toast.error(msg || 'Failed to initiate MFA setup');
+      toast.error(getApiErrorMessage(err, 'Unable to start two-factor authentication setup.'));
     },
   });
 
@@ -90,12 +89,10 @@ export default function SettingsPage() {
       (await apiClient.post<{ success: boolean }>('/auth/mfa/confirm-setup', { token })).data,
     onSuccess: () => {
       setMfaConfirmed(true);
-      toast.success('Two-factor authentication verified and enabled');
+      toast.success('Two-factor authentication verified and enabled.');
     },
     onError: (err: unknown) => {
-      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      toast.error(msg || 'Invalid 6-digit verification code');
+      toast.error(getApiErrorMessage(err, 'Invalid 6-digit verification code.'));
     },
   });
 
@@ -104,16 +101,14 @@ export default function SettingsPage() {
       (await apiClient.post<{ success: boolean; message?: string }>('/auth/change-password', payload))
         .data,
     onSuccess: (data) => {
-      toast.success(data.message || 'Password updated successfully');
+      toast.success(data.message || 'Password updated.');
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
     },
     onError: (err: unknown) => {
-      const msg = (err as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
       toast.error(
-        Array.isArray(msg) ? msg.join(', ') : msg || 'Unable to change password. Check current password.',
+        getApiErrorMessage(err, 'Unable to change password. Check your current password and try again.')
       );
     },
   });
@@ -165,13 +160,18 @@ export default function SettingsPage() {
 
   const email = user?.email ?? 'staff@nkcinstitute.in';
   const initials = email.charAt(0).toUpperCase();
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const canManageTemplates = user?.role === 'SUPER_ADMIN' || user?.role === 'BRANCH_ADMIN';
 
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Account & Security Settings"
-        description="Manage personal authentication security, two-factor enrollment, workspace appearance, and notification preferences."
+        description={
+          isSuperAdmin
+            ? 'Manage personal authentication security, Super Admin two-factor enrollment, workspace appearance, and notification preferences.'
+            : 'Manage your password, workspace appearance, and notification preferences.'
+        }
       >
         {canManageTemplates && (
           <Button variant="outline" size="sm" asChild>
@@ -293,10 +293,12 @@ export default function SettingsPage() {
           )}
         </div>
 
-        {/* Right Column: Two-Factor Authentication & Change Password */}
+        {/* Right Column: Security & Password */}
         <div className="space-y-6 lg:col-span-7">
-          {/* Two-Factor Authentication Card */}
-          <Card>
+          {isSuperAdmin && (
+            <>
+              {/* Super Admin Two-Factor Authentication Card */}
+              <Card>
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2 text-base">
@@ -378,7 +380,7 @@ export default function SettingsPage() {
                             disabled={confirmMfaMutation.isPending}
                           />
                           <Button type="submit" isLoading={confirmMfaMutation.isPending}>
-                            Verify &amp; Enable 2FA
+                            {confirmMfaMutation.isPending ? 'Verifying…' : 'Verify & Enable 2FA'}
                           </Button>
                         </div>
                       </form>
@@ -441,12 +443,14 @@ export default function SettingsPage() {
                     isLoading={setupMfaMutation.isPending}
                   >
                     <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                    Setup / Rotate 2FA
+                    {setupMfaMutation.isPending ? 'Preparing 2FA…' : 'Setup / Rotate 2FA'}
                   </Button>
                 </div>
               )}
             </CardContent>
           </Card>
+            </>
+          )}
 
           {/* Change Password Card */}
           <Card>
@@ -561,7 +565,7 @@ export default function SettingsPage() {
 
                 <div className="flex justify-end border-t border-border pt-3">
                   <Button type="submit" isLoading={changePasswordMutation.isPending}>
-                    Update Password
+                    {changePasswordMutation.isPending ? 'Updating Password…' : 'Update Password'}
                   </Button>
                 </div>
               </form>

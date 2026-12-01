@@ -28,6 +28,7 @@ import {
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { useAuthStore } from '@/store/auth-store';
 import { useTheme } from '@/components/theme/theme-provider';
 import { Badge } from '@/components/ui/badge';
@@ -202,9 +203,7 @@ export default function ExamResultsPage() {
       );
       window.open(data.url, '_blank', 'noopener,noreferrer');
     } catch (err: unknown) {
-      const apiMsg = (err as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      toast.error(apiMsg || 'Failed to generate report card');
+      toast.error(getApiErrorMessage(err, 'Failed to generate report card.'));
     } finally {
       setDownloadingId(null);
     }

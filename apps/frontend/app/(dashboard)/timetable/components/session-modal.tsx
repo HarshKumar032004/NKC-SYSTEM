@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import * as z from 'zod';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { useAuthStore } from '@/store/auth-store';
 import { Button } from '@/components/ui/button';
 import {
@@ -116,6 +117,7 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
       (await apiClient.get<BatchOption[]>('/operations/batches', { params: { branchId: activeBranchId } }))
         .data,
     enabled: !!activeBranchId,
+    staleTime: 5 * 60 * 1000,
   });
 
   const { data: teachers = [] } = useQuery<TeacherOption[]>({
@@ -124,12 +126,14 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
       (await apiClient.get<TeacherOption[]>('/hr/teachers', { params: { branchId: activeBranchId } }))
         .data,
     enabled: !!activeBranchId,
+    staleTime: 5 * 60 * 1000,
   });
 
   const { data: rooms = [] } = useQuery<RoomOption[]>({
     queryKey: ['rooms', activeBranchId],
     queryFn: async () => (await apiClient.get<RoomOption[]>('/operations/rooms')).data,
     enabled: !!activeBranchId,
+    staleTime: 5 * 60 * 1000,
   });
 
   const form = useForm<SessionFormValues>({
@@ -176,18 +180,14 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
       return apiClient.post('/timetable', data);
     },
     onSuccess: () => {
-      toast.success(session ? 'Timetable session updated' : 'Timetable session created');
+      toast.success(session ? 'Timetable session updated.' : 'Timetable session created.');
       queryClient.invalidateQueries({ queryKey: ['timetable-sessions'] });
       onClose();
     },
     onError: (err: unknown) => {
-      const apiMsg = (err as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      if (apiMsg) {
-        setConflictError(Array.isArray(apiMsg) ? apiMsg[0] : apiMsg);
-      } else {
-        setConflictError('An unexpected error occurred while saving the schedule.');
-      }
+      setConflictError(
+        getApiErrorMessage(err, 'Unable to save the schedule right now. Please try again.')
+      );
     },
   });
 
@@ -197,14 +197,13 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
       return apiClient.delete(`/timetable/${session.id}`);
     },
     onSuccess: () => {
-      toast.success('Timetable session deleted');
+      toast.success('Timetable session deleted.');
       queryClient.invalidateQueries({ queryKey: ['timetable-sessions'] });
       setConfirmingDelete(false);
       onClose();
     },
     onError: (err: unknown) => {
-      const apiMsg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
-      toast.error(apiMsg || 'Failed to delete session');
+      toast.error(getApiErrorMessage(err, 'Failed to delete session.'));
       setConfirmingDelete(false);
     },
   });
@@ -426,7 +425,7 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
                     onClick={() => deleteMutation.mutate()}
                     isLoading={deleteMutation.isPending}
                   >
-                    Confirm Delete
+                    {deleteMutation.isPending ? 'Deleting…' : 'Confirm Delete'}
                   </Button>
                 </div>
               </div>
@@ -453,7 +452,7 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
                   Cancel
                 </Button>
                 <Button type="submit" isLoading={saveMutation.isPending}>
-                  Save Session
+                  {saveMutation.isPending ? 'Saving…' : 'Save Session'}
                 </Button>
               </div>
             </div>

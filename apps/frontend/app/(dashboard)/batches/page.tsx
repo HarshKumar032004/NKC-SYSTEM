@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
   BookOpen,
@@ -21,6 +21,7 @@ import { toast } from 'sonner';
 import { z } from 'zod';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -127,6 +128,8 @@ export default function BatchesPage() {
       return res.data;
     },
     enabled: !!activeBranchId,
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
   });
 
   const { data: courses = [] } = useQuery<CourseRecord[]>({
@@ -136,6 +139,7 @@ export default function BatchesPage() {
       return res.data;
     },
     enabled: !!activeBranchId,
+    staleTime: 5 * 60 * 1000,
   });
 
   const createMutation = useMutation({
@@ -144,12 +148,10 @@ export default function BatchesPage() {
       queryClient.invalidateQueries({ queryKey: ['batches'] });
       setIsCreateOpen(false);
       createForm.reset();
-      toast.success('Batch created successfully');
+      toast.success('Batch created.');
     },
     onError: (error: unknown) => {
-      const msg = (error as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(Array.isArray(msg) ? msg.join(', ') : msg || 'Failed to create batch.');
+      toast.error(getApiErrorMessage(error, 'Failed to create batch.'));
     },
   });
 
@@ -161,14 +163,12 @@ export default function BatchesPage() {
       const added = (res.data as { added?: number })?.added ?? 0;
       toast.success(
         added > 0
-          ? `Initialized ${added} standard academic batches`
-          : 'All standard batches are already present',
+          ? `Initialized ${added} standard academic batches.`
+          : 'All standard batches are already present.',
       );
     },
     onError: (error: unknown) => {
-      const msg = (error as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      toast.error(msg || 'Failed to initialize standard batches.');
+      toast.error(getApiErrorMessage(error, 'Failed to initialize standard batches.'));
     },
   });
 
@@ -178,12 +178,10 @@ export default function BatchesPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['batches'] });
       setIsEditOpen(false);
-      toast.success('Batch updated successfully');
+      toast.success('Batch updated.');
     },
     onError: (error: unknown) => {
-      const msg = (error as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(Array.isArray(msg) ? msg.join(', ') : msg || 'Failed to update batch.');
+      toast.error(getApiErrorMessage(error, 'Failed to update batch.'));
     },
   });
 
@@ -192,12 +190,10 @@ export default function BatchesPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['batches'] });
       setIsDeleteOpen(false);
-      toast.success('Batch deleted successfully');
+      toast.success('Batch deleted.');
     },
     onError: (error: unknown) => {
-      const msg = (error as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(Array.isArray(msg) ? msg.join(', ') : msg || 'Failed to delete batch.');
+      toast.error(getApiErrorMessage(error, 'Failed to delete batch.'));
     },
   });
 
@@ -636,7 +632,7 @@ export default function BatchesPage() {
                   Cancel
                 </Button>
                 <Button type="submit" isLoading={createMutation.isPending}>
-                  Save Batch
+                  {createMutation.isPending ? 'Saving…' : 'Save Batch'}
                 </Button>
               </DialogFooter>
             </form>
@@ -747,7 +743,7 @@ export default function BatchesPage() {
                   Cancel
                 </Button>
                 <Button type="submit" isLoading={updateMutation.isPending}>
-                  Save Changes
+                  {updateMutation.isPending ? 'Saving…' : 'Save Changes'}
                 </Button>
               </DialogFooter>
             </form>
@@ -777,7 +773,7 @@ export default function BatchesPage() {
               }}
               isLoading={deleteMutation.isPending}
             >
-              Delete Batch
+              {deleteMutation.isPending ? 'Deleting…' : 'Delete Batch'}
             </Button>
           </DialogFooter>
         </DialogContent>

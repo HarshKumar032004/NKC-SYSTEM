@@ -5,7 +5,6 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { DragDropContext, Droppable, Draggable, type DropResult } from '@hello-pangea/dnd';
-import { isAxiosError } from 'axios';
 import { format } from 'date-fns';
 import {
   BarChart3,
@@ -29,6 +28,7 @@ import {
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge, StatusBadge } from '@/components/ui/badge';
@@ -173,6 +173,7 @@ export default function AdmissionsCRMPage() {
   const [searchInput, setSearchInput] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [sourceFilter, setSourceFilter] = useState('ALL');
+  const [pendingLeadIds, setPendingLeadIds] = useState<Record<string, boolean>>({});
 
   const queryFilters = useMemo(() => {
     const next: Record<string, string> = {};
@@ -250,37 +251,56 @@ export default function AdmissionsCRMPage() {
       await apiClient.patch(`/admissions/leads/${id}/status`, { status });
     },
     onMutate: async (newLeadStatus) => {
-      await queryClient.cancelQueries({ queryKey: ['leads', activeBranchId, queryFilters] });
-      const previousLeads = queryClient.getQueryData<LeadRecord[]>([
-        'leads',
-        activeBranchId,
-        queryFilters,
-      ]);
+      setPendingLeadIds((prev) => ({ ...prev, [newLeadStatus.id]: true }));
+      await queryClient.cancelQueries({ queryKey: ['leads'] });
 
-      queryClient.setQueryData<LeadRecord[]>(
-        ['leads', activeBranchId, queryFilters],
+      const previousQueries = queryClient.getQueriesData<LeadRecord[]>({
+        queryKey: ['leads'],
+      });
+      const movedLead = previousQueries
+        .flatMap(([, entries]) => entries ?? [])
+        .find((lead) => lead.id === newLeadStatus.id);
+
+      const optimisticUpdatedAt = new Date().toISOString();
+      queryClient.setQueriesData<LeadRecord[]>(
+        { queryKey: ['leads'] },
         (old) =>
           old?.map((lead) =>
-            lead.id === newLeadStatus.id ? { ...lead, status: newLeadStatus.status } : lead
-          ) ?? []
+            lead.id === newLeadStatus.id
+              ? { ...lead, status: newLeadStatus.status, updatedAt: optimisticUpdatedAt }
+              : lead
+          )
       );
 
-      return { previousLeads };
+      return {
+        previousQueries,
+        leadName: movedLead?.name ?? 'Lead',
+      };
     },
     onError: (err: unknown, _newLeadStatus, context) => {
-      if (context?.previousLeads) {
-        queryClient.setQueryData(
-          ['leads', activeBranchId, queryFilters],
-          context.previousLeads
-        );
+      if (context?.previousQueries) {
+        for (const [key, data] of context.previousQueries) {
+          queryClient.setQueryData(key, data);
+        }
       }
-      const message = isAxiosError<{ message?: string }>(err)
-        ? err.response?.data?.message
-        : undefined;
-      toast.error(message || 'Unable to move lead to that stage.');
+      toast.error(
+        `Could not move lead: ${getApiErrorMessage(err, 'Unable to update stage right now.')}`
+      );
     },
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ['leads', activeBranchId] });
+    onSuccess: (_data, variables, context) => {
+      const stageTitle = COLUMN_TITLE_MAP.get(variables.status) ?? variables.status;
+      const leadName = context?.leadName ?? 'Lead';
+      toast.success(`Moved ${leadName} to ${stageTitle}.`);
+    },
+    onSettled: (_data, _error, variables) => {
+      setPendingLeadIds((prev) => {
+        const next = { ...prev };
+        delete next[variables.id];
+        return next;
+      });
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard-kpis'] });
+      queryClient.invalidateQueries({ queryKey: ['reports', 'kpis'] });
     },
   });
 
@@ -297,13 +317,10 @@ export default function AdmissionsCRMPage() {
       queryClient.invalidateQueries({ queryKey: ['leads', activeBranchId] });
       setIsNewLeadOpen(false);
       setNewLead({ name: '', phone: '', email: '', source: '' });
-      toast.success('Lead created successfully.');
+      toast.success('Lead created.');
     },
     onError: (error: unknown) => {
-      const message = isAxiosError<{ message?: string }>(error)
-        ? error.response?.data?.message
-        : undefined;
-      toast.error(message || 'Failed to create lead. Please check the inputs.');
+      toast.error(getApiErrorMessage(error, 'Failed to create lead. Please check the inputs.'));
     },
   });
 
@@ -321,10 +338,7 @@ export default function AdmissionsCRMPage() {
       toast.success('Follow-up note logged.');
     },
     onError: (error: unknown) => {
-      const message = isAxiosError<{ message?: string }>(error)
-        ? error.response?.data?.message
-        : undefined;
-      toast.error(message || 'Failed to log follow-up note.');
+      toast.error(getApiErrorMessage(error, 'Failed to log follow-up note.'));
     },
   });
 
@@ -498,7 +512,7 @@ export default function AdmissionsCRMPage() {
                   disabled={!newLead.name.trim() || !newLead.phone.trim() || createLeadMutation.isPending}
                   isLoading={createLeadMutation.isPending}
                 >
-                  Create Lead
+                  {createLeadMutation.isPending ? 'Creating Lead…' : 'Create Lead'}
                 </Button>
               </DialogFooter>
             </DialogContent>
@@ -707,7 +721,40 @@ export default function AdmissionsCRMPage() {
                           )}
                         </TableCell>
                         <TableCell>
-                          <StatusBadge status={lead.status} />
+                          <div className="flex flex-wrap items-center gap-2">
+                            <StatusBadge status={lead.status} />
+                            {lead.status !== 'CONVERTED' && (
+                              <Select
+                                value={lead.status}
+                                disabled={Boolean(pendingLeadIds[lead.id])}
+                                onValueChange={(nextStatus) => {
+                                  if (nextStatus !== lead.status) {
+                                    updateStatusMutation.mutate({ id: lead.id, status: nextStatus });
+                                  }
+                                }}
+                              >
+                                <SelectTrigger
+                                  aria-label={`Change stage for ${lead.name}`}
+                                  className="h-7 w-[140px] text-xs"
+                                >
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {STATUS_COLUMNS.map((col) => (
+                                    <SelectItem key={col.id} value={col.id}>
+                                      {col.title}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            )}
+                            {pendingLeadIds[lead.id] && (
+                              <Loader2
+                                className="h-3.5 w-3.5 animate-spin text-primary"
+                                aria-label={`Syncing stage for ${lead.name}`}
+                              />
+                            )}
+                          </div>
                         </TableCell>
                         <TableCell>
                           <div className="max-w-[14rem]">
@@ -845,6 +892,15 @@ export default function AdmissionsCRMPage() {
                                         </div>
 
                                         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                                          {pendingLeadIds[lead.id] && (
+                                            <Badge
+                                              variant="outline"
+                                              className="gap-1 border-primary/30 bg-primary-subtle/60 text-[10px] text-primary"
+                                            >
+                                              <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+                                              Syncing
+                                            </Badge>
+                                          )}
                                           {lead.source && (
                                             <Badge variant="outline" className="text-[10px]">
                                               {lead.source}
@@ -1027,7 +1083,7 @@ export default function AdmissionsCRMPage() {
                   }
                 >
                   <MessageSquarePlus className="h-4 w-4" aria-hidden="true" />
-                  Save Follow-up
+                  {logFollowUpMutation.isPending ? 'Saving Follow-up…' : 'Save Follow-up'}
                 </Button>
               </div>
             </DialogFooter>

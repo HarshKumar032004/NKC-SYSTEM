@@ -7,6 +7,7 @@ import { apiClient } from '@/lib/api/client';
 import { useAuthStore } from '@/store/auth-store';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   Command,
   CommandEmpty,
@@ -196,6 +197,7 @@ export function BatchSearchCombobox({
         })
       ).data,
     enabled: !!activeBranchId,
+    staleTime: 5 * 60 * 1000,
   });
 
   const selectedBatch = batches.find((b) => b.id === value);
@@ -223,9 +225,10 @@ export function BatchSearchCombobox({
           <CommandInput placeholder="Filter batches..." />
           <CommandList>
             {isFetching && batches.length === 0 ? (
-              <div className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
-                <Loader2 className="h-4 w-4 animate-spin text-primary" aria-hidden="true" />
-                Loading batches...
+              <div className="space-y-1.5 p-2" aria-busy="true" aria-label="Loading batches">
+                <Skeleton className="h-7 w-full rounded-md" />
+                <Skeleton className="h-7 w-full rounded-md" />
+                <Skeleton className="h-7 w-4/5 rounded-md" />
               </div>
             ) : (
               <>

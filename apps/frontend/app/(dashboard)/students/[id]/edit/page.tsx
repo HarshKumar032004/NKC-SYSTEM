@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
-import { isAxiosError } from 'axios';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { Controller, useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import type { z } from 'zod';
@@ -138,7 +138,7 @@ export default function EditStudentPage() {
       })
       .catch((err) => {
         console.error(err);
-        toast.error('Failed to load student details.');
+        toast.error(getApiErrorMessage(err, 'Failed to load student details.'));
         setIsLoading(false);
       });
   }, [id, form]);
@@ -186,16 +186,12 @@ export default function EditStudentPage() {
 
       await apiClient.patch(`/students/${id}`, payload);
       await queryClient.invalidateQueries({ queryKey: ['student', id] });
-      toast.success('Student details updated successfully.');
+      toast.success('Student details updated.');
       router.push(`/students/${id}`);
     } catch (error: unknown) {
       console.error('Failed to update student:', error);
       setIsUploading(false);
-      const raw = isAxiosError<{ message?: string | string[] }>(error)
-        ? error.response?.data?.message
-        : undefined;
-      const msg = Array.isArray(raw) ? raw[0] : raw;
-      toast.error(msg || 'Failed to update student. Please check inputs.');
+      toast.error(getApiErrorMessage(error, 'Failed to update student. Please check inputs.'));
     }
   };
 

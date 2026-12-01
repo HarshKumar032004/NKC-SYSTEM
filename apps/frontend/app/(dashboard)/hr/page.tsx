@@ -21,6 +21,7 @@ import {
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
@@ -137,14 +138,10 @@ export default function TeacherDirectoryPage() {
       setIsOpen(false);
       setShowPassword(false);
       setFormData(DEFAULT_FORM_DATA);
-      toast.success('Teacher created successfully');
+      toast.success('Teacher created.');
     },
     onError: (error: unknown) => {
-      const msg = (error as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(
-        Array.isArray(msg) ? msg.join(', ') : msg || 'Failed to create teacher. Please check inputs.',
-      );
+      toast.error(getApiErrorMessage(error, 'Failed to create teacher. Please check inputs.'));
     },
   });
 
@@ -422,7 +419,7 @@ export default function TeacherDirectoryPage() {
                       Cancel
                     </Button>
                     <Button type="submit" isLoading={createMutation.isPending}>
-                      Create Teacher
+                      {createMutation.isPending ? 'Creating…' : 'Create Teacher'}
                     </Button>
                   </DialogFooter>
                 </form>

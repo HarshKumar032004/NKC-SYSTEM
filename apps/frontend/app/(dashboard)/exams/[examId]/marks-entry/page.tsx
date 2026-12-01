@@ -14,6 +14,7 @@ import { AlertCircle, ArrowLeft, BookOpen, CheckCircle2, Keyboard, Save, Users }
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import {
@@ -252,13 +253,11 @@ export default function MarksEntryPage() {
       }
     },
     onSuccess: () => {
-      toast.success('Marks saved successfully');
+      toast.success('Marks saved.');
       router.push('/exams');
     },
     onError: (err: unknown) => {
-      const apiMsg = (err as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      toast.error(apiMsg ?? 'Failed to save marks. Please try again.');
+      toast.error(getApiErrorMessage(err, 'Failed to save marks. Please try again.'));
     },
   });
 
@@ -314,8 +313,8 @@ export default function MarksEntryPage() {
           disabled={isPageLoading || enrollments.length === 0 || subjects.length === 0}
           aria-label="Save marks"
         >
-          <Save className="h-3.5 w-3.5" aria-hidden="true" />
-          Save Marks
+          {!saveMutation.isPending && <Save className="h-3.5 w-3.5" aria-hidden="true" />}
+          {saveMutation.isPending ? 'Saving Marks…' : 'Save Marks'}
         </Button>
       </PageHeader>
 

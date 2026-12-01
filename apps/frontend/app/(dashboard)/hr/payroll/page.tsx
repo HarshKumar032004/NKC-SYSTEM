@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { format } from 'date-fns';
 import {
   ArrowLeft,
@@ -20,6 +20,7 @@ import {
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
@@ -139,6 +140,7 @@ export default function PayrollProcessingPage() {
       return data;
     },
     enabled: !!activeBranchId && canManageHR,
+    placeholderData: keepPreviousData,
   });
 
   const generateMutation = useMutation({
@@ -151,12 +153,10 @@ export default function PayrollProcessingPage() {
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['teachers-payroll'] });
-      toast.success(data.message || 'Monthly payroll drafts generated');
+      toast.success(data.message || 'Monthly payroll drafts generated.');
     },
     onError: (err: unknown) => {
-      const apiMsg = (err as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      toast.error(apiMsg || 'Failed to generate payroll');
+      toast.error(getApiErrorMessage(err, 'Failed to generate payroll.'));
     },
   });
 
@@ -174,13 +174,11 @@ export default function PayrollProcessingPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['teachers-payroll'] });
       queryClient.invalidateQueries({ queryKey: ['teacher'] });
-      toast.success('Payroll record updated');
+      toast.success('Payroll record updated.');
       setEditingEntry(null);
     },
     onError: (err: unknown) => {
-      const apiMsg = (err as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      toast.error(apiMsg || 'Failed to update payroll record');
+      toast.error(getApiErrorMessage(err, 'Failed to update payroll record.'));
     },
     onSettled: () => {
       setMarkingId(null);
@@ -347,7 +345,7 @@ export default function PayrollProcessingPage() {
             isLoading={generateMutation.isPending}
           >
             {!generateMutation.isPending && <Play className="h-3.5 w-3.5" aria-hidden="true" />}
-            Generate Payroll
+            {generateMutation.isPending ? 'Generating…' : 'Generate Payroll'}
           </Button>
         </div>
       </PageHeader>
@@ -724,7 +722,7 @@ export default function PayrollProcessingPage() {
                   Cancel
                 </Button>
                 <Button type="submit" isLoading={updatePayrollMutation.isPending}>
-                  Save Adjustment
+                  {updatePayrollMutation.isPending ? 'Saving…' : 'Save Adjustment'}
                 </Button>
               </DialogFooter>
             </form>

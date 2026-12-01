@@ -8,6 +8,7 @@ import { ArrowLeft, Calendar, CheckCheck, Keyboard, Send } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -141,10 +142,7 @@ export default function RapidFireAttendancePage() {
       router.push('/attendance');
     },
     onError: (err: unknown) => {
-      const message =
-        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
-        'Failed to save attendance';
-      toast.error(message);
+      toast.error(getApiErrorMessage(err, 'Failed to save attendance.'));
     },
   });
 
@@ -322,8 +320,8 @@ export default function RapidFireAttendancePage() {
               isLoading={saveMutation.isPending}
               disabled={enrollmentsLoading || enrollments.length === 0}
             >
-              <Send className="h-3.5 w-3.5" aria-hidden="true" />
-              Save &amp; Broadcast
+              {!saveMutation.isPending && <Send className="h-3.5 w-3.5" aria-hidden="true" />}
+              {saveMutation.isPending ? 'Saving…' : 'Save & Broadcast'}
             </Button>
           </div>
         </div>

@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { format } from 'date-fns';
 import {
   Building2,
@@ -21,6 +21,7 @@ import {
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge, StatusBadge } from '@/components/ui/badge';
@@ -128,6 +129,7 @@ export default function StaffPage() {
       return data;
     },
     enabled: !!activeBranchId,
+    placeholderData: keepPreviousData,
   });
 
   const { data: roles = [] } = useQuery<RoleOption[]>({
@@ -136,6 +138,7 @@ export default function StaffPage() {
       const { data } = await apiClient.get<RoleOption[]>('/users/roles');
       return data;
     },
+    staleTime: 5 * 60 * 1000,
   });
 
   const createMutation = useMutation({
@@ -147,14 +150,10 @@ export default function StaffPage() {
       setIsOpen(false);
       setShowPassword(false);
       setFormData({ email: '', password: '', roleId: '' });
-      toast.success('Staff account created successfully');
+      toast.success('Staff account created.');
     },
     onError: (err: unknown) => {
-      const apiMsg = (err as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(
-        Array.isArray(apiMsg) ? apiMsg.join(', ') : apiMsg || 'Failed to create staff account',
-      );
+      toast.error(getApiErrorMessage(err, 'Failed to create staff account.'));
     },
   });
 
@@ -164,12 +163,10 @@ export default function StaffPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['staff-users'] });
-      toast.success('Account access status updated');
+      toast.success('Account access status updated.');
     },
     onError: (err: unknown) => {
-      const apiMsg = (err as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      toast.error(apiMsg || 'Failed to update account status');
+      toast.error(getApiErrorMessage(err, 'Failed to update account status.'));
     },
     onSettled: () => {
       setTogglingId(null);
@@ -356,7 +353,7 @@ export default function StaffPage() {
                   Cancel
                 </Button>
                 <Button type="submit" isLoading={createMutation.isPending}>
-                  Create Account
+                  {createMutation.isPending ? 'Creating…' : 'Create Account'}
                 </Button>
               </DialogFooter>
             </form>

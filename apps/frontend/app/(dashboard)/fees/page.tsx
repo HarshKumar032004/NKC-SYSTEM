@@ -801,7 +801,7 @@ export default function FeesGlobalLedgerPage() {
                               Cancel
                             </Button>
                             <Button type="submit" isLoading={createStructureMutation.isPending}>
-                              Create Structure
+                              {createStructureMutation.isPending ? 'Creating…' : 'Create Structure'}
                             </Button>
                           </DialogFooter>
                         </form>

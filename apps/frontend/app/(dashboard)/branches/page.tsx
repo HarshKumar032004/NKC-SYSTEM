@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { CreateBranchSchema, UpdateBranchSchema } from '@nkc/shared-types';
 import {
@@ -26,6 +26,7 @@ import { toast } from 'sonner';
 import type { z } from 'zod';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -105,6 +106,8 @@ export default function BranchesPage() {
       const res = await apiClient.get<BranchRecord[]>('/branches');
       return res.data;
     },
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
   });
 
   const createForm = useForm<CreateBranchInput, unknown, CreateBranchOutput>({
@@ -149,12 +152,10 @@ export default function BranchesPage() {
       queryClient.invalidateQueries({ queryKey: ['branches'] });
       setIsCreateOpen(false);
       createForm.reset();
-      toast.success('Branch created successfully');
+      toast.success('Branch created.');
     },
     onError: (error: unknown) => {
-      const apiMsg = (error as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(Array.isArray(apiMsg) ? apiMsg.join(', ') : apiMsg || 'Failed to create branch.');
+      toast.error(getApiErrorMessage(error, 'Failed to create branch.'));
     },
   });
 
@@ -164,12 +165,10 @@ export default function BranchesPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['branches'] });
       setIsEditOpen(false);
-      toast.success('Branch updated successfully');
+      toast.success('Branch updated.');
     },
     onError: (error: unknown) => {
-      const apiMsg = (error as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(Array.isArray(apiMsg) ? apiMsg.join(', ') : apiMsg || 'Failed to update branch.');
+      toast.error(getApiErrorMessage(error, 'Failed to update branch.'));
     },
   });
 
@@ -178,14 +177,10 @@ export default function BranchesPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['branches'] });
       setIsDeleteOpen(false);
-      toast.success('Branch deactivated successfully');
+      toast.success('Branch deactivated.');
     },
     onError: (error: unknown) => {
-      const apiMsg = (error as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(
-        Array.isArray(apiMsg) ? apiMsg.join(', ') : apiMsg || 'Failed to deactivate branch.',
-      );
+      toast.error(getApiErrorMessage(error, 'Failed to deactivate branch.'));
     },
   });
 
@@ -761,7 +756,7 @@ export default function BranchesPage() {
                   Cancel
                 </Button>
                 <Button type="submit" isLoading={createMutation.isPending}>
-                  Save Branch
+                  {createMutation.isPending ? 'Saving…' : 'Save Branch'}
                 </Button>
               </DialogFooter>
             </form>
@@ -968,7 +963,7 @@ export default function BranchesPage() {
                   Cancel
                 </Button>
                 <Button type="submit" isLoading={updateMutation.isPending}>
-                  Save Changes
+                  {updateMutation.isPending ? 'Saving…' : 'Save Changes'}
                 </Button>
               </DialogFooter>
             </form>
@@ -999,7 +994,7 @@ export default function BranchesPage() {
               }}
               isLoading={deleteMutation.isPending}
             >
-              Deactivate Branch
+              {deleteMutation.isPending ? 'Deactivating…' : 'Deactivate Branch'}
             </Button>
           </DialogFooter>
         </DialogContent>

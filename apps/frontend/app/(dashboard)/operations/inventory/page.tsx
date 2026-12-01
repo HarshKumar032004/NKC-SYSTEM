@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   Boxes,
@@ -17,6 +17,7 @@ import {
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAuthStore } from '@/store/auth-store';
 import { StudentSearchCombobox } from '@/components/operations/entity-combobox';
@@ -125,6 +126,7 @@ export default function InventoryDashboardPage() {
       return data;
     },
     enabled: !!activeBranchId,
+    placeholderData: keepPreviousData,
   });
 
   const issueMutation = useMutation({
@@ -144,14 +146,10 @@ export default function InventoryDashboardPage() {
       setStudentId('');
       setIssueQuantity(1);
       setIssueRemarks('');
-      toast.success('Material issued to student successfully');
+      toast.success('Material issued to student.');
     },
     onError: (err: unknown) => {
-      const message = (err as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(
-        Array.isArray(message) ? message.join(', ') : message || 'Failed to issue material',
-      );
+      toast.error(getApiErrorMessage(err, 'Failed to issue material.'));
     },
   });
 
@@ -166,14 +164,10 @@ export default function InventoryDashboardPage() {
       setRestockItemId('');
       setRestockQty(10);
       setRestockRemarks('');
-      toast.success('Stock replenished successfully');
+      toast.success('Stock replenished.');
     },
     onError: (err: unknown) => {
-      const message = (err as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(
-        Array.isArray(message) ? message.join(', ') : message || 'Failed to replenish stock',
-      );
+      toast.error(getApiErrorMessage(err, 'Failed to replenish stock.'));
     },
   });
 
@@ -185,7 +179,7 @@ export default function InventoryDashboardPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['inventory', activeBranchId] });
       setAddModalOpen(false);
-      toast.success('Inventory item created successfully');
+      toast.success('Inventory item created.');
       setNewItemData({
         name: '',
         category: 'BOOK',
@@ -196,11 +190,7 @@ export default function InventoryDashboardPage() {
       });
     },
     onError: (err: unknown) => {
-      const message = (err as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(
-        Array.isArray(message) ? message.join(', ') : message || 'Failed to add inventory item',
-      );
+      toast.error(getApiErrorMessage(err, 'Failed to add inventory item.'));
     },
   });
 
@@ -652,7 +642,7 @@ export default function InventoryDashboardPage() {
                 isLoading={issueMutation.isPending}
               >
                 {!issueMutation.isPending && <Send className="h-3.5 w-3.5" aria-hidden="true" />}
-                Confirm Issue
+                {issueMutation.isPending ? 'Issuing…' : 'Confirm Issue'}
               </Button>
             </DialogFooter>
           </form>
@@ -722,7 +712,7 @@ export default function InventoryDashboardPage() {
                 Cancel
               </Button>
               <Button type="submit" isLoading={restockMutation.isPending}>
-                Add Stock
+                {restockMutation.isPending ? 'Adding Stock…' : 'Add Stock'}
               </Button>
             </DialogFooter>
           </form>
@@ -864,7 +854,7 @@ export default function InventoryDashboardPage() {
                 Cancel
               </Button>
               <Button type="submit" isLoading={addMutation.isPending}>
-                Create Item
+                {addMutation.isPending ? 'Creating…' : 'Create Item'}
               </Button>
             </DialogFooter>
           </form>

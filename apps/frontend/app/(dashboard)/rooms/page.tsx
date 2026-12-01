@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
   Archive,
@@ -19,6 +19,7 @@ import { toast } from 'sonner';
 import { z } from 'zod';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -92,6 +93,8 @@ export default function RoomsPage() {
       return res.data;
     },
     enabled: !!activeBranchId,
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
   });
 
   const createMutation = useMutation({
@@ -100,12 +103,10 @@ export default function RoomsPage() {
       queryClient.invalidateQueries({ queryKey: ['rooms'] });
       setIsCreateOpen(false);
       createForm.reset();
-      toast.success('Classroom created successfully');
+      toast.success('Classroom created.');
     },
     onError: (error: unknown) => {
-      const msg = (error as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(Array.isArray(msg) ? msg.join(', ') : msg || 'Failed to create room.');
+      toast.error(getApiErrorMessage(error, 'Failed to create room.'));
     },
   });
 
@@ -115,12 +116,10 @@ export default function RoomsPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rooms'] });
       setIsEditOpen(false);
-      toast.success('Classroom updated successfully');
+      toast.success('Classroom updated.');
     },
     onError: (error: unknown) => {
-      const msg = (error as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(Array.isArray(msg) ? msg.join(', ') : msg || 'Failed to update room.');
+      toast.error(getApiErrorMessage(error, 'Failed to update room.'));
     },
   });
 
@@ -129,12 +128,10 @@ export default function RoomsPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rooms'] });
       setIsDeleteOpen(false);
-      toast.success('Classroom archived successfully');
+      toast.success('Classroom archived.');
     },
     onError: (error: unknown) => {
-      const msg = (error as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(Array.isArray(msg) ? msg.join(', ') : msg || 'Failed to archive room.');
+      toast.error(getApiErrorMessage(error, 'Failed to archive room.'));
     },
   });
 
@@ -468,7 +465,7 @@ export default function RoomsPage() {
                   Cancel
                 </Button>
                 <Button type="submit" isLoading={createMutation.isPending}>
-                  Save Room
+                  {createMutation.isPending ? 'Saving…' : 'Save Room'}
                 </Button>
               </DialogFooter>
             </form>
@@ -527,7 +524,7 @@ export default function RoomsPage() {
                   Cancel
                 </Button>
                 <Button type="submit" isLoading={updateMutation.isPending}>
-                  Save Changes
+                  {updateMutation.isPending ? 'Saving…' : 'Save Changes'}
                 </Button>
               </DialogFooter>
             </form>
@@ -558,7 +555,7 @@ export default function RoomsPage() {
               }}
               isLoading={deleteMutation.isPending}
             >
-              Archive Room
+              {deleteMutation.isPending ? 'Archiving…' : 'Archive Room'}
             </Button>
           </DialogFooter>
         </DialogContent>

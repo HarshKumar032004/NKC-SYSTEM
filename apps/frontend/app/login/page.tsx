@@ -3,8 +3,8 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { isAxiosError } from 'axios';
 import { AlertCircle, Eye, EyeOff, Lock, Mail } from 'lucide-react';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { AuthShell } from '@/components/auth/auth-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -58,10 +58,7 @@ export default function LoginPage() {
         router.push(`/login/mfa?challenge=${encodeURIComponent(response.data.mfaChallengeToken)}`);
       }
     } catch (err: unknown) {
-      const message = isAxiosError<{ message?: string }>(err)
-        ? err.response?.data?.message
-        : undefined;
-      setError(message || 'Invalid credentials. Please check your email and password.');
+      setError(getApiErrorMessage(err, 'Invalid credentials. Please check your email and password.'));
     } finally {
       setLoading(false);
     }

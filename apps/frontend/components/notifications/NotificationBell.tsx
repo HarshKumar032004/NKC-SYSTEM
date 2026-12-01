@@ -6,7 +6,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { io } from 'socket.io-client';
 import { Bell, CheckCheck, ExternalLink, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
-import { isAxiosError } from 'axios';
 import {
   Popover,
   PopoverContent,
@@ -14,7 +13,9 @@ import {
 } from '@/components/ui/popover';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Skeleton } from '@/components/ui/skeleton';
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { useAuthStore } from '@/store/auth-store';
 import { cn } from '@/lib/utils';
 
@@ -120,10 +121,7 @@ export function NotificationBell() {
       queryClient.invalidateQueries({ queryKey });
     },
     onError: (error: unknown) => {
-      const message = isAxiosError<{ message?: string }>(error)
-        ? error.response?.data?.message
-        : undefined;
-      toast.error(message || 'Failed to mark notification as read');
+      toast.error(getApiErrorMessage(error, 'Failed to mark notification as read.'));
     },
   });
 
@@ -133,10 +131,7 @@ export function NotificationBell() {
       queryClient.invalidateQueries({ queryKey });
     },
     onError: (error: unknown) => {
-      const message = isAxiosError<{ message?: string }>(error)
-        ? error.response?.data?.message
-        : undefined;
-      toast.error(message || 'Failed to mark all notifications as read');
+      toast.error(getApiErrorMessage(error, 'Failed to mark all notifications as read.'));
     },
   });
 
@@ -210,9 +205,14 @@ export function NotificationBell() {
               Select a branch to view notifications
             </div>
           ) : isLoading ? (
-            <div role="status" className="flex items-center justify-center gap-2 p-8 text-sm text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin text-primary" aria-hidden="true" />
-              Loading notifications…
+            <div role="status" aria-label="Loading notifications" className="space-y-3 p-4">
+              {[0, 1, 2].map((item) => (
+                <div key={item} className="space-y-1.5">
+                  <Skeleton className="h-3.5 w-3/4" />
+                  <Skeleton className="h-3 w-full" />
+                  <Skeleton className="h-2.5 w-16" />
+                </div>
+              ))}
             </div>
           ) : isError ? (
             <div role="alert" className="p-6 text-center text-sm text-destructive">

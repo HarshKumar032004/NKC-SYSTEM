@@ -34,6 +34,7 @@ import { io } from 'socket.io-client';
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAuthStore } from '@/store/auth-store';
 import { useTheme } from '@/components/theme/theme-provider';
@@ -261,7 +262,7 @@ export default function ReportsDashboard() {
 
           toast.success(
             <div>
-              Report CSV ready!{' '}
+              Report CSV ready.{' '}
               <a
                 href={url}
                 className="font-semibold underline"
@@ -292,9 +293,7 @@ export default function ReportsDashboard() {
       toast.info('Export job queued. Download link will appear shortly.');
     } catch (error: unknown) {
       setIsExporting(null);
-      const msg = (error as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      toast.error(msg || 'Failed to trigger export');
+      toast.error(getApiErrorMessage(error, 'Failed to trigger export.'));
     }
   };
 

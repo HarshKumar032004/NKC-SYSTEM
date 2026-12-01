@@ -18,6 +18,7 @@ import {
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { useAuthStore } from '@/store/auth-store';
 import {
   BatchSearchCombobox,
@@ -70,6 +71,7 @@ export default function IdCardPrintCenterPage() {
         })
       ).data,
     enabled: !!activeBranchId && !!batchId,
+    staleTime: 5 * 60 * 1000,
   });
 
   const handleDownload = async (
@@ -94,7 +96,7 @@ export default function IdCardPrintCenterPage() {
       window.URL.revokeObjectURL(downloadUrl);
       toast.success(successMessage);
     } catch (err: unknown) {
-      let message = 'Failed to generate ID card PDF.';
+      let message = getApiErrorMessage(err, 'Failed to generate ID card PDF.');
       const errObj = err as { response?: { data?: unknown } };
       if (errObj?.response?.data instanceof Blob) {
         try {
@@ -104,13 +106,7 @@ export default function IdCardPrintCenterPage() {
             message = Array.isArray(parsed.message) ? parsed.message.join(', ') : parsed.message;
           }
         } catch {
-          // Keep default error message when blob is not JSON
-        }
-      } else {
-        const msgData = (errObj?.response?.data as { message?: string | string[] } | undefined)
-          ?.message;
-        if (msgData) {
-          message = Array.isArray(msgData) ? msgData.join(', ') : msgData;
+          // Keep parsed fallback message when blob is not JSON
         }
       }
       setErrorMsg(message);

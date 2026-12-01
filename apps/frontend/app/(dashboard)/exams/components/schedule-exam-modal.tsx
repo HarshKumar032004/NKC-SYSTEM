@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import * as z from 'zod';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -83,6 +84,7 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
       (await apiClient.get<BatchOption[]>('/operations/batches', { params: { branchId: activeBranchId } }))
         .data,
     enabled: !!activeBranchId && isOpen,
+    staleTime: 5 * 60 * 1000,
   });
 
   const { data: teachers = [] } = useQuery<TeacherOption[]>({
@@ -91,6 +93,7 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
       (await apiClient.get<TeacherOption[]>('/hr/teachers', { params: { branchId: activeBranchId } }))
         .data,
     enabled: !!activeBranchId && isOpen,
+    staleTime: 5 * 60 * 1000,
   });
 
   const form = useForm<FormValues>({
@@ -136,14 +139,12 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['exams', activeBranchId] });
-      toast.success('Exam scheduled successfully');
+      toast.success('Exam scheduled.');
       form.reset();
       onClose();
     },
     onError: (error: unknown) => {
-      const apiMsg = (error as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      toast.error(apiMsg ?? 'Failed to schedule exam. Please try again.');
+      toast.error(getApiErrorMessage(error, 'Failed to schedule exam. Please try again.'));
     },
   });
 
@@ -379,7 +380,7 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
                 Cancel
               </Button>
               <Button type="submit" isLoading={mutation.isPending}>
-                Schedule Exam
+                {mutation.isPending ? 'Scheduling…' : 'Schedule Exam'}
               </Button>
             </DialogFooter>
           </form>

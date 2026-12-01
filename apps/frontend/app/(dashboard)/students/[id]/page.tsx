@@ -1,7 +1,7 @@
 'use client';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { isAxiosError } from 'axios';
+import { extractApiErrorStatus, getApiErrorMessage } from '@/lib/api-error';
 import {
   Activity,
   ArrowLeft,
@@ -1107,6 +1107,7 @@ export default function StudentProfilePage() {
       return response.data;
     },
     enabled: isTransferModalOpen,
+    staleTime: 5 * 60 * 1000,
   });
   const batches: BatchOption[] = Array.isArray(batchesData)
     ? batchesData
@@ -1139,16 +1140,12 @@ export default function StudentProfilePage() {
         remarks: transferRemarks.trim() || undefined,
       });
       await queryClient.invalidateQueries({ queryKey: ['student', id] });
-      toast.success('Student transferred to batch successfully.');
+      toast.success('Student transferred to batch.');
       setIsTransferModalOpen(false);
       setSelectedBatchId('');
       setTransferRemarks('');
     } catch (err: unknown) {
-      const raw = isAxiosError<{ message?: string | string[] }>(err)
-        ? err.response?.data?.message
-        : undefined;
-      const msg = Array.isArray(raw) ? raw[0] : raw;
-      toast.error(msg || 'Failed to transfer batch');
+      toast.error(getApiErrorMessage(err, 'Failed to transfer batch.'));
     } finally {
       setIsSubmittingTransfer(false);
     }
@@ -1156,7 +1153,7 @@ export default function StudentProfilePage() {
 
   const handleStatusSubmit = async () => {
     if (!selectedStatus) {
-      toast.error('Please select a status');
+      toast.error('Please select a status.');
       return;
     }
     try {
@@ -1166,16 +1163,12 @@ export default function StudentProfilePage() {
         remarks: statusRemarks.trim() || undefined,
       });
       await queryClient.invalidateQueries({ queryKey: ['student', id] });
-      toast.success('Student status updated successfully.');
+      toast.success('Student status updated.');
       setIsStatusModalOpen(false);
       setSelectedStatus('');
       setStatusRemarks('');
     } catch (err: unknown) {
-      const raw = isAxiosError<{ message?: string | string[] }>(err)
-        ? err.response?.data?.message
-        : undefined;
-      const msg = Array.isArray(raw) ? raw[0] : raw;
-      toast.error(msg || 'Failed to update student status');
+      toast.error(getApiErrorMessage(err, 'Failed to update student status.'));
     } finally {
       setIsSubmittingStatus(false);
     }
@@ -1194,7 +1187,7 @@ export default function StudentProfilePage() {
       link.remove();
     } catch (downloadError) {
       console.error('Failed to download document', downloadError);
-      toast.error('Unable to download this document. Please try again.');
+      toast.error(getApiErrorMessage(downloadError, 'Unable to download this document. Please try again.'));
     }
   };
 
@@ -1230,10 +1223,12 @@ export default function StudentProfilePage() {
       });
 
       await queryClient.invalidateQueries({ queryKey: ['student', id] });
-      toast.success('Document uploaded successfully.');
+      toast.success('Document uploaded.');
     } catch (uploadError) {
       console.error('Failed to upload document:', uploadError);
-      toast.error('Failed to upload document. Please ensure it is a valid format and size.');
+      toast.error(
+        getApiErrorMessage(uploadError, 'Failed to upload document. Please check file format and size.')
+      );
     } finally {
       setIsUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -1272,7 +1267,7 @@ export default function StudentProfilePage() {
       toast.success('Student photo updated.');
     } catch (photoError) {
       console.error('Failed to update student photo:', photoError);
-      toast.error('Failed to update student photo.');
+      toast.error(getApiErrorMessage(photoError, 'Failed to update student photo.'));
     } finally {
       setIsPhotoUploading(false);
       if (photoInputRef.current) photoInputRef.current.value = '';
@@ -1298,7 +1293,7 @@ export default function StudentProfilePage() {
       toast.success('Student data export downloaded.');
     } catch (exportErr) {
       console.error('Failed to export student PII:', exportErr);
-      toast.error('Unable to export student data.');
+      toast.error(getApiErrorMessage(exportErr, 'Unable to export student data.'));
     } finally {
       setIsExportingPii(false);
     }
@@ -1307,7 +1302,7 @@ export default function StudentProfilePage() {
   if (isLoading) return <ProfileSkeleton />;
 
   if (isError || !student) {
-    const status = isAxiosError(error) ? error.response?.status : undefined;
+    const status = extractApiErrorStatus(error);
     const title =
       status === 404
         ? 'Student not found'
@@ -1529,7 +1524,7 @@ export default function StudentProfilePage() {
               disabled={!selectedBatchId || isSubmittingTransfer}
               isLoading={isSubmittingTransfer}
             >
-              Confirm Transfer
+              {isSubmittingTransfer ? 'Transferring…' : 'Confirm Transfer'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1605,7 +1600,7 @@ export default function StudentProfilePage() {
               disabled={!selectedStatus || selectedStatus === student.status || isSubmittingStatus}
               isLoading={isSubmittingStatus}
             >
-              Update Status
+              {isSubmittingStatus ? 'Updating…' : 'Update Status'}
             </Button>
           </DialogFooter>
         </DialogContent>

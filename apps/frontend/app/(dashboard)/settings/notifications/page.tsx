@@ -645,7 +645,7 @@ export default function NotificationSettingsPage() {
                             Cancel
                           </Button>
                           <Button type="submit" isLoading={updateMutation.isPending}>
-                            Save Changes
+                            {updateMutation.isPending ? 'Saving…' : 'Save Changes'}
                           </Button>
                         </div>
                       )}
@@ -846,7 +846,7 @@ export default function NotificationSettingsPage() {
                 Cancel
               </Button>
               <Button type="submit" isLoading={createMutation.isPending}>
-                Create Template
+                {createMutation.isPending ? 'Creating…' : 'Create Template'}
               </Button>
             </DialogFooter>
           </form>
@@ -893,7 +893,7 @@ export default function NotificationSettingsPage() {
               }}
               isLoading={deleteMutation.isPending}
             >
-              Delete Template
+              {deleteMutation.isPending ? 'Deleting…' : 'Delete Template'}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -3,10 +3,12 @@
 import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useAuthStore } from '@/store/auth-store';
 import type { UserProfile } from '@/store/auth-store';
 import { apiClient } from '@/lib/api/client';
+import { RouteProgress } from '@/components/ui/route-progress';
 import { cn } from '@/lib/utils';
 
 import {
@@ -198,7 +200,23 @@ export default function DashboardLayout({
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const setBranchId = useAuthStore((s) => s.setBranchId);
   const logout = useAuthStore((s) => s.logout);
-  const [branches, setBranches] = useState<{ id: string; name: string }[]>([]);
+
+  const { data: branches = [] } = useQuery<{ id: string; name: string }[]>({
+    queryKey: ['branches'],
+    queryFn: async ({ signal }) => {
+      const res = await apiClient.get<{ id: string; name: string }[]>('/branches', { signal });
+      return res.data;
+    },
+    enabled: Boolean(user),
+    staleTime: 5 * 60 * 1000,
+  });
+
+  useEffect(() => {
+    if (branches.length > 0 && !activeBranchId) {
+      setBranchId(branches[0].id);
+      router.refresh();
+    }
+  }, [branches, activeBranchId, setBranchId, router]);
 
   useEffect(() => {
     if (initialUser && (!useAuthStore.getState().user || useAuthStore.getState().user?.id !== initialUser.id)) {
@@ -232,29 +250,13 @@ export default function DashboardLayout({
     if (typeof window !== 'undefined') window.location.href = '/login';
   };
 
-  useEffect(() => {
-    const controller = new AbortController();
-    apiClient
-      .get('/branches', { signal: controller.signal })
-      .then((res) => {
-        setBranches(res.data);
-        if (res.data.length > 0 && !useAuthStore.getState().activeBranchId) {
-          setBranchId(res.data[0].id);
-          router.refresh();
-        }
-      })
-      .catch((err) => {
-        if (err.name !== 'CanceledError' && err.code !== 'ERR_CANCELED') console.error(err);
-      });
-    return () => controller.abort();
-  }, [setBranchId, router]);
-
   const parent = getParentLabel(pathname);
   const pageLabel = getPageLabel(pathname);
   const activeBranchName = branches.find((b) => b.id === activeBranchId)?.name;
 
   return (
     <>
+      <RouteProgress />
       <SidebarProvider>
         <div className="flex min-h-svh w-full bg-background">
           {/* ── SIGNATURE DEEP CHARCOAL SIDEBAR ── */}
