@@ -92,12 +92,20 @@ export const envValidationSchema = Joi.object({
   R2_ACCESS_KEY_ID: Joi.string().required(),
   R2_SECRET_ACCESS_KEY: Joi.string().required(),
   R2_BUCKET_NAME: Joi.string().default('nkc-ims-vault'),
-  // Mailer
-  SMTP_HOST: Joi.string().required(),
-  SMTP_PORT: Joi.number().default(587),
-  SMTP_USER: Joi.string().required(),
-  SMTP_PASS: Joi.string().required(),
+  // Mailer (Resend primary, legacy SMTP optional)
+  RESEND_API_KEY: Joi.string().when('NODE_ENV', {
+    is: 'production',
+    then: Joi.string().min(1).required().messages({
+      'any.required': 'RESEND_API_KEY is required in production',
+      'string.empty': 'RESEND_API_KEY cannot be empty in production',
+    }),
+    otherwise: Joi.string().allow('').optional(),
+  }),
   MAIL_FROM: Joi.string().default('noreply@nkcims.com'),
+  SMTP_HOST: Joi.string().allow('').optional(),
+  SMTP_PORT: Joi.number().default(587).optional(),
+  SMTP_USER: Joi.string().allow('').optional(),
+  SMTP_PASS: Joi.string().allow('').optional(),
 });
 
 export interface EnvVars {
@@ -125,10 +133,11 @@ export interface EnvVars {
   R2_ACCESS_KEY_ID: string;
   R2_SECRET_ACCESS_KEY: string;
   R2_BUCKET_NAME: string;
-  // Mailer (SMTP)
-  SMTP_HOST: string;
-  SMTP_PORT: number;
-  SMTP_USER: string;
-  SMTP_PASS: string;
+  // Mailer (Resend primary, legacy SMTP optional)
+  RESEND_API_KEY?: string;
   MAIL_FROM: string;
+  SMTP_HOST?: string;
+  SMTP_PORT?: number;
+  SMTP_USER?: string;
+  SMTP_PASS?: string;
 }

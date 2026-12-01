@@ -11,7 +11,7 @@ import { REDIS_CLIENT } from '../../redis/redis.module';
 export class ReportsService {
   private readonly logger = new Logger(ReportsService.name);
   static readonly KPI_CACHE_PREFIX = 'dashboard:kpis:';
-  static readonly KPI_CACHE_TTL = 900; // 15 minutes (in seconds)
+  static readonly KPI_CACHE_TTL = 60; // 60 seconds short-TTL cache
 
   constructor(
     private readonly prisma: PrismaService,
@@ -58,14 +58,14 @@ export class ReportsService {
         this.prisma.$queryRaw`SELECT * FROM mv_branch_financial_summary WHERE branch_id = ${branchId}::uuid ORDER BY month ASC LIMIT 12;`,
         this.prisma.$queryRaw`SELECT * FROM mv_academic_funnel WHERE branch_id = ${branchId}::uuid;`,
         this.prisma.$queryRaw`SELECT * FROM mv_attendance_trends WHERE branch_id = ${branchId}::uuid ORDER BY week ASC LIMIT 12;`,
-        this.prisma.student.count({ where: { branchId, status: 'ENROLLED' } }),
+        this.prisma.student.count({ where: { branchId, status: 'ENROLLED', deletedAt: null } }),
         this.prisma.lead.count({ where: { branchId, status: { in: ['NEW', 'CONTACTED'] } } }),
-        this.prisma.feeInvoice.findMany({ where: { student: { branchId }, status: 'PAID', paidDate: { gte: startOfMonth } }, select: { amount: true } }),
+        this.prisma.feeInvoice.findMany({ where: { student: { branchId, deletedAt: null }, deletedAt: null, status: 'PAID', paidDate: { gte: startOfMonth } }, select: { amount: true } }),
         this.prisma.exam.findMany({ where: { branchId, examDate: { gte: new Date() }, status: 'SCHEDULED' }, orderBy: { examDate: 'asc' }, take: 3, select: { id: true, name: true, examDate: true, batch: { select: { id: true, name: true } } } }),
         this.prisma.timetableSession.findMany({ where: { branchId, dayOfWeek: currentDay }, orderBy: { startTime: 'asc' }, select: { id: true, startTime: true, endTime: true, batch: { select: { name: true } }, teacher: { select: { name: true } }, room: { select: { name: true } } } }),
-        this.prisma.feeInvoice.findMany({ where: { student: { branchId }, status: 'PENDING' }, orderBy: { amount: 'desc' }, take: 5, select: { id: true, amount: true, dueDate: true, student: { select: { firstName: true, lastName: true } } } }),
-        this.prisma.notice.findMany({ where: { createdBy: { branchId } }, orderBy: { publishedAt: 'desc' }, take: 3 }),
-        this.prisma.student.findMany({ where: { branchId, status: 'ENROLLED' }, orderBy: { admissionDate: 'desc' }, take: 5, select: { id: true, firstName: true, lastName: true, admissionDate: true, enrollments: { select: { batch: { select: { name: true } } } } } })
+        this.prisma.feeInvoice.findMany({ where: { student: { branchId, deletedAt: null }, deletedAt: null, status: 'PENDING' }, orderBy: { amount: 'desc' }, take: 5, select: { id: true, amount: true, dueDate: true, student: { select: { firstName: true, lastName: true } } } }),
+        this.prisma.notice.findMany({ where: { createdBy: { branchId } }, orderBy: { publishedAt: 'desc' }, take: 3, select: { id: true, title: true, body: true, audience: true, publishedAt: true, expiresAt: true } }),
+        this.prisma.student.findMany({ where: { branchId, status: 'ENROLLED', deletedAt: null }, orderBy: { admissionDate: 'desc' }, take: 5, select: { id: true, firstName: true, lastName: true, admissionDate: true, enrollments: { where: { deletedAt: null }, select: { batch: { select: { name: true } } } } } })
       ]);
 
       const revenueThisMonth = feeInvoices.reduce((sum, inv) => sum + Number(inv.amount), 0);
@@ -86,7 +86,7 @@ export class ReportsService {
         }
       };
 
-      // Store in Redis with 15-minute TTL
+      // Store in Redis with short TTL
       try {
         await this.redis.set(cacheKey, JSON.stringify(result), 'EX', ReportsService.KPI_CACHE_TTL);
         this.logger.debug(`Cached dashboard KPIs for branch: ${branchId} (TTL: ${ReportsService.KPI_CACHE_TTL}s)`);
@@ -118,14 +118,14 @@ export class ReportsService {
           recentNotices,
           recentAdmissions
         ] = await Promise.all([
-          this.prisma.student.count({ where: { branchId, status: 'ENROLLED' } }),
+          this.prisma.student.count({ where: { branchId, status: 'ENROLLED', deletedAt: null } }),
           this.prisma.lead.count({ where: { branchId, status: { in: ['NEW', 'CONTACTED'] } } }),
-          this.prisma.feeInvoice.findMany({ where: { student: { branchId }, status: 'PAID', paidDate: { gte: startOfMonth } } }),
+          this.prisma.feeInvoice.findMany({ where: { student: { branchId, deletedAt: null }, deletedAt: null, status: 'PAID', paidDate: { gte: startOfMonth } }, select: { amount: true } }),
           this.prisma.exam.findMany({ where: { branchId, examDate: { gte: new Date() }, status: 'SCHEDULED' }, orderBy: { examDate: 'asc' }, take: 3, select: { id: true, name: true, examDate: true, batch: { select: { id: true, name: true } } } }),
           this.prisma.timetableSession.findMany({ where: { branchId, dayOfWeek: currentDay }, orderBy: { startTime: 'asc' }, select: { id: true, startTime: true, endTime: true, batch: { select: { name: true } }, teacher: { select: { name: true } }, room: { select: { name: true } } } }),
-          this.prisma.feeInvoice.findMany({ where: { student: { branchId }, status: 'PENDING' }, orderBy: { amount: 'desc' }, take: 5, select: { id: true, amount: true, dueDate: true, student: { select: { firstName: true, lastName: true } } } }),
-          this.prisma.notice.findMany({ where: { createdBy: { branchId } }, orderBy: { publishedAt: 'desc' }, take: 3 }),
-          this.prisma.student.findMany({ where: { branchId, status: 'ENROLLED' }, orderBy: { admissionDate: 'desc' }, take: 5, select: { id: true, firstName: true, lastName: true, admissionDate: true, enrollments: { select: { batch: { select: { name: true } } } } } })
+          this.prisma.feeInvoice.findMany({ where: { student: { branchId, deletedAt: null }, deletedAt: null, status: 'PENDING' }, orderBy: { amount: 'desc' }, take: 5, select: { id: true, amount: true, dueDate: true, student: { select: { firstName: true, lastName: true } } } }),
+          this.prisma.notice.findMany({ where: { createdBy: { branchId } }, orderBy: { publishedAt: 'desc' }, take: 3, select: { id: true, title: true, body: true, audience: true, publishedAt: true, expiresAt: true } }),
+          this.prisma.student.findMany({ where: { branchId, status: 'ENROLLED', deletedAt: null }, orderBy: { admissionDate: 'desc' }, take: 5, select: { id: true, firstName: true, lastName: true, admissionDate: true, enrollments: { where: { deletedAt: null }, select: { batch: { select: { name: true } } } } } })
         ]);
 
         const revenueThisMonth = feeInvoices.reduce((sum, inv) => sum + Number(inv.amount), 0);

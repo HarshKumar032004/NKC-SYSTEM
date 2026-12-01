@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, Inject } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Inject, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AlertsService } from '../alerts/alerts.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -15,6 +15,7 @@ import { CreateFeeStructureDto } from './dto/fees.dto';
 
 @Injectable()
 export class FeesService {
+  private readonly logger = new Logger(FeesService.name);
   private readonly bucketName: string;
 
   constructor(
@@ -46,36 +47,106 @@ export class FeesService {
   }
 
   async getFeeLedger(branchId: string) {
-    // Basic aggregation: Fetch students with their due installments
+    // Lean select: fetch only the fields required by the branch fee ledger
     return this.prisma.student.findMany({
       where: { branchId, deletedAt: null },
-      include: {
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        enrollmentNumber: true,
+        phone: true,
         feeInstallments: {
-          orderBy: { dueDate: 'asc' }
-        }
+          select: {
+            id: true,
+            feeStructureId: true,
+            amountDue: true,
+            amountPaid: true,
+            dueDate: true,
+            status: true,
+          },
+          orderBy: { dueDate: 'asc' },
+        },
       },
       orderBy: { createdAt: 'desc' },
-      take: 100
+      take: 100,
     });
   }
 
   async getStudentLedger(studentId: string, branchId: string) {
-    const student = await this.prisma.student.findFirst({
-      where: { id: studentId, branchId, deletedAt: null },
-      include: {
-        feeInstallments: {
-          include: { feeStructure: true },
-          orderBy: { dueDate: 'asc' }
+    const [student, feeInstallments, paymentTransactions] = await Promise.all([
+      this.prisma.student.findFirst({
+        where: { id: studentId, branchId, deletedAt: null },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          enrollmentNumber: true,
+          phone: true,
+          email: true,
+          status: true,
+          isHosteler: true,
+          discountPercent: true,
+          paymentType: true,
+          branchId: true,
+          createdAt: true,
         },
-        paymentTransactions: {
-          include: { receipt: true },
-          orderBy: { createdAt: 'desc' }
-        }
-      }
-    });
+      }),
+      this.prisma.feeInstallment.findMany({
+        where: {
+          studentId,
+          student: { branchId, deletedAt: null },
+        },
+        select: {
+          id: true,
+          studentId: true,
+          feeStructureId: true,
+          dueDate: true,
+          amountDue: true,
+          amountPaid: true,
+          status: true,
+          createdAt: true,
+          updatedAt: true,
+          feeStructure: {
+            select: {
+              id: true,
+              name: true,
+              totalAmount: true,
+            },
+          },
+        },
+        orderBy: { dueDate: 'asc' },
+      }),
+      this.prisma.paymentTransaction.findMany({
+        where: { studentId, branchId },
+        select: {
+          id: true,
+          studentId: true,
+          branchId: true,
+          amount: true,
+          paymentMethod: true,
+          referenceNumber: true,
+          status: true,
+          createdAt: true,
+          receipt: {
+            select: {
+              id: true,
+              receiptNumber: true,
+              documentUrl: true,
+              createdAt: true,
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
 
     if (!student) throw new NotFoundException('Student not found');
-    return student;
+    return {
+      ...student,
+      feeInstallments,
+      paymentTransactions,
+    };
   }
 
   async processPayment(
@@ -115,82 +186,89 @@ export class FeesService {
           
           // Enforce full payment of the remaining installment to prevent underpayment vulnerabilities
           if (amount !== remainingDue) {
-            await this.alertsService.sendSecurityAlert(
-              'Payment Anomaly Detected',
-              `A partial payment attempt was made which is disabled by system policy.`,
-              { studentId, installmentId, amountAttempted: amount, remainingDue }
-            );
+            void this.alertsService
+              .sendSecurityAlert(
+                'Payment Anomaly Detected',
+                `A partial payment attempt was made which is disabled by system policy.`,
+                { studentId, installmentId, amountAttempted: amount, remainingDue }
+              )
+              .catch((alertErr) =>
+                this.logger.error('Failed to send background payment alert', alertErr)
+              );
             throw new BadRequestException(`Partial payments are disabled. Payment amount (${amount}) must exactly match the remaining due (${remainingDue})`);
           }
 
-          // 3. Create PaymentTransaction
-          const transaction = await tx.paymentTransaction.create({
-            data: {
-              studentId,
-              branchId: effectiveBranchId,
-              amount,
-              paymentMethod: method,
-              referenceNumber,
-              status: PaymentStatus.SUCCESS
-            }
-          });
-
-          // 4. Update Installment
+          // 3 & 4 & 5. Create PaymentTransaction, update Installment, and allocate Receipt sequence concurrently
           const newPaidAmount = installment.amountPaid + amount;
           let newStatus = installment.status;
-          
+
           if (newPaidAmount === installment.amountDue) {
             newStatus = InstallmentStatus.PAID;
           } else if (newPaidAmount > 0) {
             newStatus = InstallmentStatus.PARTIALLY_PAID;
           }
 
-          await tx.feeInstallment.update({
-            where: { id: installmentId },
-            data: { amountPaid: newPaidAmount, status: newStatus }
-          });
-
-          // 5. Generate Receipt Sequence using Redis Atomic Counter
           const currentYear = new Date().getFullYear();
           const seqKey = `seq:receipt:${effectiveBranchId}:${currentYear}`;
-          let seqNumber = await this.redis.incr(seqKey);
-          
-          if (seqNumber === 1) {
-            const receiptCount = await tx.receipt.count({
-              where: { 
-                createdAt: {
-                  gte: new Date(`${currentYear}-01-01T00:00:00.000Z`)
-                }
-              }
-            });
-            await this.redis.set(seqKey, receiptCount + 1);
-            seqNumber = receiptCount + 1;
-          }
-          
+
+          const resolveReceiptSeq = async () => {
+            let seqNum = await this.redis.incr(seqKey);
+            if (seqNum === 1) {
+              const receiptCount = await tx.receipt.count({
+                where: {
+                  createdAt: {
+                    gte: new Date(`${currentYear}-01-01T00:00:00.000Z`),
+                  },
+                },
+              });
+              await this.redis.set(seqKey, receiptCount + 1);
+              seqNum = receiptCount + 1;
+            }
+            return seqNum;
+          };
+
+          const [transaction, , seqNumber] = await Promise.all([
+            tx.paymentTransaction.create({
+              data: {
+                studentId,
+                branchId: effectiveBranchId,
+                amount,
+                paymentMethod: method,
+                referenceNumber,
+                status: PaymentStatus.SUCCESS,
+              },
+            }),
+            tx.feeInstallment.update({
+              where: { id: installmentId },
+              data: { amountPaid: newPaidAmount, status: newStatus },
+            }),
+            resolveReceiptSeq(),
+          ]);
+
           const seq = seqNumber.toString().padStart(4, '0');
           const branchCode = effectiveBranchId.substring(0, 4).toUpperCase();
           const receiptNumber = `REC/${branchCode}/${currentYear}/${seq}`;
 
-          // 6. Create Receipt DB entry (documentUrl will be populated after PDF generation)
-          const receipt = await tx.receipt.create({
-            data: {
-              transactionId: transaction.id,
-              receiptNumber,
-            }
-          });
-
-          // 7. Audit Log
-          await tx.auditLog.create({
-            data: {
-              userId: user.id,
-              action: AuditAction.CREATE,
-              entity: 'PaymentTransaction',
-              entityId: transaction.id,
-              newData: JSON.stringify({ amount, receiptNumber, branchId: effectiveBranchId }),
-              ipAddress: auditContext?.ip || null,
-              userAgent: auditContext?.userAgent || null,
-            }
-          });
+          // 6 & 7. Create Receipt DB entry and Audit Log concurrently
+          const [receipt] = await Promise.all([
+            tx.receipt.create({
+              data: {
+                transactionId: transaction.id,
+                receiptNumber,
+              },
+            }),
+            tx.auditLog.create({
+              data: {
+                userId: user.id,
+                action: AuditAction.CREATE,
+                entity: 'PaymentTransaction',
+                entityId: transaction.id,
+                newData: JSON.stringify({ amount, receiptNumber, branchId: effectiveBranchId }),
+                ipAddress: auditContext?.ip || null,
+                userAgent: auditContext?.userAgent || null,
+              },
+            }),
+          ]);
 
           return { transaction, receipt };
         }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
@@ -242,23 +320,23 @@ export class FeesService {
       ContentType: 'application/pdf'
     }));
 
-    // Save only the key to the DB to satisfy "no public read" bucket policies
+    // Save only the key to the DB and generate a 1-hour presigned URL concurrently
     const documentUrl = fileKey;
 
-    await this.prisma.receipt.update({
-      where: { id: receiptId },
-      data: { documentUrl }
-    });
-
-    // Generate and return a secure 1-hour presigned URL for immediate download
-    const presignedUrl = await getSignedUrl(
-      this.s3Client,
-      new GetObjectCommand({
-        Bucket: this.bucketName,
-        Key: fileKey,
+    const [, presignedUrl] = await Promise.all([
+      this.prisma.receipt.update({
+        where: { id: receiptId },
+        data: { documentUrl },
       }),
-      { expiresIn: 3600 }
-    );
+      getSignedUrl(
+        this.s3Client,
+        new GetObjectCommand({
+          Bucket: this.bucketName,
+          Key: fileKey,
+        }),
+        { expiresIn: 3600 },
+      ),
+    ]);
 
     return presignedUrl;
   }

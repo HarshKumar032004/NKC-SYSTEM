@@ -1,4 +1,11 @@
-import { Injectable, UnauthorizedException, Inject, BadRequestException, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  UnauthorizedException,
+  ForbiddenException,
+  Inject,
+  BadRequestException,
+  Logger,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import * as argon2 from 'argon2';
@@ -13,7 +20,10 @@ import { EnvVars } from '../config/env.schema';
 import { JwtPayload } from './interfaces/jwt-payload.interface';
 import { REDIS_CLIENT } from '../redis/redis.module';
 import { AlertsService } from '../modules/alerts/alerts.service';
-import { MailerService } from '@nestjs-modules/mailer';
+import { EmailService } from '../modules/email/email.service';
+
+const SUPER_ADMIN_ONLY_MFA_MESSAGE =
+  'Two-factor authentication is only available for Super Admin accounts.';
 
 @Injectable()
 export class AuthService {
@@ -25,8 +35,14 @@ export class AuthService {
     private configService: ConfigService<EnvVars>,
     @Inject(REDIS_CLIENT) private redisClient: Redis,
     private readonly alertsService: AlertsService,
-    private readonly mailerService: MailerService,
+    private readonly emailService: EmailService,
   ) {}
+
+  private isSuperAdmin(user: { role?: { name?: string } | string | null } | null | undefined): boolean {
+    if (!user) return false;
+    const roleName = typeof user.role === 'string' ? user.role : user.role?.name;
+    return roleName === 'SUPER_ADMIN';
+  }
 
   // 15 mins lockout
   private LOCKOUT_DURATION = 15 * 60;
@@ -165,7 +181,8 @@ export class AuthService {
       ).catch(e => this.logger.error('Failed to send background alert', e));
     }
 
-    if (user.mfaSecret) {
+    const hasMfaConfigured = Boolean(user.mfaSecret) && user.mfaEnabled !== false;
+    if (this.isSuperAdmin(user) && hasMfaConfigured) {
       const mfaChallengeToken = randomBytes(32).toString('hex');
       await this.redisClient.set(`mfa_challenge:${mfaChallengeToken}`, user.id, 'EX', 300);
       return { mfa_required: true, mfaChallengeToken };
@@ -180,8 +197,14 @@ export class AuthService {
   }
 
   async setupMfa(userId: string) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { role: true },
+    });
     if (!user || !user.isActive) throw new UnauthorizedException();
+    if (!this.isSuperAdmin(user)) {
+      throw new ForbiddenException(SUPER_ADMIN_ONLY_MFA_MESSAGE);
+    }
 
     const plainBackupCodes = Array.from({ length: 10 }, () => randomBytes(4).toString('hex').toUpperCase());
     const hashedBackupCodes = await Promise.all(plainBackupCodes.map(code => argon2.hash(code)));
@@ -220,8 +243,6 @@ export class AuthService {
   }
 
   async confirmMfaSetup(userId: string, token: string) {
-    await this.checkMfaRateLimit(userId);
-
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       include: { role: true },
@@ -230,6 +251,12 @@ export class AuthService {
     if (!user || !user.isActive) {
       throw new UnauthorizedException('Access Denied');
     }
+
+    if (!this.isSuperAdmin(user)) {
+      throw new ForbiddenException(SUPER_ADMIN_ONLY_MFA_MESSAGE);
+    }
+
+    await this.checkMfaRateLimit(userId);
 
     if (!user.mfaPendingSecret) {
       throw new BadRequestException('No pending MFA setup found');
@@ -269,9 +296,6 @@ export class AuthService {
       throw new UnauthorizedException('Invalid or expired MFA challenge');
     }
 
-    // Check per-user rate limit (max 5 attempts per 15 minutes)
-    await this.checkMfaRateLimit(userId);
-
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       include: { role: true }
@@ -280,6 +304,14 @@ export class AuthService {
     if (!user || !user.isActive) {
       throw new UnauthorizedException('Access Denied');
     }
+
+    if (!this.isSuperAdmin(user)) {
+      await this.redisClient.del(`mfa_challenge:${mfaChallengeToken}`);
+      throw new ForbiddenException(SUPER_ADMIN_ONLY_MFA_MESSAGE);
+    }
+
+    // Check per-user rate limit (max 5 attempts per 15 minutes)
+    await this.checkMfaRateLimit(userId);
 
     if (!user.mfaSecret) {
       throw new BadRequestException('MFA not set up for this user');
@@ -299,6 +331,10 @@ export class AuthService {
 
         if (!lockedUser || !lockedUser.isActive) {
           throw new UnauthorizedException('Access Denied');
+        }
+
+        if (!this.isSuperAdmin(lockedUser)) {
+          throw new ForbiddenException(SUPER_ADMIN_ONLY_MFA_MESSAGE);
         }
 
         let matchedHashIndex = -1;
@@ -489,7 +525,7 @@ export class AuthService {
     const fromEmail = this.configService.get<string>('MAIL_FROM') || 'noreply@nkcims.com';
 
     // Dispatch asynchronously so response timing does not leak account existence
-    void this.mailerService.sendMail({
+    void this.emailService.sendEmail({
       to: email,
       from: fromEmail,
       subject: 'NKC IMS - Password Reset Request',

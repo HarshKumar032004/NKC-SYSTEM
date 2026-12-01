@@ -98,7 +98,7 @@ describe('ReportsService Dashboard KPI Caching & Invalidation', () => {
     assert.strictEqual(mockPrisma.queryCount, 0, 'Prisma should not be queried on cache HIT');
   });
 
-  it('queries Prisma and writes to Redis with 900s TTL on Cache MISS', async () => {
+  it('queries Prisma and writes to Redis with 60s TTL on Cache MISS', async () => {
     const mockPrisma = createMockPrisma();
     let setKey = '';
     let setValue = '';
@@ -121,7 +121,7 @@ describe('ReportsService Dashboard KPI Caching & Invalidation', () => {
 
     assert.strictEqual(setKey, `dashboard:kpis:${branchId}`);
     assert.strictEqual(setMode, 'EX');
-    assert.strictEqual(setTtl, 900, 'Cache TTL must be 900 seconds (15 minutes)');
+    assert.strictEqual(setTtl, 60, 'Cache TTL must be 60 seconds');
     assert.ok(mockPrisma.queryCount > 0, 'Prisma must be queried on cache MISS');
     assert.ok(setValue.length > 0);
     assert.strictEqual(result.realtime.totalStudents, 42);

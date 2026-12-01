@@ -1,9 +1,19 @@
-import { Controller, Post, Body, Req, Res, UseGuards, UnauthorizedException } from '@nestjs/common';
+import {
+  Controller,
+  Post,
+  Body,
+  Req,
+  Res,
+  UseGuards,
+  UnauthorizedException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { FastifyReply, FastifyRequest } from 'fastify';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import type { JwtPayload } from './interfaces/jwt-payload.interface';
 import {
   LoginDto,
   VerifyMfaDto,
@@ -128,22 +138,32 @@ export class AuthController {
     return { success: true };
   }
 
-  // --- MFA Endpoints --- //
+  // --- MFA Endpoints (SUPER_ADMIN only) --- //
+
+  private assertSuperAdmin(user: JwtPayload | undefined): void {
+    if (!user || user.role !== 'SUPER_ADMIN') {
+      throw new ForbiddenException(
+        'Two-factor authentication is only available for Super Admin accounts.',
+      );
+    }
+  }
 
   @UseGuards(JwtAuthGuard)
   @Post('mfa/setup')
-  async setupMfa(@CurrentUser('sub') userId: string) {
-    return this.authService.setupMfa(userId);
+  async setupMfa(@CurrentUser() user: JwtPayload) {
+    this.assertSuperAdmin(user);
+    return this.authService.setupMfa(user.sub);
   }
 
   @UseGuards(JwtAuthGuard)
   @Throttle({ default: { limit: process.env.NODE_ENV === 'production' ? 5 : 100, ttl: 60000 } })
   @Post('mfa/confirm-setup')
   async confirmMfaSetup(
-    @CurrentUser('sub') userId: string,
+    @CurrentUser() user: JwtPayload,
     @Body() body: ConfirmMfaSetupDto,
   ) {
-    return this.authService.confirmMfaSetup(userId, body.token);
+    this.assertSuperAdmin(user);
+    return this.authService.confirmMfaSetup(user.sub, body.token);
   }
 
   @Throttle({ default: { limit: process.env.NODE_ENV === 'production' ? 5 : 100, ttl: 60000 } })

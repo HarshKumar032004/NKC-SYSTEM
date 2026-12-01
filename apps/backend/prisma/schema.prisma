@@ -329,6 +329,8 @@ model Student {
 
   @@index([branchId, createdAt])
   @@index([branchId, status])
+  @@index([branchId, deletedAt, createdAt])
+  @@index([branchId, status, admissionDate])
   @@map("students")
 }
 
@@ -432,6 +434,8 @@ model Enrollment {
 
   @@unique([studentId, batchId])
   @@index([batchId, status])
+  @@index([studentId, status, deletedAt])
+  @@index([batchId, status, deletedAt])
   @@map("enrollments")
 }
 
@@ -455,6 +459,8 @@ model AttendanceRecord {
   @@unique([studentId, date, batchId])
   @@index([batchId, date])
   @@index([branchId, date])
+  @@index([branchId, batchId, date])
+  @@index([branchId, date, status])
   @@map("attendance_records")
 }
 
@@ -480,6 +486,7 @@ model Exam {
 
   @@index([batchId, status])
   @@index([branchId, examDate])
+  @@index([branchId, status, examDate])
   @@map("exams")
 }
 
@@ -550,6 +557,8 @@ model FeeInvoice {
 
   @@index([studentId, createdAt])
   @@index([studentId, status])
+  @@index([status, paidDate])
+  @@index([status, amount])
   @@map("fee_invoices")
 }
 
@@ -567,6 +576,7 @@ model Notice {
   createdBy User @relation(fields: [createdById], references: [id])
 
   @@index([publishedAt])
+  @@index([createdById, publishedAt])
   @@map("notices")
 }
 
@@ -589,6 +599,8 @@ model AuditLog {
   // NOTE: No updatedAt — audit logs are strictly append-only
   @@index([userId, createdAt])
   @@index([entity, entityId])
+  @@index([entity, entityId, createdAt])
+  @@index([action, createdAt])
   @@index([createdAt])
   @@map("audit_logs")
 }
@@ -612,6 +624,9 @@ model Lead {
   followUps         LeadFollowUp[]
 
   @@index([branchId, status])
+  @@index([branchId, createdAt])
+  @@index([branchId, updatedAt])
+  @@index([branchId, status, updatedAt])
   @@index([assignedCounselorId])
   @@map("leads")
 }
@@ -669,6 +684,9 @@ model FeeInstallment {
   feeStructure FeeStructure @relation(fields: [feeStructureId], references: [id])
 
   @@index([studentId, status])
+  @@index([studentId, dueDate])
+  @@index([status, dueDate])
+  @@index([feeStructureId])
   @@map("fee_installments")
 }
 
@@ -689,6 +707,7 @@ model PaymentTransaction {
 
   @@index([studentId, status])
   @@index([branchId, createdAt])
+  @@index([branchId, status, createdAt])
   @@map("payment_transactions")
 }
 
@@ -741,6 +760,10 @@ model TimetableSession {
   branch  Branch @relation(fields: [branchId], references: [id])
 
   @@index([branchId, dayOfWeek])
+  @@index([branchId, dayOfWeek, startTime])
+  @@index([branchId, teacherId, dayOfWeek])
+  @@index([branchId, batchId, dayOfWeek])
+  @@index([branchId, roomId, dayOfWeek])
   @@index([teacherId, dayOfWeek])
   @@index([roomId, dayOfWeek])
   @@index([batchId, dayOfWeek])
@@ -765,6 +788,8 @@ model Notification {
   branch Branch @relation(fields: [branchId], references: [id])
 
   @@index([branchId, status])
+  @@index([branchId, recipientId, createdAt])
+  @@index([branchId, createdAt])
   @@index([recipientId, createdAt])
   @@map("notifications")
 }

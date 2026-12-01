@@ -1,8 +1,9 @@
 import * as crypto from 'crypto';
-import { ValidationPipe } from '@nestjs/common';
+import { BadRequestException, ValidationError, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory, Reflector } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
+import compress from '@fastify/compress';
 import helmet from '@fastify/helmet';
 import fastifyCookie from '@fastify/cookie';
 
@@ -19,6 +20,24 @@ import { PrismaService } from './prisma/prisma.service';
 };
 
 const REQUEST_ID_REGEX = /^[a-zA-Z0-9\-_.:]{1,128}$/;
+
+function flattenValidationErrors(errors: ValidationError[]): string[] {
+  const messages: string[] = [];
+  for (const err of errors) {
+    if (err.constraints) {
+      for (const msg of Object.values(err.constraints)) {
+        const nonWhitelistMatch = /^property\s+([^\s]+)\s+should not exist$/i.exec(msg.trim());
+        messages.push(
+          nonWhitelistMatch ? `Field '${nonWhitelistMatch[1]}' is not allowed.` : msg.trim(),
+        );
+      }
+    }
+    if (err.children && err.children.length > 0) {
+      messages.push(...flattenValidationErrors(err.children));
+    }
+  }
+  return Array.from(new Set(messages));
+}
 
 async function bootstrap(): Promise<void> {
   const configService = new ConfigService<EnvVars>();
@@ -99,6 +118,11 @@ async function bootstrap(): Promise<void> {
     new SanitizeUserInterceptor()
   );
 
+  await app.register(compress as any, {
+    encodings: ['br', 'gzip', 'deflate'],
+    threshold: 1024,
+  });
+
   // Register cookie plugin WITHOUT a secret — JWT tokens are cryptographically
   // self-validating (signed by JWT_REFRESH_SECRET), so double-signing is redundant
   // and breaks middleware token verification (signed cookies have an 's:' prefix).
@@ -140,6 +164,14 @@ async function bootstrap(): Promise<void> {
       forbidNonWhitelisted: true,
       transform: true,
       transformOptions: { enableImplicitConversion: true },
+      exceptionFactory: (errors: ValidationError[]) => {
+        const messages = flattenValidationErrors(errors);
+        return new BadRequestException({
+          statusCode: 400,
+          message: messages.length > 0 ? messages.join('; ') : 'Invalid request payload.',
+          error: 'Bad Request',
+        });
+      },
     }),
   );
 

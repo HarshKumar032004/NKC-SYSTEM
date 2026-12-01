@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-10-19
+> Last verified against codebase: 2026-12-01
 > Update this file when: a bug is fixed (mark it fixed + date), a new bug is found, or a stub is completed.
 
 # NKC IMS — Known Issues & Gaps
@@ -137,7 +137,7 @@
 ### GAP-001 — Dashboard KPI queries are not cached
 - **Status:** FIXED 2026-10-15
 - **File:** `apps/backend/src/modules/reports/reports.service.ts`
-- **Detail:** `ReportsService.getDashboardKpis` now caches calculated metrics in Redis with a 15-minute TTL (`EX 900`) strictly scoped by branch (`dashboard:kpis:${branchId}`). Cache invalidation is event-driven via `@OnEvent('dashboard.kpis.invalidate')` fired after database transactions commit in student creation, lead conversion, and fee payment, and through safe multi-page `redis.scan` cursor iteration during hourly materialized view refreshes.
+- **Detail:** `ReportsService.getDashboardKpis` now caches calculated metrics in Redis with a 60-second TTL (`EX 60`) strictly scoped by branch (`dashboard:kpis:${branchId}`). Cache invalidation is event-driven via `@OnEvent('dashboard.kpis.invalidate')` fired after database transactions commit in student creation, lead creation/status update/conversion, and fee payment, and through safe multi-page `redis.scan` cursor iteration during hourly materialized view refreshes.
 - **Verification:** Unit tests in `reports.service.spec.ts` verify cache HITs bypass Prisma, cache MISSes serialize with 900s TTL, branch keys remain isolated, and cursor scans iterate cleanly to completion.
 
 ### GAP-002 — `GET /operations/batches` has write side effects

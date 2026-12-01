@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { MailerService } from '@nestjs-modules/mailer';
 import { ConfigService } from '@nestjs/config';
+import { EmailService } from '../email/email.service';
 
 @Injectable()
 export class AlertsService {
@@ -8,8 +8,8 @@ export class AlertsService {
   private readonly adminEmail: string;
 
   constructor(
-    private readonly mailerService: MailerService,
-    private readonly configService: ConfigService
+    private readonly emailService: EmailService,
+    private readonly configService: ConfigService,
   ) {
     // Default to the mail_from if no explicit admin email is set
     this.adminEmail = this.configService.get<string>('MAIL_FROM') || 'admin@nkcims.com';
@@ -20,9 +20,9 @@ export class AlertsService {
    */
   async sendSecurityAlert(subject: string, message: string, metadata?: any) {
     this.logger.warn(`SECURITY ALERT: ${subject} | ${message}`);
-    
+
     try {
-      await this.mailerService.sendMail({
+      await this.emailService.sendEmail({
         to: this.adminEmail,
         subject: `[NKC-IMS Alert] ${subject}`,
         text: `${message}\n\nMetadata:\n${JSON.stringify(metadata || {}, null, 2)}`,
@@ -33,7 +33,7 @@ export class AlertsService {
           ${metadata ? `<pre>${JSON.stringify(metadata, null, 2)}</pre>` : ''}
         `,
       });
-      this.logger.log(`Security alert email sent to ${this.adminEmail}`);
+      this.logger.log(`Security alert email dispatched to ${this.adminEmail}`);
     } catch (error: any) {
       this.logger.error(`Failed to send security alert email: ${error.message}`, error.stack);
     }

@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-10-24
+> Last verified against codebase: 2026-12-01
 > Update this file when: new environment variables are added, the local setup changes, or a new manual step is required.
 
 # NKC IMS — Operations Runbook
@@ -77,11 +77,12 @@ After startup:
 | `R2_BUCKET_NAME` | No | `nkc-ims-vault` | R2 bucket name |
 | `S3_ENDPOINT` | No | — | Override endpoint (use for Supabase/MinIO instead of R2); also enables `forcePathStyle` |
 | `S3_REGION` | No | `auto` | S3 region (use `auto` for R2) |
-| `SMTP_HOST` | **Yes** | — | SMTP server (use `localhost` + MailHog port 1025 for local dev) |
-| `SMTP_PORT` | No | `587` | SMTP port |
-| `SMTP_USER` | No | — | SMTP username (not required for MailHog) |
-| `SMTP_PASS` | No | — | SMTP password |
-| `MAIL_FROM` | No | `noreply@nkcims.com` | From address; also used as admin alert recipient |
+| `RESEND_API_KEY` | **Yes** (in `production`) | — | Resend API key for transactional email delivery (optional in dev/test; missing or `mock_` logs dev preview) |
+| `MAIL_FROM` | No | `noreply@nkcims.com` | Verified sender address; also used as admin alert recipient |
+| `SMTP_HOST` | No | — | Legacy SMTP server (optional; unused when Resend is active) |
+| `SMTP_PORT` | No | `587` | Legacy SMTP port (optional) |
+| `SMTP_USER` | No | — | Legacy SMTP username (optional) |
+| `SMTP_PASS` | No | — | Legacy SMTP password (optional) |
 
 ### Frontend — `apps/frontend/.env.local`
 
@@ -263,5 +264,5 @@ The system includes automated backup and recovery scripts in `scripts/`:
   3. Run `prisma migrate deploy` (using `DIRECT_URL`) before starting the backend
   4. Run `materialized_views.sql` on first deploy (and after a database reset)
   5. Rotate default seed credentials immediately
-  6. Point `SMTP_HOST/PORT/USER/PASS` to a real mail provider (Mailgun, SendGrid, etc.)
+  6. Set `RESEND_API_KEY` and verified `MAIL_FROM` for Resend email delivery (legacy `SMTP_*` vars are optional)
   7. Schedule daily cron backups via `scripts/backup-db.sh`

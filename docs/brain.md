@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-09-13
+> Last verified against codebase: 2026-12-01
 > Update this file when: the fundamental architecture changes, a new non-negotiable rule is added, or the vocabulary shifts.
 
 # NKC IMS — Brain (AI Entry Point)
@@ -20,7 +20,7 @@ NKC IMS (NKC Institute Management System) is a multi-branch, multi-tenant SaaS p
 | Cache / queues | Redis 7 (ioredis), BullMQ |
 | Authorization | CASL (`@casl/ability` + `@casl/prisma`) |
 | File storage | Cloudflare R2 (system PDFs) + Supabase Storage (student docs) |
-| Email | Nodemailer via `@nestjs-modules/mailer` |
+| Email | Resend API via `EmailService` |
 | Monorepo | Turborepo + pnpm workspaces |
 
 ---

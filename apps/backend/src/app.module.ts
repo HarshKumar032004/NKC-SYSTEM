@@ -2,7 +2,6 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { ThrottlerStorageRedisService } from '@nest-lab/throttler-storage-redis';
-import { MailerModule } from '@nestjs-modules/mailer';
 import { Redis } from 'ioredis';
 
 import { appConfig, databaseConfig, redisConfig } from './config/env.config';
@@ -24,6 +23,7 @@ import { PrivacyModule } from './modules/privacy/privacy.module';
 import { HrModule } from './modules/hr/hr.module';
 import { OperationsModule } from './modules/operations/operations.module';
 import { StorageModule } from './modules/storage/storage.module';
+import { EmailModule } from './modules/email/email.module';
 import { AlertsModule } from './modules/alerts/alerts.module';
 import { BranchesModule } from './modules/branches/branches.module';
 import { MaintenanceModule } from './modules/maintenance/maintenance.module';
@@ -66,26 +66,9 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
         };
       },
     }),
-    MailerModule.forRootAsync({
-      imports: [ConfigModule],
-      inject: [ConfigService],
-      useFactory: (config: ConfigService<EnvVars>) => ({
-        transport: {
-          host: config.get<string>('SMTP_HOST'),
-          port: config.get<number>('SMTP_PORT'),
-          secure: config.get<number>('SMTP_PORT') === 465,
-          auth: {
-            user: config.get<string>('SMTP_USER'),
-            pass: config.get<string>('SMTP_PASS'),
-          },
-        },
-        defaults: {
-          from: `"NKC System" <${config.get<string>('MAIL_FROM')}>`,
-        },
-      }),
-    }),
     PrismaModule,
     RedisModule,
+    EmailModule,
     CaslModule,
     AuthModule,
     HealthModule,

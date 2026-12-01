@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-11-30
+> Last verified against codebase: 2026-12-01
 > Update this file when: a new page is added, an endpoint is added/changed, or a business rule changes.
 
 # NKC IMS — Frontend & Backend Reference
@@ -42,15 +42,16 @@ Standard email-submission / token-consumption pages. Call `POST /auth/forgot-pas
 **Loading:** Suspense fallback with deterministic KPI and section skeletons. **Error:** shared dashboard error state. **Empty:** shared empty states for each data section and for missing branch context.
 **Notice Board:** Notices are filtered through their creating user's branch; SUPER_ADMIN branch selection is honored and non-SUPER_ADMIN requests remain restricted to the authenticated user's branch.
 
-### `(dashboard)/layout.tsx` — Sidebar Shell
+### `(dashboard)/layout.tsx` & `layout-client.tsx` — Sidebar Shell
 
-**Branch switcher:** `GET /branches` on mount; sets first branch if `activeBranchId` is null. Changing branch calls `setBranchId()` → React Query refetches all branch-scoped queries.  
+**Branch switcher:** `GET /branches` via React Query (`staleTime: 5m`); sets first branch if `activeBranchId` is null. Changing branch calls `setBranchId()` → React Query clears and refetches branch-scoped queries. Includes `<RouteProgress />` top transition indicator and App Router `loading.tsx` route skeletons across dashboard sections.  
 **Sidebar nav groups:** Overview (Dashboard, Reports) / Academics (Admissions, Students, Attendance, Exams, Batches) / Finance (Fees) / Operations (Timetable, Rooms, Inventory, Branches) / Human Resources (Staff, HR, Maintenance) / System (Settings).  
 **Logout:** `POST /auth/logout` → clear Zustand → `window.location.href = '/login'`.
 
 ### `/settings`
 
-Minimal compatibility route that redirects to `/settings/notifications`; it does not represent a complete settings product.
+**File:** `app/(dashboard)/settings/page.tsx`  
+**Purpose:** Account & Security Settings — password updates, workspace appearance, notification preferences link, and Two-Factor Authentication (2FA) setup (`SUPER_ADMIN` only; hidden for non-`SUPER_ADMIN` roles).
 
 ### `/settings/notifications`
 
@@ -69,7 +70,7 @@ Minimal compatibility route that redirects to `/settings/notifications`; it does
 
 **File:** `app/(dashboard)/admissions/page.tsx` (~21 KB)  
 **Data:** `GET /admissions/leads?search=&status=`  
-**Actions:** Create lead (POST), update status (PATCH — enforced by state machine server-side), log follow-up (POST), convert to student (POST).  
+**Actions:** Create lead (POST), update status (PATCH — enforced server-side, with 0 ms React Query optimistic UI + snapshot rollback across Kanban drag-and-drop and List view), log follow-up (POST), convert to student (POST).  
 **Sub-route:** `/admissions/performance` — lead source/funnel analytics.
 
 ### `/students`
@@ -156,7 +157,7 @@ Standard CRUD / analytics pages. See Section 2 for API details.
 4. `argon2.verify(hash, password)` — fail → increment both counters, throw 401; success → DEL both counters
 5. Device fingerprint: `device:<userId>` Redis key — if IP+UA changed → `alertsService.sendSecurityAlert()` async
 6. SUPER_ADMIN: additional security alert email on every login
-7. If `user.mfaSecret` set → generate random `mfaChallengeToken`, store `mfa_challenge:<token> → userId` in Redis (TTL 300s), return `{ mfa_required: true, mfaChallengeToken }` (no tokens issued; `last_login_at` remains unchanged). Otherwise, atomically update `users.last_login_at = now()`.
+7. If `user.role.name === 'SUPER_ADMIN'` AND `user.mfaSecret` set → generate random `mfaChallengeToken`, store `mfa_challenge:<token> → userId` in Redis (TTL 300s), return `{ mfa_required: true, mfaChallengeToken }` (no tokens issued; `last_login_at` remains unchanged). All non-`SUPER_ADMIN` roles bypass MFA on login and receive tokens directly. Otherwise, atomically update `users.last_login_at = now()`.
 8. `generateTokens()` → mint `accessToken` + `refreshToken` (both with `jti`), set HttpOnly cookies (`accessToken` 15m, `refreshToken` 7d, `maxAge` in seconds, sameSite: lax, secure in prod)  
    **Response:** `{ user: { id, email, role, branchId } }` OR `{ mfa_required: true, mfaChallengeToken }`
    **DB:** `users`, `roles`
@@ -180,18 +181,18 @@ Standard CRUD / analytics pages. See Section 2 for API details.
 Safely parse/verify `refreshToken` cookie, DEL `refresh_token:<userId>:<jti>`, revoke current `accessToken` via `revoked_access:<jti>` (TTL 900s), and always clear `refreshToken` + `accessToken` cookies.  
 **Response:** `{ success: true }`
 
-### Auth — `POST /auth/mfa/setup` _(JwtAuthGuard)_
+### Auth — `POST /auth/mfa/setup` _(JwtAuthGuard, SUPER_ADMIN only)_
 
-Generate TOTP secret (otplib) → save to `user.mfaPendingSecret` → return `{ secret, qrCodeDataUrl, backupCodes }`.
+Enforces `user.role === 'SUPER_ADMIN'` (non-SuperAdmin receives `403 Forbidden`). Generate TOTP secret (otplib) → save to `user.mfaPendingSecret` → return `{ secret, qrCodeDataUrl, backupCodes }`.
 
-### Auth — `POST /auth/mfa/confirm-setup` _(JwtAuthGuard)_
+### Auth — `POST /auth/mfa/confirm-setup` _(JwtAuthGuard, SUPER_ADMIN only)_
 
-**Rate:** 5 req/min per IP (prod). Redis counter `mfa_attempts:<userId>` — max 5 in 15 min → security alert.  
+**Rate:** 5 req/min per IP (prod). Enforces `user.role === 'SUPER_ADMIN'` (non-SuperAdmin receives `403 Forbidden`). Redis counter `mfa_attempts:<userId>` — max 5 in 15 min → security alert.  
 Verify 6-digit TOTP against `user.mfaPendingSecret` with 90s replay guard (`mfa_used_totp:<userId>:<token>`), promote to `mfaSecret`, and clear `mfaPendingSecret`.
 
-### Auth — `POST /auth/mfa/verify`
+### Auth — `POST /auth/mfa/verify` _(SUPER_ADMIN only)_
 
-**Rate:** 5 req/min per IP (prod). Redis counter `mfa_attempts:<userId>` — max 5 in 15 min → security alert.  
+**Rate:** 5 req/min per IP (prod). Enforces `user.role.name === 'SUPER_ADMIN'` (non-SuperAdmin receives `403 Forbidden`). Redis counter `mfa_attempts:<userId>` — max 5 in 15 min → security alert.  
 Resolve `userId` from `mfa_challenge:<mfaChallengeToken>`, verify `user.isActive`, verify TOTP against `mfaSecret` (with 90s replay guard `mfa_used_totp`) or consume backup code inside a `SELECT ... FOR UPDATE` transaction, consume challenge token, atomically update `users.last_login_at = now()`, set HttpOnly cookies, and return `{ success: true, user }`.
 
 ### Auth — `POST /auth/forgot-password`
@@ -493,7 +494,7 @@ For each active teacher:
 
 ### Branches — `GET /branches`
 
-No policy check. SUPER_ADMIN: all branches. Others: only their own branch.
+No policy check. SUPER_ADMIN: all branches. Others: only their own branch. Cached in Redis (`branches:list:<role>:<branchId>`) for 60s (`EX 60`) with safe DB fallback and cursor-scan invalidation on branch create/update/delete.
 
 ### Branches — `POST`, `GET /:id`, `PATCH /:id`, `DELETE /:id`
 
@@ -573,7 +574,7 @@ Standard user management. Create forces `branchId = req.user.branchId`. Toggle a
 11. Last 5 enrolled students by admissionDate desc (with batch)
 
 **Fallback:** If views don't exist (PG error 42P01) → empty arrays for chart data, real-time queries still run. If real-time queries also fail → all zeros.  
-**Caching & Invalidation:** Results are cached in Redis (`dashboard:kpis:<branchId>`) with a 15-minute TTL (`EX 900`). The cache is invalidated event-driven via `@OnEvent('dashboard.kpis.invalidate')` emitted asynchronously after transaction commits in `StudentsService.createStudent`, `AdmissionsService.convertLeadToStudent`, and `FeesService.processPayment`, as well as on hourly cron completion in `refreshMaterializedViews()` using non-blocking multi-page `redis.scan` cursor iteration.
+**Caching & Invalidation:** Results are cached in Redis (`dashboard:kpis:<branchId>`) with a 60-second TTL (`EX 60`). The cache is invalidated event-driven via `@OnEvent('dashboard.kpis.invalidate')` emitted asynchronously after transaction commits in `StudentsService.createStudent`, `AdmissionsService.createLead`, `AdmissionsService.updateLeadStatus`, `AdmissionsService.convertLeadToStudent`, and `FeesService.processPayment`, as well as on hourly cron completion in `refreshMaterializedViews()` using non-blocking multi-page `redis.scan` cursor iteration.
 
 ### Reports — `POST /reports/export`
 
@@ -717,7 +718,8 @@ Other roles →
 | `idempotency:payment:<branchId>:<studentId>:<installmentId>:<key>` | Scoped payment dedup lock / payload-hashed cache | 60s (lock), 86400s (cache) |
 | `seq:student:<branchId>`            | Enrollment number counter           | No TTL                     |
 | `seq:receipt:<branchId>:<year>`     | Receipt number counter              | No TTL                     |
-| `dashboard:kpis:<branchId>`         | Cached dashboard metrics            | 900s (15m)                 |
+| `dashboard:kpis:<branchId>`         | Cached dashboard metrics            | 60s                        |
+| `branches:list:<role>:<branchId>`   | Cached active branch list           | 60s                        |
 | `exam_rankings:<branchId>:<examId>` | Ranking cache                       | **No TTL — bug**           |
 
 ---
@@ -743,7 +745,7 @@ The backend exposes dual-path health endpoints accessible at both root (`/health
   - Response headers (`x-request-id`).
   - AsyncLocalStorage tenant context (`tenantAls.getStore()?.requestId`).
   - Structured application logs (`[${request.id}]`).
-  - Global error responses via `AllExceptionsFilter` (`{ statusCode, timestamp, path, requestId, message }`).
+  - Global error responses via `AllExceptionsFilter` (`{ statusCode, message, error, timestamp, path, requestId }`).
 
 ### Graceful Shutdown
 - NestJS shutdown hooks (`app.enableShutdownHooks()`) handle `SIGTERM` / `SIGINT`:

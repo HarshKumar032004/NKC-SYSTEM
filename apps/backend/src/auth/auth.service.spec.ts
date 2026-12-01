@@ -1,13 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { BadRequestException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import * as otplib from 'otplib';
 import * as argon2 from 'argon2';
 import { createHash } from 'crypto';
 import { AuthService } from './auth.service';
+import { AuthController } from './auth.controller';
 
-describe('AuthService — Security Sprint S1, last_login_at Lifecycle & MFA Correctness', () => {
+describe('AuthService — Security Sprint S1, SuperAdmin-Only 2FA & MFA Correctness', () => {
   const userId = '11111111-1111-1111-1111-111111111111';
+  const superAdminId = '99999999-9999-9999-9999-999999999999';
   const branchId = '22222222-2222-2222-2222-222222222222';
 
   const baseUser = {
@@ -18,6 +20,28 @@ describe('AuthService — Security Sprint S1, last_login_at Lifecycle & MFA Corr
     role: { id: 'role-1', name: 'BRANCH_ADMIN', isSystem: false },
     mfaSecret: null,
     mfaPendingSecret: null,
+    backupCodes: [] as string[],
+  };
+
+  const teacherUser = {
+    id: '33333333-3333-3333-3333-333333333333',
+    email: 'teacher@nkc.edu',
+    branchId,
+    isActive: true,
+    role: { id: 'role-2', name: 'FACULTY', isSystem: true },
+    mfaSecret: null,
+    mfaPendingSecret: null,
+    backupCodes: [] as string[],
+  };
+
+  const superAdminUser = {
+    id: superAdminId,
+    email: 'superadmin@nkc.edu',
+    branchId,
+    isActive: true,
+    role: { id: 'role-sa', name: 'SUPER_ADMIN', isSystem: true },
+    mfaSecret: null as string | null,
+    mfaPendingSecret: null as string | null,
     backupCodes: [] as string[],
   };
 
@@ -80,12 +104,12 @@ describe('AuthService — Security Sprint S1, last_login_at Lifecycle & MFA Corr
       sendSecurityAlert: async () => {},
     } as any;
 
-    const mockMailer = {
-      sendMail: async () => {},
+    const mockEmailService = {
+      sendEmail: async () => ({ id: 'mock-email-id', simulated: true }),
     } as any;
 
     return {
-      service: new AuthService(mockPrisma, mockJwt, mockConfig, mockRedis, mockAlerts, mockMailer),
+      service: new AuthService(mockPrisma, mockJwt, mockConfig, mockRedis, mockAlerts, mockEmailService),
       redisStore,
     };
   };
@@ -110,7 +134,43 @@ describe('AuthService — Security Sprint S1, last_login_at Lifecycle & MFA Corr
     assert.strictEqual(result.user.id, userId);
   });
 
-  it('does NOT update lastLoginAt on password login when MFA is configured and returns mfaChallengeToken', async () => {
+  it('bypasses MFA on login for non-SUPER_ADMIN roles (BRANCH_ADMIN, FACULTY, STAFF) even if mfaSecret is set', async () => {
+    const updatedIds: string[] = [];
+    const { service, redisStore } = createAuthService({
+      user: {
+        update: async (args: any) => {
+          updatedIds.push(args.where.id);
+          return { id: args.where.id, ...args.data };
+        },
+      },
+    });
+
+    const branchAdminWithMfa = { ...baseUser, mfaSecret: 'JBSWY3DPEHPK3PXP', mfaEnabled: true };
+    const teacherWithMfa = { ...teacherUser, mfaSecret: 'JBSWY3DPEHPK3PXP', mfaEnabled: true };
+    const staffWithMfa = {
+      id: '44444444-4444-4444-4444-444444444444',
+      email: 'staff@nkc.edu',
+      branchId,
+      isActive: true,
+      role: { id: 'role-staff', name: 'STAFF', isSystem: true },
+      mfaSecret: 'JBSWY3DPEHPK3PXP',
+      mfaEnabled: true,
+    };
+
+    for (const nonSaUser of [branchAdminWithMfa, teacherWithMfa, staffWithMfa]) {
+      const result = (await service.login(nonSaUser)) as any;
+      assert.strictEqual(result.mfa_required, undefined, `Role ${nonSaUser.role.name} must bypass MFA challenge`);
+      assert.strictEqual(result.mfaChallengeToken, undefined);
+      assert(result.accessToken, `Role ${nonSaUser.role.name} must immediately receive accessToken`);
+      assert(result.refreshToken, `Role ${nonSaUser.role.name} must immediately receive refreshToken`);
+      assert.strictEqual(result.user.role, nonSaUser.role.name);
+      assert(updatedIds.includes(nonSaUser.id), 'lastLoginAt must be updated on direct login');
+    }
+
+    assert.strictEqual(redisStore.size, 3, 'Only refresh_token keys should be stored, no mfa_challenge keys');
+  });
+
+  it('triggers MFA challenge (and does NOT update lastLoginAt) on password login for SUPER_ADMIN with MFA enabled', async () => {
     let updateCalled = false;
     const { service, redisStore } = createAuthService({
       user: {
@@ -120,21 +180,22 @@ describe('AuthService — Security Sprint S1, last_login_at Lifecycle & MFA Corr
       },
     });
 
-    const mfaUser = {
-      ...baseUser,
+    const mfaSuperAdmin = {
+      ...superAdminUser,
+      mfaEnabled: true,
       mfaSecret: 'JBSWY3DPEHPK3PXP',
     };
 
-    const result = (await service.login(mfaUser)) as any;
+    const result = (await service.login(mfaSuperAdmin)) as any;
 
     assert.strictEqual(result.mfa_required, true);
     assert.strictEqual(result.userId, undefined, 'raw userId must NOT be exposed');
     assert.strictEqual(typeof result.mfaChallengeToken, 'string');
-    assert.strictEqual(redisStore.get(`mfa_challenge:${result.mfaChallengeToken}`), userId);
+    assert.strictEqual(redisStore.get(`mfa_challenge:${result.mfaChallengeToken}`), superAdminId);
     assert.strictEqual(updateCalled, false, 'prisma.user.update must NOT be called before MFA completion');
   });
 
-  it('updates lastLoginAt and consumes challenge upon successful MFA verification', async () => {
+  it('updates lastLoginAt and consumes challenge upon successful SUPER_ADMIN MFA verification', async () => {
     const validSecret = otplib.generateSecret();
     const validTotp = otplib.generateSync({ secret: validSecret });
 
@@ -142,47 +203,114 @@ describe('AuthService — Security Sprint S1, last_login_at Lifecycle & MFA Corr
     const { service, redisStore } = createAuthService({
       user: {
         findUnique: async () => ({
-          ...baseUser,
+          ...superAdminUser,
           mfaSecret: validSecret,
         }),
         update: async (args: any) => {
           capturedUserUpdate = args;
-          return { ...baseUser, ...args.data };
+          return { ...superAdminUser, ...args.data };
         },
       },
     });
 
     const challengeToken = 'valid-challenge-token';
-    redisStore.set(`mfa_challenge:${challengeToken}`, userId);
+    redisStore.set(`mfa_challenge:${challengeToken}`, superAdminId);
 
     const result = await service.verifyMfa(challengeToken, validTotp);
 
     assert(capturedUserUpdate, 'prisma.user.update must be called upon successful MFA verification');
-    assert.strictEqual(capturedUserUpdate.where.id, userId);
+    assert.strictEqual(capturedUserUpdate.where.id, superAdminId);
     assert(capturedUserUpdate.data.lastLoginAt instanceof Date);
     assert(result.accessToken);
-    assert.strictEqual(result.user.id, userId);
+    assert.strictEqual(result.user.id, superAdminId);
+    assert.strictEqual(result.user.role, 'SUPER_ADMIN');
     assert.strictEqual(redisStore.get(`mfa_challenge:${challengeToken}`), undefined);
   });
 
-  it('rejects replayed TOTP token within 90s window', async () => {
+  it('rejects non-SUPER_ADMIN users with 403 Forbidden on setupMfa, confirmMfaSetup, verifyMfa, and controller endpoints', async () => {
+    const { service, redisStore } = createAuthService({
+      user: {
+        findUnique: async ({ where }: any) =>
+          where.id === teacherUser.id
+            ? { ...teacherUser, mfaSecret: 'JBSWY3DPEHPK3PXP', mfaPendingSecret: 'JBSWY3DPEHPK3PXP' }
+            : { ...baseUser, mfaSecret: 'JBSWY3DPEHPK3PXP', mfaPendingSecret: 'JBSWY3DPEHPK3PXP' },
+      },
+    });
+
+    for (const targetId of [userId, teacherUser.id]) {
+      await assert.rejects(
+        async () => service.setupMfa(targetId),
+        (err: any) =>
+          err instanceof ForbiddenException &&
+          err.message === 'Two-factor authentication is only available for Super Admin accounts.',
+      );
+
+      await assert.rejects(
+        async () => service.confirmMfaSetup(targetId, '123456'),
+        (err: any) =>
+          err instanceof ForbiddenException &&
+          err.message === 'Two-factor authentication is only available for Super Admin accounts.',
+      );
+
+      redisStore.set(`mfa_challenge:non-sa-${targetId}`, targetId);
+      await assert.rejects(
+        async () => service.verifyMfa(`non-sa-${targetId}`, '123456'),
+        (err: any) =>
+          err instanceof ForbiddenException &&
+          err.message === 'Two-factor authentication is only available for Super Admin accounts.',
+      );
+      assert.strictEqual(redisStore.get(`mfa_challenge:non-sa-${targetId}`), undefined);
+    }
+
+    const controller = new AuthController(service);
+    await assert.rejects(
+      async () =>
+        controller.setupMfa({
+          sub: userId,
+          email: baseUser.email,
+          role: 'BRANCH_ADMIN',
+          branchId,
+        }),
+      (err: any) =>
+        err instanceof ForbiddenException &&
+        err.message === 'Two-factor authentication is only available for Super Admin accounts.',
+    );
+
+    await assert.rejects(
+      async () =>
+        controller.confirmMfaSetup(
+          {
+            sub: teacherUser.id,
+            email: teacherUser.email,
+            role: 'TEACHER',
+            branchId,
+          },
+          { token: '123456' },
+        ),
+      (err: any) =>
+        err instanceof ForbiddenException &&
+        err.message === 'Two-factor authentication is only available for Super Admin accounts.',
+    );
+  });
+
+  it('rejects replayed TOTP token within 90s window for SUPER_ADMIN', async () => {
     const validSecret = otplib.generateSecret();
     const validTotp = otplib.generateSync({ secret: validSecret });
 
     const { service, redisStore } = createAuthService({
       user: {
         findUnique: async () => ({
-          ...baseUser,
+          ...superAdminUser,
           mfaSecret: validSecret,
         }),
-        update: async () => baseUser,
+        update: async () => superAdminUser,
       },
     });
 
-    redisStore.set('mfa_challenge:c1', userId);
+    redisStore.set('mfa_challenge:c1', superAdminId);
     await service.verifyMfa('c1', validTotp);
 
-    redisStore.set('mfa_challenge:c2', userId);
+    redisStore.set('mfa_challenge:c2', superAdminId);
     await assert.rejects(
       async () => service.verifyMfa('c2', validTotp),
       (err: any) => err instanceof UnauthorizedException,
@@ -196,7 +324,7 @@ describe('AuthService — Security Sprint S1, last_login_at Lifecycle & MFA Corr
     const { service, redisStore } = createAuthService({
       user: {
         findUnique: async () => ({
-          ...baseUser,
+          ...superAdminUser,
           isActive: false,
           mfaSecret: validSecret,
         }),
@@ -208,18 +336,18 @@ describe('AuthService — Security Sprint S1, last_login_at Lifecycle & MFA Corr
       (err: any) => err instanceof UnauthorizedException,
     );
 
-    redisStore.set('mfa_challenge:inactive-challenge', userId);
+    redisStore.set('mfa_challenge:inactive-challenge', superAdminId);
     await assert.rejects(
       async () => service.verifyMfa('inactive-challenge', validTotp),
       (err: any) => err instanceof UnauthorizedException,
     );
   });
 
-  it('consumes backup code atomically via transaction and prevents reuse', async () => {
+  it('consumes backup code atomically via transaction and prevents reuse for SUPER_ADMIN', async () => {
     const backupPlain = 'ABCD1234';
     const backupHash = await argon2.hash(backupPlain);
     let currentUserState = {
-      ...baseUser,
+      ...superAdminUser,
       mfaSecret: otplib.generateSecret(),
       backupCodes: [backupHash],
     };
@@ -234,23 +362,23 @@ describe('AuthService — Security Sprint S1, last_login_at Lifecycle & MFA Corr
       },
     });
 
-    redisStore.set('mfa_challenge:b1', userId);
+    redisStore.set('mfa_challenge:b1', superAdminId);
     const result = await service.verifyMfa('b1', backupPlain);
     assert(result.accessToken);
     assert.strictEqual(currentUserState.backupCodes.length, 0);
 
-    redisStore.set('mfa_challenge:b2', userId);
+    redisStore.set('mfa_challenge:b2', superAdminId);
     await assert.rejects(
       async () => service.verifyMfa('b2', backupPlain),
       (err: any) => err instanceof UnauthorizedException,
     );
   });
 
-  it('activates mfaPendingSecret only via authenticated confirmMfaSetup', async () => {
+  it('activates mfaPendingSecret only via authenticated confirmMfaSetup for SUPER_ADMIN', async () => {
     const pendingSecret = otplib.generateSecret();
     const validTotp = otplib.generateSync({ secret: pendingSecret });
     let currentUserState: any = {
-      ...baseUser,
+      ...superAdminUser,
       mfaSecret: null,
       mfaPendingSecret: pendingSecret,
     };
@@ -265,13 +393,13 @@ describe('AuthService — Security Sprint S1, last_login_at Lifecycle & MFA Corr
       },
     });
 
-    const res = await service.confirmMfaSetup(userId, validTotp);
+    const res = await service.confirmMfaSetup(superAdminId, validTotp);
     assert.strictEqual(res.success, true);
     assert.strictEqual(currentUserState.mfaSecret, pendingSecret);
     assert.strictEqual(currentUserState.mfaPendingSecret, null);
 
     await assert.rejects(
-      async () => service.confirmMfaSetup(userId, validTotp),
+      async () => service.confirmMfaSetup(superAdminId, validTotp),
       (err: any) => err instanceof BadRequestException,
     );
   });
@@ -283,7 +411,7 @@ describe('AuthService — Security Sprint S1, last_login_at Lifecycle & MFA Corr
     const { service, redisStore } = createAuthService({
       user: {
         findUnique: async () => ({
-          ...baseUser,
+          ...superAdminUser,
           mfaSecret: validSecret,
         }),
         update: async () => {
@@ -292,7 +420,7 @@ describe('AuthService — Security Sprint S1, last_login_at Lifecycle & MFA Corr
       },
     });
 
-    redisStore.set('mfa_challenge:bad-challenge', userId);
+    redisStore.set('mfa_challenge:bad-challenge', superAdminId);
     await assert.rejects(
       async () => service.verifyMfa('bad-challenge', '000000'),
       (err: any) => {
@@ -365,7 +493,7 @@ describe('AuthService — Security Sprint S1, last_login_at Lifecycle & MFA Corr
     );
   });
 
-  it('stores SHA-256 hashed reset tokens and revokes all sessions on resetPassword', async () => {
+  it('stores SHA-256 hashed reset tokens, dispatches via EmailService, and revokes all sessions on resetPassword', async () => {
     let sentLink = '';
     const { service, redisStore } = createAuthService(
       {
@@ -376,9 +504,10 @@ describe('AuthService — Security Sprint S1, last_login_at Lifecycle & MFA Corr
       },
       {},
     );
-    (service as any).mailerService = {
-      sendMail: async (mail: any) => {
+    (service as any).emailService = {
+      sendEmail: async (mail: any) => {
         sentLink = mail.text;
+        return { id: 're_test_reset', simulated: false };
       },
     };
 

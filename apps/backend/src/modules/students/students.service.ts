@@ -106,31 +106,34 @@ export class StudentsService {
   }
 
   async createStudent(dto: CreateStudentDto, activeBranchId: string, user: User, auditContext?: { ip?: string; userAgent?: string }) {
-    // 1. Get atomic incremental sequence from Redis
+    // 1. Resolve enrollment sequence, batch validity, and branch existence concurrently
     const seqKey = `seq:student:${activeBranchId}`;
-    let seqNumber = await this.redis.incr(seqKey);
+    const resolveSequence = async () => {
+      let seq = await this.redis.incr(seqKey);
+      if (seq === 1) {
+        const dbCount = await this.prisma.student.count({ where: { branchId: activeBranchId } });
+        await this.redis.set(seqKey, dbCount + 1);
+        seq = dbCount + 1;
+      }
+      return seq;
+    };
 
-    // If first time, seed from DB count (graceful fallback)
-    if (seqNumber === 1) {
-      const dbCount = await this.prisma.student.count({ where: { branchId: activeBranchId } });
-      await this.redis.set(seqKey, dbCount + 1);
-      seqNumber = dbCount + 1;
-    }
+    const [seqNumber, batch, branch] = await Promise.all([
+      resolveSequence(),
+      this.prisma.batch.findFirst({
+        where: { id: dto.batchId, branchId: activeBranchId },
+        select: { id: true },
+      }),
+      this.prisma.branch.findUnique({
+        where: { id: activeBranchId },
+        select: { id: true },
+      }),
+    ]);
+
+    if (!batch) throw new BadRequestException('Invalid batch ID');
+    if (!branch) throw new BadRequestException('Branch not found');
 
     const enrollmentNumber = `NKC-${user.branchId.substring(0, 4)}-${new Date().getFullYear()}-${seqNumber.toString().padStart(4, '0')}`;
-
-    // Fetch batch to get course baseFee (scoped to active branch)
-    const batch = await this.prisma.batch.findFirst({
-      where: { id: dto.batchId, branchId: activeBranchId },
-      include: { course: true }
-    });
-    if (!batch) throw new BadRequestException('Invalid batch ID');
-
-    // Fetch branch to get hostelFee and messFee
-    const branch = await this.prisma.branch.findUnique({
-      where: { id: activeBranchId }
-    });
-    if (!branch) throw new BadRequestException('Branch not found');
 
 
 
@@ -239,8 +242,11 @@ export class StudentsService {
         });
       }
 
-      await this.logAudit(tx, user.id, 'CREATE', student.id, null, student, auditContext);
-      student.photoUrl = await this.signPhotoUrl(student.photoUrl);
+      const [, signedPhotoUrl] = await Promise.all([
+        this.logAudit(tx, user.id, 'CREATE', student.id, null, student, auditContext),
+        this.signPhotoUrl(student.photoUrl),
+      ]);
+      student.photoUrl = signedPhotoUrl;
       return student;
     }, { timeout: 15000 });
 
@@ -332,32 +338,62 @@ export class StudentsService {
   }
 
   async findOne(id: string, activeBranchId: string) {
-    const student = await this.prisma.student.findFirst({
-      where: { id, branchId: activeBranchId, deletedAt: null },
-      include: {
-        guardians: true,
-        enrollments: { include: { batch: { include: { course: true } } } },
-        documents: true,
-        examResults: { include: { exam: true, subject: true } }
-      },
-    });
+    const [student, audits] = await Promise.all([
+      this.prisma.student.findFirst({
+        where: { id, branchId: activeBranchId, deletedAt: null },
+        include: {
+          guardians: {
+            select: {
+              id: true,
+              name: true,
+              relationship: true,
+              phone: true,
+            },
+          },
+          enrollments: {
+            include: {
+              batch: {
+                include: {
+                  course: true,
+                },
+              },
+            },
+          },
+          documents: {
+            select: {
+              id: true,
+              fileName: true,
+              uploadedAt: true,
+              sizeBytes: true,
+            },
+          },
+          examResults: {
+            select: {
+              id: true,
+              marksObtained: true,
+              examId: true,
+              exam: { select: { name: true, examDate: true } },
+              subject: { select: { name: true, maxMarks: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.auditLog.findMany({
+        where: { entity: 'Student', entityId: id },
+        orderBy: { createdAt: 'desc' },
+        take: 20,
+        select: {
+          id: true,
+          action: true,
+          createdAt: true,
+          user: { select: { email: true } },
+        },
+      }),
+    ]);
 
     if (!student) {
       throw new NotFoundException(`Student with ID ${id} not found in your branch`);
     }
-
-    // Fetch audit history manually
-    const audits = await this.prisma.auditLog.findMany({
-      where: { entity: 'Student', entityId: id },
-      orderBy: { createdAt: 'desc' },
-      take: 20,
-      select: {
-        id: true,
-        action: true,
-        createdAt: true,
-        user: { select: { email: true } }
-      },
-    });
 
     const shapedStudent = {
       ...student,
@@ -444,33 +480,34 @@ export class StudentsService {
           });
         }
 
-        for (const g of toUpdate) {
-          await tx.guardian.update({
-            where: { id: g.id },
-            data: {
-              name: g.name.trim(),
-              relationship: g.relationship.trim(),
-              phone: g.phone.trim(),
-              email: g.email?.trim() || null,
-              occupation: g.occupation?.trim() || null,
-              isPrimary: g.isPrimary,
-            },
-          });
-        }
-
-        for (const g of toCreate) {
-          await tx.guardian.create({
-            data: {
-              studentId: id,
-              name: g.name.trim(),
-              relationship: g.relationship.trim(),
-              phone: g.phone.trim(),
-              email: g.email?.trim() || null,
-              occupation: g.occupation?.trim() || null,
-              isPrimary: g.isPrimary,
-            },
-          });
-        }
+        await Promise.all([
+          ...toUpdate.map((g: any) =>
+            tx.guardian.update({
+              where: { id: g.id },
+              data: {
+                name: g.name.trim(),
+                relationship: g.relationship.trim(),
+                phone: g.phone.trim(),
+                email: g.email?.trim() || null,
+                occupation: g.occupation?.trim() || null,
+                isPrimary: g.isPrimary,
+              },
+            }),
+          ),
+          ...toCreate.map((g: any) =>
+            tx.guardian.create({
+              data: {
+                studentId: id,
+                name: g.name.trim(),
+                relationship: g.relationship.trim(),
+                phone: g.phone.trim(),
+                email: g.email?.trim() || null,
+                occupation: g.occupation?.trim() || null,
+                isPrimary: g.isPrimary,
+              },
+            }),
+          ),
+        ]);
       }
 
       if (dataToUpdate.isHosteler === true && student.isHosteler === false) {
@@ -501,10 +538,24 @@ export class StudentsService {
     user: User,
     auditContext?: { ip?: string; userAgent?: string }
   ) {
-    const student = await this.prisma.student.findFirst({
-      where: { id: studentId, branchId: activeBranchId, deletedAt: null },
-      include: { enrollments: true },
-    });
+    const [student, targetBatch, existingTargetEnrollment] = await Promise.all([
+      this.prisma.student.findFirst({
+        where: { id: studentId, branchId: activeBranchId, deletedAt: null },
+        include: { enrollments: true },
+      }),
+      this.prisma.batch.findUnique({
+        where: { id: dto.targetBatchId },
+        select: { id: true, branchId: true, isActive: true },
+      }),
+      this.prisma.enrollment.findUnique({
+        where: {
+          studentId_batchId: {
+            studentId,
+            batchId: dto.targetBatchId,
+          },
+        },
+      }),
+    ]);
 
     if (!student) {
       throw new NotFoundException(`Student not found in your branch`);
@@ -513,10 +564,6 @@ export class StudentsService {
     if (student.status !== 'ENROLLED') {
       throw new BadRequestException(`Cannot transfer batch for inactive student (${student.status}). Reactivate student first.`);
     }
-
-    const targetBatch = await this.prisma.batch.findUnique({
-      where: { id: dto.targetBatchId },
-    });
 
     if (!targetBatch) {
       throw new NotFoundException(`Target batch not found`);
@@ -536,16 +583,6 @@ export class StudentsService {
     if (currentActiveEnrollment && currentActiveEnrollment.batchId === dto.targetBatchId) {
       throw new BadRequestException('Student is already actively enrolled in this batch.');
     }
-
-    // Check existing target batch enrollment to handle @@unique([studentId, batchId])
-    const existingTargetEnrollment = await this.prisma.enrollment.findUnique({
-      where: {
-        studentId_batchId: {
-          studentId,
-          batchId: dto.targetBatchId,
-        },
-      },
-    });
 
     if (existingTargetEnrollment && existingTargetEnrollment.status === 'COMPLETED') {
       throw new BadRequestException('Student has already completed this batch. Re-enrollment into a completed batch is not allowed.');

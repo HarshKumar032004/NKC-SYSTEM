@@ -13,9 +13,30 @@ export class ZodValidationPipe implements PipeTransform {
     try {
       return this.schema.parse(value);
     } catch (error: any) {
+      const issues = Array.isArray(error?.issues)
+        ? error.issues
+        : Array.isArray(error?.errors)
+          ? error.errors
+          : [];
+
+      const readableIssues = issues
+        .map((issue: any) => {
+          const path =
+            Array.isArray(issue?.path) && issue.path.length > 0 ? issue.path.join('.') : '';
+          const msg = typeof issue?.message === 'string' ? issue.message : 'Invalid value';
+          return path ? `${path}: ${msg}` : msg;
+        })
+        .filter(Boolean);
+
+      const message =
+        readableIssues.length > 0
+          ? readableIssues.join('; ')
+          : 'Invalid request payload.';
+
       throw new BadRequestException({
-        message: 'Validation failed',
-        errors: error?.errors,
+        message,
+        error: 'Bad Request',
+        errors: issues,
       });
     }
   }

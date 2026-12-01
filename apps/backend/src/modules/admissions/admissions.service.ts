@@ -18,28 +18,32 @@ export class AdmissionsService {
 
 
   async createLead(branchId: string, data: { name: string; phone: string; email?: string; source?: string }) {
-    // Basic least-loaded auto assignment
+    // Basic least-loaded auto assignment with lean select (never fetch passwordHash/secrets)
     const counselors = await this.prisma.user.findMany({
       where: { branchId, role: { name: 'COUNSELOR' }, isActive: true },
-      include: {
-        _count: {
-          select: { assignedLeads: { where: { status: { notIn: [LeadStatus.CONVERTED, LeadStatus.LOST] } } } }
-        }
-      },
+      select: { id: true },
       orderBy: { assignedLeads: { _count: 'asc' } },
-      take: 1
+      take: 1,
     });
 
     const assignedCounselorId = counselors.length > 0 ? counselors[0].id : null;
 
-    return this.prisma.lead.create({
+    const createdLead = await this.prisma.lead.create({
       data: {
         ...data,
         branchId,
         assignedCounselorId,
         status: LeadStatus.NEW,
-      }
+      },
     });
+
+    try {
+      this.eventEmitter.emit('dashboard.kpis.invalidate', { branchId });
+    } catch {
+      // Non-fatal cache invalidation error
+    }
+
+    return createdLead;
   }
 
   async getLeads(branchId: string, filters?: { search?: string, status?: LeadStatus }) {
@@ -59,9 +63,32 @@ export class AdmissionsService {
 
     return this.prisma.lead.findMany({
       where,
-      include: { assignedCounselor: { select: { id: true, email: true } }, followUps: true },
+      select: {
+        id: true,
+        branchId: true,
+        name: true,
+        phone: true,
+        email: true,
+        source: true,
+        status: true,
+        assignedCounselorId: true,
+        createdAt: true,
+        updatedAt: true,
+        assignedCounselor: { select: { id: true, email: true } },
+        followUps: {
+          select: {
+            id: true,
+            notes: true,
+            contactMethod: true,
+            outcome: true,
+            nextFollowUpDate: true,
+            createdAt: true,
+          },
+          orderBy: { createdAt: 'desc' },
+        },
+      },
       orderBy: { updatedAt: 'desc' },
-      take: 100
+      take: 100,
     });
   }
 
@@ -69,22 +96,47 @@ export class AdmissionsService {
     const effectiveBranchId = activeBranchId || user.branchId;
     if (!effectiveBranchId) throw new BadRequestException('Branch ID is required');
 
+    if (newStatus === LeadStatus.CONVERTED) {
+      throw new BadRequestException('Leads must be converted to students via the Enrollment process. You cannot manually change status to CONVERTED.');
+    }
+
     const lead = await this.prisma.lead.findFirst({
-      where: { id, branchId: effectiveBranchId }
+      where: { id, branchId: effectiveBranchId },
+      select: {
+        id: true,
+        branchId: true,
+        name: true,
+        phone: true,
+        email: true,
+        source: true,
+        status: true,
+        assignedCounselorId: true,
+        createdAt: true,
+        updatedAt: true,
+      },
     });
 
     if (!lead) throw new NotFoundException('Lead not found');
 
     LeadStateMachine.validateTransition(lead.status, newStatus);
 
-    if (newStatus === LeadStatus.CONVERTED) {
-      throw new BadRequestException('Leads must be converted to students via the Enrollment process. You cannot manually change status to CONVERTED.');
+    if (lead.status === newStatus) {
+      return lead;
     }
 
-    return this.prisma.lead.update({
+    const updatedLead = await this.prisma.lead.update({
       where: { id },
-      data: { status: newStatus }
+      data: { status: newStatus },
     });
+
+    // Non-blocking cache invalidation and audit emission
+    try {
+      this.eventEmitter.emit('dashboard.kpis.invalidate', { branchId: effectiveBranchId });
+    } catch {
+      // Non-fatal cache invalidation error
+    }
+
+    return updatedLead;
   }
 
   async logFollowUp(leadId: string, data: { notes: string; contactMethod: string; outcome?: string; nextFollowUpDate?: Date }, user: User, activeBranchId?: string) {
@@ -92,7 +144,8 @@ export class AdmissionsService {
     if (!effectiveBranchId) throw new BadRequestException('Branch ID is required');
 
     const lead = await this.prisma.lead.findFirst({
-      where: { id: leadId, branchId: effectiveBranchId }
+      where: { id: leadId, branchId: effectiveBranchId },
+      select: { id: true },
     });
 
     if (!lead) throw new NotFoundException('Lead not found');
