@@ -1,107 +1,237 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { useQuery, useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import {
-  useReactTable,
-  getCoreRowModel,
   flexRender,
-  ColumnDef,
+  getCoreRowModel,
+  useReactTable,
+  type ColumnDef,
 } from '@tanstack/react-table';
+import { AlertCircle, ArrowLeft, BookOpen, CheckCircle2, Keyboard, Save, Users } from 'lucide-react';
+import { toast } from 'sonner';
+
 import { apiClient } from '@/lib/api/client';
+import { useAuthStore } from '@/store/auth-store';
+import { Badge, StatusBadge } from '@/components/ui/badge';
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from '@/components/ui/breadcrumb';
 import { Button } from '@/components/ui/button';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
-import { Loading } from '@/components/ui/loading';
-import { useAuthStore } from '@/store/auth-store';
-import { toast } from 'sonner';
-import { Loader2, ArrowLeft, Save } from 'lucide-react';
+import { TableSkeleton } from '@/components/ui/skeleton';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { cn } from '@/lib/utils';
+
+interface SubjectDef {
+  id: string;
+  name: string;
+  maxMarks: number;
+  passingMarks: number;
+}
+
+interface ExamDetail {
+  id: string;
+  name: string;
+  batchId: string;
+  examDate: string;
+  totalMarks: number;
+  status: string;
+  batch?: { id: string; name: string } | null;
+  subjects: SubjectDef[];
+}
+
+interface EnrollmentRow {
+  id: string;
+  studentId: string;
+  student: {
+    id: string;
+    firstName: string;
+    lastName: string;
+    enrollmentNumber: string;
+  };
+}
 
 export default function MarksEntryPage() {
   const params = useParams();
   const router = useRouter();
   const examId = params.examId as string;
-  const activeBranchId = useAuthStore(s => s.activeBranchId);
+  const activeBranchId = useAuthStore((s) => s.activeBranchId);
 
-  // 1. Fetch Exam Details (includes subjects and batchId)
-  const { data: exam, isLoading: examLoading } = useQuery({
+  const {
+    data: exam,
+    isLoading: examLoading,
+    isError: examError,
+    refetch: refetchExam,
+  } = useQuery<ExamDetail>({
     queryKey: ['exam', examId],
     queryFn: async () =>
-      (await apiClient.get(`/exams/${examId}`, { params: { branchId: activeBranchId } })).data,
+      (await apiClient.get<ExamDetail>(`/exams/${examId}`, { params: { branchId: activeBranchId } }))
+        .data,
     enabled: !!examId && !!activeBranchId,
   });
 
-  // 2. Fetch Enrollments for the Batch
-  const { data: enrollments = [], isLoading: enrollmentsLoading } = useQuery({
+  const {
+    data: enrollments = [],
+    isLoading: enrollmentsLoading,
+    isError: enrollmentsError,
+    refetch: refetchEnrollments,
+  } = useQuery<EnrollmentRow[]>({
     queryKey: ['enrollments-for-exam', exam?.batchId],
     queryFn: async () =>
-      (await apiClient.get(`/students/enrollments/batch/${exam.batchId}`, {
-        params: { branchId: activeBranchId },
-      })).data,
+      (
+        await apiClient.get<EnrollmentRow[]>(`/students/enrollments/batch/${exam?.batchId}`, {
+          params: { branchId: activeBranchId },
+        })
+      ).data,
     enabled: !!exam?.batchId && !!activeBranchId,
   });
 
-  const subjects = exam?.subjects ?? [];
+  const subjects = useMemo(() => exam?.subjects ?? [], [exam?.subjects]);
 
-  // 3. Editable marks state: "studentId_subjectId" → value string
-  const [marks, setMarks] = useState<Record<string, string>>({});
+  // Editable marks map keyed by `${studentId}_${subjectId}`
+  const [marks, setMarks] = useState<Map<string, string>>(() => new Map());
 
   const handleMarkChange = (studentId: string, subjectId: string, value: string) => {
-    setMarks(prev => ({ ...prev, [`${studentId}_${subjectId}`]: value }));
+    setMarks((prev) => {
+      const next = new Map(prev);
+      next.set(`${studentId}_${subjectId}`, value);
+      return next;
+    });
   };
 
-  // 4. Table columns
-  const columns = useMemo<ColumnDef<any>[]>(() => [
-    {
-      accessorKey: 'enrollmentNumber',
-      header: 'Enrol. No.',
-      cell: info => (
-        <span className="font-mono text-xs text-slate-500">
-          {info.row.original.student.enrollmentNumber}
-        </span>
-      ),
-    },
-    {
-      accessorKey: 'name',
-      header: 'Student Name',
-      cell: info => (
-        <span className="font-medium text-slate-900">
-          {info.row.original.student.firstName} {info.row.original.student.lastName}
-        </span>
-      ),
-    },
-    ...subjects.map((sub: any) => ({
-      id: sub.id,
-      header: () => (
-        <span className="whitespace-nowrap">
-          {sub.name}
-          <span className="font-normal text-slate-400 ml-1">/{sub.maxMarks}</span>
-        </span>
-      ),
-      cell: ({ row }: any) => {
-        const key = `${row.original.studentId}_${sub.id}`;
-        const val = marks[key] ?? '';
-        const numVal = Number(val);
-        const isOver = val !== '' && numVal > sub.maxMarks;
-        return (
-          <Input
-            type="number"
-            value={val}
-            onChange={e => handleMarkChange(row.original.studentId, sub.id, e.target.value)}
-            className={[
-              'w-24 h-8 tabular-nums text-center',
-              isOver ? 'border-red-400 focus-visible:border-red-500' : '',
-            ].join(' ')}
-            max={sub.maxMarks}
-            min={0}
-            aria-label={`Marks for ${row.original.student.firstName} in ${sub.name}`}
-          />
-        );
+  const examMaxTotal = useMemo(
+    () => exam?.totalMarks || subjects.reduce((sum, s) => sum + s.maxMarks, 0),
+    [exam?.totalMarks, subjects],
+  );
+
+  const gradingSummary = useMemo(() => {
+    const totalCells = enrollments.length * subjects.length;
+    let filledCells = 0;
+    let invalidCells = 0;
+
+    for (const enr of enrollments) {
+      for (const sub of subjects) {
+        const raw = marks.get(`${enr.studentId}_${sub.id}`) ?? '';
+        if (raw.trim() !== '') {
+          filledCells += 1;
+          const numeric = Number(raw);
+          if (Number.isNaN(numeric) || numeric < 0 || numeric > sub.maxMarks) {
+            invalidCells += 1;
+          }
+        }
+      }
+    }
+
+    return {
+      totalCells,
+      filledCells,
+      invalidCells,
+      completionPct: totalCells > 0 ? Math.round((filledCells / totalCells) * 100) : 0,
+    };
+  }, [enrollments, marks, subjects]);
+
+  const columns = useMemo<ColumnDef<EnrollmentRow>[]>(
+    () => [
+      {
+        accessorKey: 'enrollmentNumber',
+        header: 'Enrol. No.',
+        cell: (info) => (
+          <span className="numeric text-xs text-muted-foreground">
+            {info.row.original.student.enrollmentNumber}
+          </span>
+        ),
       },
-    })),
-  ], [subjects, marks]);
+      {
+        accessorKey: 'name',
+        header: 'Student Name',
+        cell: (info) => (
+          <span className="font-medium text-foreground">
+            {info.row.original.student.firstName} {info.row.original.student.lastName}
+          </span>
+        ),
+      },
+      ...subjects.map<ColumnDef<EnrollmentRow>>((sub) => ({
+        id: sub.id,
+        header: () => (
+          <div className="space-y-0.5 whitespace-nowrap">
+            <div className="text-foreground">{sub.name}</div>
+            <div className="numeric text-[10px] font-medium text-muted-foreground">
+              Max {sub.maxMarks} · Pass {sub.passingMarks}
+            </div>
+          </div>
+        ),
+        cell: ({ row }) => {
+          const key = `${row.original.studentId}_${sub.id}`;
+          const val = marks.get(key) ?? '';
+          const numVal = Number(val);
+          const isInvalid =
+            val !== '' && (Number.isNaN(numVal) || numVal < 0 || numVal > sub.maxMarks);
+
+          return (
+            <div className="flex items-center gap-1.5">
+              <Input
+                type="number"
+                value={val}
+                onChange={(e) => handleMarkChange(row.original.studentId, sub.id, e.target.value)}
+                aria-invalid={isInvalid}
+                className={cn(
+                  'numeric h-8 w-24 bg-background text-center',
+                  isInvalid &&
+                    'border-destructive bg-destructive-subtle/40 text-destructive focus-visible:border-destructive',
+                )}
+                max={sub.maxMarks}
+                min={0}
+                aria-label={`Marks for ${row.original.student.firstName} in ${sub.name}`}
+              />
+            </div>
+          );
+        },
+      })),
+      {
+        id: 'liveTotal',
+        header: () => <span className="block text-right">Total</span>,
+        cell: ({ row }) => {
+          let rowSum = 0;
+          let hasAnyEntry = false;
+          for (const sub of subjects) {
+            const raw = marks.get(`${row.original.studentId}_${sub.id}`) ?? '';
+            if (raw.trim() !== '') {
+              hasAnyEntry = true;
+              const num = Number(raw);
+              if (!Number.isNaN(num)) rowSum += num;
+            }
+          }
+
+          return (
+            <div className="numeric text-right font-semibold text-foreground">
+              {hasAnyEntry ? rowSum : '—'}
+              <span className="ml-1 text-xs font-normal text-muted-foreground">
+                /{examMaxTotal}
+              </span>
+            </div>
+          );
+        },
+      },
+    ],
+    [examMaxTotal, marks, subjects],
+  );
 
   const table = useReactTable({
     data: enrollments,
@@ -109,82 +239,150 @@ export default function MarksEntryPage() {
     getCoreRowModel: getCoreRowModel(),
   });
 
-  // 5. Save mutation
   const saveMutation = useMutation({
     mutationFn: async () => {
       for (const sub of subjects) {
         await apiClient.post(`/exams/${examId}/marks`, {
           subjectId: sub.id,
-          marks: enrollments.map((enr: any) => ({
+          marks: enrollments.map((enr) => ({
             studentId: enr.studentId,
-            marksObtained: Number(marks[`${enr.studentId}_${sub.id}`] ?? 0),
+            marksObtained: Number(marks.get(`${enr.studentId}_${sub.id}`) ?? 0),
           })),
         });
       }
     },
     onSuccess: () => {
-      toast.success('Marks saved successfully!');
+      toast.success('Marks saved successfully');
       router.push('/exams');
     },
-    onError: (err: any) => {
-      toast.error(err.response?.data?.message ?? 'Failed to save marks. Please try again.');
+    onError: (err: unknown) => {
+      const apiMsg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      toast.error(apiMsg ?? 'Failed to save marks. Please try again.');
     },
   });
 
+  const handleSave = () => {
+    if (gradingSummary.invalidCells > 0) {
+      toast.error('Please fix out-of-range marks before saving.');
+      return;
+    }
+    saveMutation.mutate();
+  };
+
   const isPageLoading = examLoading || enrollmentsLoading;
+  const hasError = examError || enrollmentsError;
 
   return (
-    <div className="flex flex-col gap-6">
-      {/* Page Header */}
+    <div className="flex flex-col gap-5">
       <PageHeader
+        breadcrumbs={
+          <Breadcrumb>
+            <BreadcrumbList>
+              <BreadcrumbItem>
+                <BreadcrumbLink asChild>
+                  <Link href="/exams">Exams &amp; Grading</Link>
+                </BreadcrumbLink>
+              </BreadcrumbItem>
+              <BreadcrumbSeparator />
+              <BreadcrumbItem>
+                <BreadcrumbPage>{exam?.name ?? 'Marks Entry'}</BreadcrumbPage>
+              </BreadcrumbItem>
+            </BreadcrumbList>
+          </Breadcrumb>
+        }
         title={exam?.name ?? 'Marks Entry'}
         description={
           exam
-            ? `Batch: ${exam.batch?.name ?? '—'} · ${new Date(exam.examDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`
-            : 'Use Tab / Enter to navigate between cells rapidly'
+            ? `Batch: ${exam.batch?.name ?? '—'} · Scheduled for ${new Date(exam.examDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`
+            : 'Enter student subject marks rapidly with keyboard navigation.'
         }
       >
-        {/* Actions in children slot */}
         <Button
           variant="outline"
           size="sm"
           onClick={() => router.push('/exams')}
           aria-label="Go back to exams list"
         >
-          <ArrowLeft className="h-3.5 w-3.5" />
+          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
           Back
         </Button>
-        <Button 
+        <Button
           size="sm"
-          onClick={() => saveMutation.mutate()} 
+          onClick={handleSave}
           isLoading={saveMutation.isPending}
-          disabled={isPageLoading}
+          disabled={isPageLoading || enrollments.length === 0 || subjects.length === 0}
           aria-label="Save marks"
-          className="gap-2"
         >
+          <Save className="h-3.5 w-3.5" aria-hidden="true" />
           Save Marks
         </Button>
       </PageHeader>
 
-      {/* Marks Table */}
-      <div className="bg-white rounded-lg border border-slate-200 shadow-[0_1px_3px_rgba(0,0,0,0.06)] overflow-hidden">
-        {/* Sticky-header scrollable table */}
-        <div className="overflow-auto max-h-[calc(100vh-220px)]">
+      {/* Live Grading Strip */}
+      {!isPageLoading && !hasError && exam && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-xs">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {exam.status && <StatusBadge status={exam.status} />}
+            <Badge variant="outline" className="gap-1.5">
+              <Users className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+              <span className="numeric">{enrollments.length}</span> students
+            </Badge>
+            <Badge variant="outline" className="gap-1.5">
+              <BookOpen className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+              <span className="numeric">{subjects.length}</span> subjects
+            </Badge>
+            <Badge variant="primary" className="numeric">
+              Max Total: {examMaxTotal}
+            </Badge>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {gradingSummary.invalidCells > 0 ? (
+              <Badge variant="error" className="gap-1.5">
+                <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="numeric">{gradingSummary.invalidCells}</span> out-of-range{' '}
+                {gradingSummary.invalidCells === 1 ? 'entry' : 'entries'}
+              </Badge>
+            ) : (
+              <Badge variant="success" className="gap-1.5">
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="numeric">
+                  {gradingSummary.filledCells}/{gradingSummary.totalCells}
+                </span>{' '}
+                cells filled ({gradingSummary.completionPct}%)
+              </Badge>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Marks Spreadsheet Table */}
+      <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+        <div className="max-h-[calc(100vh-270px)] overflow-auto">
           {isPageLoading ? (
-            <div className="py-20">
-              <Loading variant="card" text="Loading exam data..." />
-            </div>
+            <TableSkeleton rows={8} columns={4} />
+          ) : hasError ? (
+            <EmptyState
+              type="error"
+              retry={() => {
+                refetchExam();
+                refetchEnrollments();
+              }}
+            />
           ) : enrollments.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-16 text-center">
-              <p className="text-sm font-medium text-slate-900">No students enrolled</p>
-              <p className="text-xs text-slate-500 mt-1">This batch has no active enrollments.</p>
-            </div>
+            <EmptyState
+              type="students"
+              title="No students enrolled"
+              description="This batch currently has no active student enrollments."
+              action={{ label: 'Back to Exams', href: '/exams' }}
+            />
           ) : (
             <Table aria-label={`Marks entry for ${exam?.name ?? 'exam'}`}>
-              <TableHeader className="sticky top-0 bg-white z-10 shadow-[0_1px_0_0_#E2E8F0]">
-                {table.getHeaderGroups().map(headerGroup => (
+              <TableHeader className="sticky top-0 z-10 border-b border-border bg-muted/95 backdrop-blur-sm">
+                {table.getHeaderGroups().map((headerGroup) => (
                   <TableRow key={headerGroup.id}>
-                    {headerGroup.headers.map(header => (
+                    {headerGroup.headers.map((header) => (
                       <TableHead key={header.id}>
                         {flexRender(header.column.columnDef.header, header.getContext())}
                       </TableHead>
@@ -193,9 +391,9 @@ export default function MarksEntryPage() {
                 ))}
               </TableHeader>
               <TableBody>
-                {table.getRowModel().rows.map(row => (
+                {table.getRowModel().rows.map((row) => (
                   <TableRow key={row.id}>
-                    {row.getVisibleCells().map(cell => (
+                    {row.getVisibleCells().map((cell) => (
                       <TableCell key={cell.id}>
                         {flexRender(cell.column.columnDef.cell, cell.getContext())}
                       </TableCell>
@@ -207,15 +405,21 @@ export default function MarksEntryPage() {
           )}
         </div>
 
-        {/* Footer hint */}
-        {!isPageLoading && enrollments.length > 0 && (
-          <div className="border-t border-slate-100 px-4 py-2.5 bg-slate-50/60">
-            <p className="text-xs text-slate-400">
-              {enrollments.length} student{enrollments.length !== 1 ? 's' : ''} · Use{' '}
-              <kbd className="px-1 py-0.5 text-[10px] font-mono bg-white border border-slate-200 rounded">Tab</kbd>
-              {' '}or{' '}
-              <kbd className="px-1 py-0.5 text-[10px] font-mono bg-white border border-slate-200 rounded">Enter</kbd>
-              {' '}to move between cells
+        {!isPageLoading && !hasError && enrollments.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/40 px-4 py-2.5">
+            <p className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Keyboard className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+              <span>
+                <span className="numeric font-medium text-foreground">{enrollments.length}</span>{' '}
+                {enrollments.length === 1 ? 'student' : 'students'} · Press{' '}
+                <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] text-foreground">
+                  Tab
+                </kbd>{' '}
+                to jump across cells
+              </span>
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Blank cells default to <span className="numeric font-medium text-foreground">0</span> on submit.
             </p>
           </div>
         )}

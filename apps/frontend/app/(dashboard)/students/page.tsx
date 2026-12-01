@@ -3,14 +3,18 @@
 import { Suspense, useCallback, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useQuery, useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { Filter, GraduationCap, Layers, Loader2, Plus, UserCheck, Users, X } from 'lucide-react';
+
 import { apiClient } from '@/lib/api/client';
 import { useAuthStore } from '@/store/auth-store';
-import { Plus, Loader2 } from 'lucide-react';
-import { DataTableFilter } from '@/components/ui/data-table-filter';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { DataTableFilter } from '@/components/ui/data-table-filter';
 import { Loading } from '@/components/ui/loading';
 import { PageHeader } from '@/components/ui/page-header';
+import { cn } from '@/lib/utils';
 import { StudentList, type StudentListItem } from './components/student-list';
 
 const FILTER_KEYS = ['search', 'status', 'batchId', 'isHosteler', 'feeStatus'] as const;
@@ -173,8 +177,22 @@ function StudentsPageContent() {
 
   const students = useMemo(
     () => data?.pages.flatMap((page) => page.data) ?? [],
-    [data]
+    [data],
   );
+
+  const summaryStats = useMemo(() => {
+    const enrolled = students.filter((s) => s.status === 'ENROLLED').length;
+    const batchAssigned = students.filter((s) =>
+      s.enrollments?.some((e) => e.status === 'ACTIVE' && e.batch?.name)
+    ).length;
+    const activeFilterCount = Object.keys(filters).length;
+    return {
+      loaded: students.length,
+      enrolled,
+      batchAssigned,
+      activeFilterCount,
+    };
+  }, [students, filters]);
 
   const filterOptions = useMemo(
     () => [
@@ -215,42 +233,106 @@ function StudentsPageContent() {
   );
 
   const clearFilters = useCallback(() => replaceFilterUrl({}), [replaceFilterUrl]);
-
   const hasActiveFilters = Object.keys(filters).length > 0;
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="page-enter flex flex-col gap-6">
       <PageHeader
         title="Students"
-        description="Search and manage student records for the active branch."
+        description="Search, filter, and manage student enrollments and academic records."
       >
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           {isFetching && !isLoading && (
             <Loader2
-              className="h-4 w-4 animate-spin text-content-muted"
+              className="h-4 w-4 animate-spin text-muted-foreground"
               aria-label="Refreshing student list"
             />
           )}
-          <Button asChild>
+          <Button asChild size="sm">
             <Link href="/students/new" prefetch={false}>
-              <Plus className="mr-2 h-4 w-4" aria-hidden="true" /> Add student
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Enroll Student
             </Link>
           </Button>
         </div>
       </PageHeader>
 
-      <div
+      {/* ── SUMMARY STRIP ── */}
+      <section aria-label="Directory summary" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {[
+          {
+            label: 'Loaded Students',
+            value: summaryStats.loaded.toLocaleString('en-IN'),
+            icon: Users,
+            tone: 'border-primary/20 bg-primary-subtle text-primary',
+          },
+          {
+            label: 'Enrolled Status',
+            value: summaryStats.enrolled.toLocaleString('en-IN'),
+            icon: UserCheck,
+            tone: 'border-success/20 bg-success-subtle text-success',
+          },
+          {
+            label: 'Batch Assigned',
+            value: summaryStats.batchAssigned.toLocaleString('en-IN'),
+            icon: GraduationCap,
+            tone: 'border-info/20 bg-info-subtle text-info',
+          },
+          {
+            label: 'Active Batches',
+            value: batches.length.toLocaleString('en-IN'),
+            icon: Layers,
+            tone: 'border-amber-500/25 bg-highlight-subtle text-highlight',
+          },
+        ].map(({ label, value, icon: Icon, tone }) => (
+          <Card key={label} className="min-w-0 overflow-hidden">
+            <CardContent className="flex items-center justify-between gap-3 p-4">
+              <div className="min-w-0">
+                <p className="truncate text-xs font-medium text-muted-foreground">{label}</p>
+                <p className="numeric mt-1 text-xl font-semibold tracking-tight text-foreground">
+                  {value}
+                </p>
+              </div>
+              <div className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border', tone)}>
+                <Icon className="h-4 w-4" aria-hidden="true" />
+              </div>
+            </CardContent>
+          </Card>
+        ))}
+      </section>
+
+      {/* ── REFINED FILTER TOOLBAR ── */}
+      <section
         aria-label="Student list filters"
-        className="rounded-lg border border-border bg-surface p-3 sm:p-4"
+        className="rounded-xl border border-border bg-card p-3.5 shadow-xs sm:p-4"
       >
-        <DataTableFilter
-          searchPlaceholder="Search students by name or ID..."
-          filters={filterOptions}
-          values={filters}
-          onFilterChange={replaceFilterUrl}
-          onImmediateFilterChange={replaceFilterUrl}
-        />
-      </div>
+        <div className="[&>div]:mb-0">
+          <DataTableFilter
+            searchPlaceholder="Search students by name, email, or enrollment ID…"
+            filters={filterOptions}
+            values={filters}
+            onFilterChange={replaceFilterUrl}
+            onImmediateFilterChange={replaceFilterUrl}
+          />
+        </div>
+        {hasActiveFilters && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+              <Filter className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+              <span>Active filters:</span>
+              {Object.entries(filters).map(([key, val]) => (
+                <Badge key={key} variant="primary" className="text-[10px]">
+                  {key}: {key === 'batchId' ? (batches.find((b) => b.id === val)?.name ?? val) : val}
+                </Badge>
+              ))}
+            </div>
+            <Button variant="ghost" size="sm" onClick={clearFilters} className="h-7 text-xs">
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+              Clear filters
+            </Button>
+          </div>
+        )}
+      </section>
 
       <StudentList
         students={students}
@@ -269,7 +351,7 @@ function StudentsPageContent() {
 
 export default function StudentsPage() {
   return (
-    <Suspense fallback={<Loading variant="page" text="Loading students..." />}>
+    <Suspense fallback={<Loading variant="page" text="Loading students…" />}>
       <StudentsPageContent />
     </Suspense>
   );

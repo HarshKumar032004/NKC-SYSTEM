@@ -8,20 +8,26 @@ import {
   ArrowRightLeft,
   BarChart3,
   CalendarDays,
+  Camera,
+  CreditCard,
   Download,
+  FileArchive,
+  FileImage,
+  FileSpreadsheet,
   FileText,
   History,
+  Loader2,
   Mail,
   MapPin,
   Pencil,
   Phone,
   ShieldAlert,
+  ShieldCheck,
   Upload,
-  UserCircle,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { useRef, useState, type ChangeEvent, type DragEvent, type ReactNode } from 'react';
 import {
   CartesianGrid,
   Line,
@@ -33,11 +39,10 @@ import {
 } from 'recharts';
 import { toast } from 'sonner';
 
-
 import { apiClient } from '@/lib/api/client';
 import { formatDecimal } from '@/lib/formatters/decimal';
 import { formatSensitiveIdentifier } from '@/lib/formatters/sensitive';
-
+import { useTheme } from '@/components/theme/theme-provider';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import {
@@ -59,7 +64,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
-import { ErrorState } from '@/components/ui/state-patterns';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PageHeader } from '@/components/ui/page-header';
@@ -71,6 +75,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import { ErrorState } from '@/components/ui/state-patterns';
 import {
   Table,
   TableBody,
@@ -80,6 +85,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { cn } from '@/lib/utils';
 
 interface StudentGuardian {
   id: string;
@@ -157,11 +163,17 @@ interface StudentProfile {
   auditHistory: StudentAuditEntry[];
 }
 
+interface BatchOption {
+  id: string;
+  name: string;
+  course?: { name?: string } | null;
+}
+
 function formatDate(value?: string | null) {
   if (!value) return 'Not provided';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return 'Not provided';
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat('en-IN', {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -172,7 +184,7 @@ function formatDateTime(value?: string | null) {
   if (!value) return 'Not provided';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return 'Not provided';
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat('en-IN', {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(date);
@@ -190,11 +202,48 @@ function formatEnumLabel(value?: string | null) {
 function formatFileSize(value: number) {
   if (!Number.isFinite(value) || value < 0) return 'Unknown size';
   if (value < 1024) return `${value} B`;
-  return `${(value / 1024).toFixed(1)} KB`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function getActiveEnrollment(enrollments: StudentEnrollment[]) {
   return enrollments.find((enrollment) => enrollment.status === 'ACTIVE');
+}
+
+function getInitials(firstName: string, lastName: string) {
+  const first = firstName?.trim().charAt(0) ?? '';
+  const last = lastName?.trim().charAt(0) ?? '';
+  return `${first}${last}`.toUpperCase() || 'S';
+}
+
+function getFileTypeMeta(fileName: string) {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.pdf')) {
+    return {
+      label: 'PDF',
+      icon: FileText,
+      badgeTone: 'border-rose-500/25 bg-rose-500/10 text-rose-700 dark:text-rose-300',
+    };
+  }
+  if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.webp')) {
+    return {
+      label: 'IMG',
+      icon: FileImage,
+      badgeTone: 'border-teal-500/25 bg-teal-500/10 text-teal-700 dark:text-teal-300',
+    };
+  }
+  if (lower.endsWith('.csv') || lower.endsWith('.xlsx')) {
+    return {
+      label: 'SHEET',
+      icon: FileSpreadsheet,
+      badgeTone: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+    };
+  }
+  return {
+    label: 'FILE',
+    icon: FileArchive,
+    badgeTone: 'border-border bg-muted text-muted-foreground',
+  };
 }
 
 function DetailItem({
@@ -207,8 +256,10 @@ function DetailItem({
   className?: string;
 }) {
   return (
-    <div className={`min-w-0 ${className}`}>
-      <dt className="text-xs font-medium uppercase tracking-wide text-content-subtle">{label}</dt>
+    <div className={cn('min-w-0', className)}>
+      <dt className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+        {label}
+      </dt>
       <dd className="mt-1 break-words text-sm text-foreground">{children}</dd>
     </div>
   );
@@ -216,7 +267,7 @@ function DetailItem({
 
 function ProfileSectionTitle({ children }: { children: ReactNode }) {
   return (
-    <h2 className="text-lg font-semibold leading-none tracking-tight text-foreground">
+    <h2 className="text-base font-semibold leading-snug tracking-tight text-foreground">
       {children}
     </h2>
   );
@@ -238,7 +289,10 @@ function ContactValue({
     <a
       href={href}
       aria-label={`${type === 'email' ? 'Email' : 'Call'} ${studentName}`}
-      className="inline-flex max-w-full items-start gap-2 break-words text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
+      className={cn(
+        'inline-flex max-w-full items-start gap-2 break-words text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
+        type === 'phone' && 'numeric'
+      )}
     >
       <Icon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
       <span className="break-words">{value}</span>
@@ -252,16 +306,16 @@ function ProfileSkeleton() {
       role="status"
       aria-live="polite"
       aria-busy="true"
-      className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-4 sm:px-6 lg:px-8"
+      className="mx-auto flex w-full max-w-7xl flex-col gap-6"
     >
       <div className="space-y-3">
         <Skeleton className="h-4 w-28" />
         <Skeleton className="h-8 w-64" />
         <Skeleton className="h-4 w-80 max-w-full" />
       </div>
-      <Card aria-hidden="true">
-        <CardContent className="flex flex-col gap-5 p-5 sm:flex-row sm:items-center">
-          <Skeleton className="h-20 w-20 shrink-0 rounded-full" />
+      <Card aria-hidden="true" className="rounded-2xl">
+        <CardContent className="flex flex-col gap-5 p-6 sm:flex-row sm:items-center">
+          <Skeleton className="h-24 w-24 shrink-0 rounded-2xl" />
           <div className="min-w-0 flex-1 space-y-3">
             <div className="flex gap-2">
               <Skeleton className="h-5 w-20" />
@@ -275,7 +329,7 @@ function ProfileSkeleton() {
           </div>
         </CardContent>
       </Card>
-      <Skeleton className="h-11 w-full" />
+      <Skeleton className="h-11 w-full rounded-xl" />
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.3fr)_minmax(18rem,0.7fr)]">
         <Card aria-hidden="true" className="h-72" />
         <Card aria-hidden="true" className="h-72" />
@@ -284,7 +338,21 @@ function ProfileSkeleton() {
   );
 }
 
-function StudentSummary({ student }: { student: StudentProfile }) {
+function StudentSummary({
+  student,
+  isPhotoUploading,
+  photoInputRef,
+  onPhotoUpload,
+  isExportingPii,
+  onExportPii,
+}: {
+  student: StudentProfile;
+  isPhotoUploading: boolean;
+  photoInputRef: React.RefObject<HTMLInputElement | null>;
+  onPhotoUpload: (event: ChangeEvent<HTMLInputElement>) => void;
+  isExportingPii: boolean;
+  onExportPii: () => void;
+}) {
   const studentName = `${student.firstName} ${student.lastName}`;
   const activeEnrollment = getActiveEnrollment(student.enrollments);
   const activeBatch = activeEnrollment?.batch?.name;
@@ -293,41 +361,119 @@ function StudentSummary({ student }: { student: StudentProfile }) {
   return (
     <section
       aria-label="Student summary"
-      className="rounded-lg border border-border bg-surface shadow-sm"
+      className="overflow-hidden rounded-2xl border border-border/80 bg-card shadow-xs"
     >
-      <div className="flex flex-col gap-5 p-5 sm:flex-row sm:items-center sm:p-6">
-        <Avatar className="h-20 w-20 shrink-0 rounded-xl border border-border sm:h-24 sm:w-24">
-          {hasUsablePhoto ? (
-            <AvatarImage src={student.photoUrl ?? undefined} alt={`${studentName} profile`} />
-          ) : null}
-          <AvatarFallback className="rounded-xl bg-primary-subtle text-primary">
-            <UserCircle className="h-10 w-10" aria-hidden="true" />
-          </AvatarFallback>
-        </Avatar>
-
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge status={student.status} />
-            <Badge variant="outline">{formatEnumLabel(student.gender)}</Badge>
+      <div className="h-1.5 w-full bg-primary/80" aria-hidden="true" />
+      <div className="flex flex-col gap-6 p-5 sm:p-6 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
+          {/* Avatar + Photo Upload Overlay */}
+          <div className="relative h-20 w-20 shrink-0 sm:h-24 sm:w-24">
+            <Avatar className="h-full w-full rounded-2xl border border-border shadow-xs">
+              {hasUsablePhoto ? (
+                <AvatarImage src={student.photoUrl ?? undefined} alt={`${studentName} profile`} />
+              ) : null}
+              <AvatarFallback className="rounded-2xl bg-primary-subtle text-xl font-semibold text-primary">
+                {getInitials(student.firstName, student.lastName)}
+              </AvatarFallback>
+            </Avatar>
+            <button
+              type="button"
+              onClick={() => photoInputRef.current?.click()}
+              disabled={isPhotoUploading}
+              aria-label="Upload student photo"
+              title="Update student photo"
+              className="absolute -bottom-1.5 -right-1.5 flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-foreground shadow-sm transition-colors hover:border-primary hover:bg-primary-subtle hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+            >
+              {isPhotoUploading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" aria-hidden="true" />
+              ) : (
+                <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={onPhotoUpload}
+            />
           </div>
 
-          <dl className="mt-4 grid gap-4 sm:grid-cols-3">
-            <DetailItem label="Enrollment number">
-              <span className="font-medium">{student.enrollmentNumber}</span>
-            </DetailItem>
-            <DetailItem label="Active batch">
-              {activeBatch ? (
-                <Badge variant="outline">{activeBatch}</Badge>
+          <div className="min-w-0 flex-1 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusBadge status={student.status} />
+              <Badge variant="outline">{formatEnumLabel(student.gender)}</Badge>
+              {student.isHosteler && <Badge variant="info">Hosteler</Badge>}
+            </div>
+
+            <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-3">
+              <DetailItem label="Enrollment number">
+                <span className="numeric font-semibold text-foreground">
+                  {student.enrollmentNumber}
+                </span>
+              </DetailItem>
+              <DetailItem label="Active batch">
+                {activeBatch ? (
+                  <Badge variant="primary" className="font-medium">
+                    {activeBatch}
+                  </Badge>
+                ) : (
+                  <span className="text-muted-foreground">No active batch</span>
+                )}
+              </DetailItem>
+              <DetailItem label="Admission date">
+                <time className="numeric" dateTime={student.admissionDate ?? undefined}>
+                  {formatDate(student.admissionDate)}
+                </time>
+              </DetailItem>
+            </dl>
+          </div>
+        </div>
+
+        {/* Contact & Quick Action Strip */}
+        <div className="flex flex-col gap-3 border-t border-border/80 pt-4 lg:items-end lg:border-t-0 lg:pt-0">
+          <div className="flex flex-wrap gap-2">
+            {student.phone && (
+              <a
+                href={`tel:${student.phone}`}
+                className="numeric inline-flex items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/35 hover:bg-primary-subtle/50"
+              >
+                <Phone className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                {student.phone}
+              </a>
+            )}
+            {student.email && (
+              <a
+                href={`mailto:${student.email}`}
+                className="inline-flex max-w-[14rem] items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/35 hover:bg-primary-subtle/50"
+              >
+                <Mail className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+                <span className="truncate">{student.email}</span>
+              </a>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" asChild>
+              <Link href={`/fees/${student.id}`}>
+                <CreditCard className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                Fee Ledger
+              </Link>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={onExportPii}
+              disabled={isExportingPii}
+            >
+              {isExportingPii ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" aria-hidden="true" />
               ) : (
-                <span className="text-content-muted">No active batch</span>
+                <ShieldCheck className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
               )}
-            </DetailItem>
-            <DetailItem label="Admission date">
-              <time dateTime={student.admissionDate ?? undefined}>
-                {formatDate(student.admissionDate)}
-              </time>
-            </DetailItem>
-          </dl>
+              Export Data
+            </Button>
+          </div>
         </div>
       </div>
     </section>
@@ -349,7 +495,9 @@ function OverviewTab({ student }: { student: StudentProfile }) {
           <CardContent>
             <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
               <DetailItem label="Date of birth">
-                <time dateTime={student.dob}>{formatDate(student.dob)}</time>
+                <time className="numeric" dateTime={student.dob}>
+                  {formatDate(student.dob)}
+                </time>
               </DetailItem>
               <DetailItem label="Gender">{formatEnumLabel(student.gender)}</DetailItem>
               <DetailItem label="Blood group">{formatEnumLabel(student.bloodGroup)}</DetailItem>
@@ -359,14 +507,14 @@ function OverviewTab({ student }: { student: StudentProfile }) {
               <DetailItem label="Address" className="sm:col-span-2">
                 <span className="inline-flex items-start gap-2 whitespace-pre-line">
                   <MapPin
-                    className="mt-0.5 h-4 w-4 shrink-0 text-content-subtle"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
                     aria-hidden="true"
                   />
                   {student.address || 'Not provided'}
                 </span>
               </DetailItem>
               <DetailItem label="Aadhaar number" className="sm:col-span-2">
-                <span className="font-medium tracking-wide">
+                <span className="numeric font-medium tracking-wide">
                   {formatSensitiveIdentifier(student.aadharNumber)}
                 </span>
               </DetailItem>
@@ -377,7 +525,7 @@ function OverviewTab({ student }: { student: StudentProfile }) {
         <Card>
           <CardHeader>
             <ProfileSectionTitle>Contact information</ProfileSectionTitle>
-            <CardDescription>Use these details to contact {studentName}.</CardDescription>
+            <CardDescription>Use these details to reach {studentName}.</CardDescription>
           </CardHeader>
           <CardContent>
             <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
@@ -404,7 +552,7 @@ function OverviewTab({ student }: { student: StudentProfile }) {
         <Card>
           <CardHeader>
             <ProfileSectionTitle>Enrollment</ProfileSectionTitle>
-            <CardDescription>Current academic placement and admission context.</CardDescription>
+            <CardDescription>Current academic placement and billing mode.</CardDescription>
           </CardHeader>
           <CardContent>
             <dl className="grid gap-y-5">
@@ -425,12 +573,12 @@ function OverviewTab({ student }: { student: StudentProfile }) {
 
         <Card>
           <CardHeader>
-            <ProfileSectionTitle>Finance & hostel</ProfileSectionTitle>
+            <ProfileSectionTitle>Finance &amp; hostel</ProfileSectionTitle>
           </CardHeader>
           <CardContent>
             <dl className="grid gap-y-5 sm:grid-cols-2 lg:grid-cols-1">
               <DetailItem label="Fee discount">
-                {formatDecimal(student.discountPercent)}%
+                <span className="numeric font-semibold">{formatDecimal(student.discountPercent)}%</span>
               </DetailItem>
               <DetailItem label="Hosteler">{student.isHosteler ? 'Yes' : 'No'}</DetailItem>
             </dl>
@@ -440,19 +588,19 @@ function OverviewTab({ student }: { student: StudentProfile }) {
         <Card>
           <CardHeader>
             <ProfileSectionTitle>Guardians</ProfileSectionTitle>
-            <CardDescription>Guardian contacts recorded during admission.</CardDescription>
+            <CardDescription>Primary and emergency guardian contacts.</CardDescription>
           </CardHeader>
           <CardContent>
             {student.guardians.length > 0 ? (
-              <ul className="space-y-3">
+              <ul className="space-y-2.5">
                 {student.guardians.map((guardian) => (
                   <li
                     key={guardian.id}
-                    className="rounded-md border border-border bg-surface-muted p-3"
+                    className="rounded-xl border border-border bg-muted/40 p-3.5"
                   >
-                    <p className="break-words font-medium text-foreground">
+                    <p className="break-words text-sm font-semibold text-foreground">
                       {guardian.name}
-                      <span className="font-normal text-content-muted">
+                      <span className="font-normal text-muted-foreground">
                         {' '}
                         · {guardian.relationship}
                       </span>
@@ -460,7 +608,7 @@ function OverviewTab({ student }: { student: StudentProfile }) {
                     <a
                       href={`tel:${guardian.phone}`}
                       aria-label={`Call guardian ${guardian.name}`}
-                      className="mt-1 inline-flex items-center gap-2 text-sm text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
+                      className="numeric mt-1.5 inline-flex items-center gap-2 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                     >
                       <Phone className="h-3.5 w-3.5" aria-hidden="true" />
                       {guardian.phone}
@@ -483,14 +631,20 @@ function OverviewTab({ student }: { student: StudentProfile }) {
   );
 }
 
-function EnrollmentsTab({ student, onTransferClick }: { student: StudentProfile; onTransferClick?: () => void }) {
+function EnrollmentsTab({
+  student,
+  onTransferClick,
+}: {
+  student: StudentProfile;
+  onTransferClick?: () => void;
+}) {
   return (
     <Card>
       <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <ProfileSectionTitle>Batch allocations</ProfileSectionTitle>
           <CardDescription>
-            Current and past enrollments returned by the student profile.
+            Current and historical batch enrollments for this student.
           </CardDescription>
         </div>
         {onTransferClick && student.status === 'ENROLLED' && (
@@ -500,14 +654,14 @@ function EnrollmentsTab({ student, onTransferClick }: { student: StudentProfile;
             className="w-full gap-1.5 sm:w-auto"
             onClick={onTransferClick}
           >
-            <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            <ArrowRightLeft className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
             Transfer batch
           </Button>
         )}
       </CardHeader>
       <CardContent>
         {student.enrollments.length > 0 ? (
-          <ul className="divide-y divide-border">
+          <ul className="divide-y divide-border/80">
             {student.enrollments.map((enrollment) => (
               <li
                 key={enrollment.id}
@@ -515,16 +669,16 @@ function EnrollmentsTab({ student, onTransferClick }: { student: StudentProfile;
               >
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <p className="break-words font-medium text-foreground">
+                    <p className="break-words text-sm font-semibold text-foreground">
                       {enrollment.batch?.name || 'No batch assigned'}
                     </p>
                     <StatusBadge status={enrollment.status} />
                   </div>
-                  <p className="mt-1 break-words text-sm text-content-muted">
+                  <p className="mt-1 break-words text-xs text-muted-foreground">
                     {enrollment.batch?.course?.name || 'Course not provided'}
                     {enrollment.batch?.course?.code ? ` · ${enrollment.batch.course.code}` : ''}
                   </p>
-                  <p className="mt-2 inline-flex items-center gap-2 text-xs text-content-subtle">
+                  <p className="numeric mt-2 inline-flex items-center gap-2 text-xs text-muted-foreground">
                     <CalendarDays className="h-3.5 w-3.5" aria-hidden="true" />
                     Enrolled {formatDate(enrollment.enrolledAt)}
                   </p>
@@ -546,23 +700,48 @@ function EnrollmentsTab({ student, onTransferClick }: { student: StudentProfile;
 }
 
 function getExamChartData(results: StudentExamResult[]) {
-  const grouped = results.reduce<
-    Record<string, { name: string; totalObtained: number; totalMax: number }>
-  >((acc, result) => {
-    const current = acc[result.examId] ?? { name: result.exam.name, totalObtained: 0, totalMax: 0 };
+  const grouped = new Map<string, { name: string; totalObtained: number; totalMax: number }>();
+  for (const result of results) {
+    const current = grouped.get(result.examId) ?? {
+      name: result.exam.name,
+      totalObtained: 0,
+      totalMax: 0,
+    };
     current.totalObtained += result.marksObtained;
     current.totalMax += result.subject.maxMarks;
-    acc[result.examId] = current;
-    return acc;
-  }, {});
+    grouped.set(result.examId, current);
+  }
 
-  return Object.values(grouped).map((exam) => ({
+  return Array.from(grouped.values()).map((exam) => ({
     name: exam.name,
-    percentage: exam.totalMax > 0 ? (exam.totalObtained / exam.totalMax) * 100 : 0,
+    percentage: exam.totalMax > 0 ? Math.round((exam.totalObtained / exam.totalMax) * 1000) / 10 : 0,
   }));
 }
 
+function ExamChartTooltip({
+  active,
+  label,
+  payload,
+}: {
+  active?: boolean;
+  label?: string | number;
+  payload?: ReadonlyArray<{ value?: number | string }>;
+}) {
+  if (!active || !payload?.length) return null;
+  const score = Number(payload[0]?.value ?? 0);
+
+  return (
+    <div className="rounded-xl border border-border bg-popover/95 px-3.5 py-2.5 text-xs text-popover-foreground shadow-md backdrop-blur-sm">
+      <p className="font-semibold text-foreground">{String(label ?? '')}</p>
+      <p className="numeric mt-1 font-semibold text-primary">{score.toFixed(1)}% Score</p>
+    </div>
+  );
+}
+
 function ExamsTab({ student }: { student: StudentProfile }) {
+  const { resolvedTheme, mounted } = useTheme();
+  const isDark = mounted && resolvedTheme === 'dark';
+
   if (student.examResults.length === 0) {
     return (
       <Card>
@@ -578,36 +757,62 @@ function ExamsTab({ student }: { student: StudentProfile }) {
     );
   }
 
+  const palette = isDark
+    ? { emerald: '#14B8A6', grid: '#272B2F', tick: '#A8A29E' }
+    : { emerald: '#0F766E', grid: '#E7E5E0', tick: '#64605A' };
+
   return (
     <div className="space-y-4">
       <Card>
         <CardHeader>
           <ProfileSectionTitle>Exam performance</ProfileSectionTitle>
-          <CardDescription>Percentage score across recorded exams.</CardDescription>
+          <CardDescription>Percentage score progression across recorded exams.</CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="h-64 min-w-0 w-full sm:h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart
-                data={getExamChartData(student.examResults)}
-                margin={{ left: 0, right: 12, top: 8, bottom: 8 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                <XAxis dataKey="name" tick={{ fontSize: 11 }} tickLine={false} />
-                <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} tickLine={false} width={32} />
-                <Tooltip
-                  formatter={(value: unknown) => [`${Number(value ?? 0).toFixed(2)}%`, 'Score']}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="percentage"
-                  stroke="hsl(var(--primary))"
-                  strokeWidth={2}
-                  activeDot={{ r: 6 }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
+          {!mounted ? (
+            <Skeleton className="h-64 w-full rounded-xl sm:h-72" />
+          ) : (
+            <div className="h-64 w-full min-w-0 sm:h-72">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart
+                  data={getExamChartData(student.examResults)}
+                  margin={{ left: 0, right: 12, top: 8, bottom: 8 }}
+                >
+                  <CartesianGrid vertical={false} strokeDasharray="3 3" stroke={palette.grid} />
+                  <XAxis
+                    dataKey="name"
+                    tick={{ fill: palette.tick, fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    domain={[0, 100]}
+                    tick={{ fill: palette.tick, fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={36}
+                  />
+                  <Tooltip
+                    content={(tooltipProps) => (
+                      <ExamChartTooltip
+                        active={tooltipProps.active}
+                        label={tooltipProps.label}
+                        payload={tooltipProps.payload as ReadonlyArray<{ value?: number | string }>}
+                      />
+                    )}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="percentage"
+                    stroke={palette.emerald}
+                    strokeWidth={2.5}
+                    dot={{ r: 4, fill: palette.emerald, strokeWidth: 0 }}
+                    activeDot={{ r: 6, fill: palette.emerald, strokeWidth: 0 }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -617,13 +822,13 @@ function ExamsTab({ student }: { student: StudentProfile }) {
         </CardHeader>
         <CardContent>
           <div className="hidden overflow-x-auto sm:block">
-            <Table>
+            <Table className="data-table">
               <TableHeader>
                 <TableRow>
                   <TableHead>Exam</TableHead>
                   <TableHead>Subject</TableHead>
-                  <TableHead>Marks</TableHead>
-                  <TableHead>Max marks</TableHead>
+                  <TableHead className="text-right">Marks</TableHead>
+                  <TableHead className="text-right">Max marks</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -631,8 +836,12 @@ function ExamsTab({ student }: { student: StudentProfile }) {
                   <TableRow key={result.id}>
                     <TableCell className="font-medium">{result.exam.name}</TableCell>
                     <TableCell>{result.subject.name}</TableCell>
-                    <TableCell>{result.marksObtained}</TableCell>
-                    <TableCell>{result.subject.maxMarks}</TableCell>
+                    <TableCell className="numeric text-right font-semibold">
+                      {result.marksObtained}
+                    </TableCell>
+                    <TableCell className="numeric text-right text-muted-foreground">
+                      {result.subject.maxMarks}
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -640,10 +849,14 @@ function ExamsTab({ student }: { student: StudentProfile }) {
           </div>
           <ul className="space-y-2 sm:hidden">
             {student.examResults.map((result) => (
-              <li key={result.id} className="rounded-md border border-border bg-surface-muted p-3">
-                <p className="break-words font-medium text-foreground">{result.exam.name}</p>
-                <p className="mt-1 break-words text-sm text-content-muted">{result.subject.name}</p>
-                <p className="mt-2 text-xs text-content-subtle">
+              <li key={result.id} className="rounded-xl border border-border bg-muted/40 p-3.5">
+                <p className="break-words text-sm font-semibold text-foreground">
+                  {result.exam.name}
+                </p>
+                <p className="mt-0.5 break-words text-xs text-muted-foreground">
+                  {result.subject.name}
+                </p>
+                <p className="numeric mt-2 text-xs font-medium text-foreground">
                   Score: {result.marksObtained} / {result.subject.maxMarks}
                 </p>
               </li>
@@ -661,7 +874,8 @@ function DocumentsTab({
   setUploadDocType,
   fileInputRef,
   isUploading,
-  onUpload,
+  onUploadInput,
+  onUploadFile,
   onDownload,
 }: {
   student: StudentProfile;
@@ -669,21 +883,34 @@ function DocumentsTab({
   setUploadDocType: (value: string) => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   isUploading: boolean;
-  onUpload: (event: ChangeEvent<HTMLInputElement>) => void;
+  onUploadInput: (event: ChangeEvent<HTMLInputElement>) => void;
+  onUploadFile: (file: File) => void;
   onDownload: (documentId: string, fileName: string) => void;
 }) {
+  const [isDragging, setIsDragging] = useState(false);
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDragging(false);
+    if (isUploading) return;
+    const droppedFile = event.dataTransfer.files?.[0];
+    if (droppedFile) {
+      onUploadFile(droppedFile);
+    }
+  };
+
   return (
     <Card>
       <CardHeader className="gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <ProfileSectionTitle>Secure document vault</ProfileSectionTitle>
           <CardDescription>
-            Identity and academic records already attached to this profile.
+            Encrypted R2 document storage with presigned download access.
           </CardDescription>
         </div>
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
           <Select value={uploadDocType} onValueChange={setUploadDocType}>
-            <SelectTrigger aria-label="Document type" className="w-full sm:w-[190px]">
+            <SelectTrigger aria-label="Document type" className="w-full sm:w-[200px]">
               <SelectValue placeholder="Select type" />
             </SelectTrigger>
             <SelectContent>
@@ -701,49 +928,100 @@ function DocumentsTab({
             disabled={isUploading}
             className="w-full sm:w-auto"
           >
-            <Upload className="h-4 w-4" aria-hidden="true" />
+            {isUploading ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Upload className="h-4 w-4" aria-hidden="true" />
+            )}
             {isUploading ? 'Uploading…' : 'Upload document'}
           </Button>
           <input
             ref={fileInputRef}
             type="file"
             className="hidden"
-            onChange={onUpload}
+            onChange={onUploadInput}
             accept="image/jpeg,image/png,image/webp,application/pdf"
           />
         </div>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-5">
+        {/* Drag-and-Drop / Click Upload Zone */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isUploading) setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={handleDrop}
+          className={cn(
+            'flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed p-6 text-center transition-[background-color,border-color] duration-150',
+            isDragging
+              ? 'border-primary bg-primary-subtle/50'
+              : 'border-border bg-muted/30 hover:border-border-strong'
+          )}
+        >
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-primary/20 bg-primary-subtle text-primary">
+            {isUploading ? (
+              <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Upload className="h-5 w-5" aria-hidden="true" />
+            )}
+          </div>
+          <p className="text-sm font-medium text-foreground">
+            {isUploading
+              ? `Uploading ${uploadDocType} to secure vault…`
+              : `Drop a file here or click Upload document (${uploadDocType})`}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            Supported formats: PDF, JPG, PNG, WEBP · Verified via R2 HeadObject check
+          </p>
+        </div>
+
+        {/* Document Cards Grid */}
         {student.documents.length > 0 ? (
-          <ul className="space-y-2">
-            {student.documents.map((document) => (
-              <li
-                key={document.id}
-                className="flex flex-col gap-3 rounded-md border border-border p-3 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="flex min-w-0 items-start gap-3">
-                  <FileText className="mt-0.5 h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
-                  <div className="min-w-0">
-                    <p className="break-words text-sm font-medium text-foreground">
-                      {document.fileName}
-                    </p>
-                    <p className="mt-1 text-xs text-content-muted">
-                      {formatFileSize(document.sizeBytes)} · {formatDate(document.uploadedAt)}
-                    </p>
-                  </div>
-                </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => onDownload(document.id, document.fileName)}
-                  aria-label={`Download ${document.fileName}`}
-                  className="w-full shrink-0 sm:w-auto"
+          <ul className="grid gap-3 sm:grid-cols-2">
+            {student.documents.map((doc) => {
+              const typeMeta = getFileTypeMeta(doc.fileName);
+              const FileIcon = typeMeta.icon;
+              return (
+                <li
+                  key={doc.id}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card p-3.5 transition-colors hover:border-border-strong"
                 >
-                  <Download className="h-4 w-4" aria-hidden="true" />
-                  Download
-                </Button>
-              </li>
-            ))}
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div
+                      className={cn(
+                        'flex h-10 w-10 shrink-0 flex-col items-center justify-center rounded-xl border',
+                        typeMeta.badgeTone
+                      )}
+                    >
+                      <FileIcon className="h-4 w-4" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <p className="truncate text-sm font-medium text-foreground">
+                          {doc.fileName}
+                        </p>
+                      </div>
+                      <p className="numeric mt-1 text-xs text-muted-foreground">
+                        {typeMeta.label} · {formatFileSize(doc.sizeBytes)} ·{' '}
+                        {formatDate(doc.uploadedAt)}
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onDownload(doc.id, doc.fileName)}
+                    aria-label={`Download ${doc.fileName}`}
+                    className="shrink-0"
+                  >
+                    <Download className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                    Download
+                  </Button>
+                </li>
+              );
+            })}
           </ul>
         ) : (
           <EmptyState
@@ -772,12 +1050,15 @@ function AuditTab({ student }: { student: StudentProfile }) {
               <li key={audit.id} className="relative border-l-2 border-primary/30 pl-4">
                 <p className="break-words text-sm font-medium text-foreground">
                   {formatEnumLabel(audit.action)}
-                  <span className="font-normal text-content-muted">
+                  <span className="font-normal text-muted-foreground">
                     {' '}
                     by {audit.user?.email || 'System'}
                   </span>
                 </p>
-                <time dateTime={audit.createdAt} className="mt-1 block text-xs text-content-muted">
+                <time
+                  dateTime={audit.createdAt}
+                  className="numeric mt-1 block text-xs text-muted-foreground"
+                >
                   {formatDateTime(audit.createdAt)}
                 </time>
               </li>
@@ -801,7 +1082,11 @@ export default function StudentProfilePage() {
   const id = params.id as string;
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+
   const [isUploading, setIsUploading] = useState(false);
+  const [isPhotoUploading, setIsPhotoUploading] = useState(false);
+  const [isExportingPii, setIsExportingPii] = useState(false);
   const [uploadDocType, setUploadDocType] = useState('Aadhar Card');
 
   // Lifecycle Modals State
@@ -815,8 +1100,7 @@ export default function StudentProfilePage() {
   const [statusRemarks, setStatusRemarks] = useState('');
   const [isSubmittingStatus, setIsSubmittingStatus] = useState(false);
 
-  // Available batches in the active branch
-  const { data: batchesData } = useQuery<{ data?: any[]; [key: string]: any }>({
+  const { data: batchesData } = useQuery<{ data?: BatchOption[] } | BatchOption[]>({
     queryKey: ['operations-batches'],
     queryFn: async () => {
       const response = await apiClient.get('/operations/batches');
@@ -824,7 +1108,9 @@ export default function StudentProfilePage() {
     },
     enabled: isTransferModalOpen,
   });
-  const batches = Array.isArray(batchesData) ? batchesData : (batchesData?.data || []);
+  const batches: BatchOption[] = Array.isArray(batchesData)
+    ? batchesData
+    : (batchesData?.data ?? []);
 
   const {
     data: student,
@@ -857,9 +1143,12 @@ export default function StudentProfilePage() {
       setIsTransferModalOpen(false);
       setSelectedBatchId('');
       setTransferRemarks('');
-    } catch (err: any) {
-      const msg = err.response?.data?.message || 'Failed to transfer batch';
-      toast.error(typeof msg === 'string' ? msg : msg[0]);
+    } catch (err: unknown) {
+      const raw = isAxiosError<{ message?: string | string[] }>(err)
+        ? err.response?.data?.message
+        : undefined;
+      const msg = Array.isArray(raw) ? raw[0] : raw;
+      toast.error(msg || 'Failed to transfer batch');
     } finally {
       setIsSubmittingTransfer(false);
     }
@@ -881,9 +1170,12 @@ export default function StudentProfilePage() {
       setIsStatusModalOpen(false);
       setSelectedStatus('');
       setStatusRemarks('');
-    } catch (err: any) {
-      const msg = err.response?.data?.message || 'Failed to update student status';
-      toast.error(typeof msg === 'string' ? msg : msg[0]);
+    } catch (err: unknown) {
+      const raw = isAxiosError<{ message?: string | string[] }>(err)
+        ? err.response?.data?.message
+        : undefined;
+      const msg = Array.isArray(raw) ? raw[0] : raw;
+      toast.error(msg || 'Failed to update student status');
     } finally {
       setIsSubmittingStatus(false);
     }
@@ -906,22 +1198,20 @@ export default function StudentProfilePage() {
     }
   };
 
-  const handleUpload = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-
+  const uploadFileToVault = async (file: File) => {
     try {
       setIsUploading(true);
-      // Request upload intent
-      const intentRes = await apiClient.post<{ uploadUrl: string; fileKey: string }>(`/students/${id}/documents/upload-intent`, {
-        fileName: file.name,
-        mimeType: file.type,
-        sizeBytes: file.size,
-      });
+      const intentRes = await apiClient.post<{ uploadUrl: string; fileKey: string }>(
+        `/students/${id}/documents/upload-intent`,
+        {
+          fileName: file.name,
+          mimeType: file.type,
+          sizeBytes: file.size,
+        }
+      );
 
       const { uploadUrl, fileKey } = intentRes.data;
 
-      // Direct PUT to R2 securely
       const uploadRes = await fetch(uploadUrl, {
         method: 'PUT',
         body: file,
@@ -934,7 +1224,6 @@ export default function StudentProfilePage() {
         throw new Error('Failed to upload file to storage');
       }
 
-      // Confirm upload with backend
       await apiClient.post(`/students/${id}/documents/confirm`, {
         fileKey,
         documentType: uploadDocType,
@@ -948,6 +1237,70 @@ export default function StudentProfilePage() {
     } finally {
       setIsUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleUploadInput = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) void uploadFileToVault(file);
+  };
+
+  const handlePhotoUpload = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    try {
+      setIsPhotoUploading(true);
+      const intentRes = await apiClient.post<{ uploadUrl: string; fileKey: string }>(
+        `/students/${id}/photo/upload-intent`,
+        {
+          mimeType: file.type,
+          sizeBytes: file.size,
+        }
+      );
+
+      const { uploadUrl, fileKey } = intentRes.data;
+      const uploadRes = await fetch(uploadUrl, {
+        method: 'PUT',
+        body: file,
+        headers: { 'Content-Type': file.type },
+      });
+      if (!uploadRes.ok) throw new Error('Failed to upload photo');
+
+      await apiClient.patch(`/students/${id}`, { photoUrl: fileKey });
+      await queryClient.invalidateQueries({ queryKey: ['student', id] });
+      toast.success('Student photo updated.');
+    } catch (photoError) {
+      console.error('Failed to update student photo:', photoError);
+      toast.error('Failed to update student photo.');
+    } finally {
+      setIsPhotoUploading(false);
+      if (photoInputRef.current) photoInputRef.current.value = '';
+    }
+  };
+
+  const handleExportPii = async () => {
+    if (!student) return;
+    try {
+      setIsExportingPii(true);
+      const res = await apiClient.get(`/privacy/export/${id}`);
+      const blob = new Blob([JSON.stringify(res.data, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', `student-${student.enrollmentNumber}-dpdp-export.json`);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      toast.success('Student data export downloaded.');
+    } catch (exportErr) {
+      console.error('Failed to export student PII:', exportErr);
+      toast.error('Unable to export student data.');
+    } finally {
+      setIsExportingPii(false);
     }
   };
 
@@ -969,10 +1322,10 @@ export default function StudentProfilePage() {
           : 'There was an error loading this student profile.';
 
     return (
-      <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-4 sm:px-6 lg:px-8">
+      <div className="mx-auto flex w-full max-w-7xl flex-col gap-6">
         <Link
           href="/students"
-          className="inline-flex w-fit items-center gap-2 text-sm text-content-muted underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
+          className="inline-flex w-fit items-center gap-2 text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
         >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           Back to students
@@ -983,9 +1336,11 @@ export default function StudentProfilePage() {
   }
 
   const studentName = `${student.firstName} ${student.lastName}`;
+  const activeBatchId = student.enrollments.find((e) => e.status === 'ACTIVE')?.batch?.id;
+  const activeBatchName = student.enrollments.find((e) => e.status === 'ACTIVE')?.batch?.name;
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-4 sm:px-6 lg:px-8">
+    <div className="page-enter mx-auto flex w-full max-w-7xl flex-col gap-6">
       <PageHeader
         title={studentName}
         description={`${student.enrollmentNumber} · ${formatEnumLabel(student.gender)}`}
@@ -1035,7 +1390,14 @@ export default function StudentProfilePage() {
         ]}
       />
 
-      <StudentSummary student={student} />
+      <StudentSummary
+        student={student}
+        isPhotoUploading={isPhotoUploading}
+        photoInputRef={photoInputRef}
+        onPhotoUpload={handlePhotoUpload}
+        isExportingPii={isExportingPii}
+        onExportPii={handleExportPii}
+      />
 
       <Tabs defaultValue="overview" className="w-full">
         <TabsList
@@ -1043,20 +1405,29 @@ export default function StudentProfilePage() {
           className="grid h-auto w-full grid-cols-2 gap-1 p-1 sm:grid-cols-5"
         >
           <TabsTrigger value="overview" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
-            <UserCircle className="h-4 w-4" aria-hidden="true" />
+            <Activity className="h-4 w-4" aria-hidden="true" />
             Overview
           </TabsTrigger>
           <TabsTrigger value="enrollments" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
-            <Activity className="h-4 w-4" aria-hidden="true" />
-            Enrollments
+            <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
+            <span>Enrollments</span>
+            <Badge variant="secondary" className="numeric px-1.5 py-0 text-[10px]">
+              {student.enrollments.length}
+            </Badge>
           </TabsTrigger>
           <TabsTrigger value="exams" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
             <BarChart3 className="h-4 w-4" aria-hidden="true" />
-            Exams
+            <span>Exams</span>
+            <Badge variant="secondary" className="numeric px-1.5 py-0 text-[10px]">
+              {student.examResults.length}
+            </Badge>
           </TabsTrigger>
           <TabsTrigger value="documents" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
             <FileText className="h-4 w-4" aria-hidden="true" />
-            Documents
+            <span>Documents</span>
+            <Badge variant="secondary" className="numeric px-1.5 py-0 text-[10px]">
+              {student.documents.length}
+            </Badge>
           </TabsTrigger>
           <TabsTrigger
             value="audit"
@@ -1090,7 +1461,8 @@ export default function StudentProfilePage() {
             setUploadDocType={setUploadDocType}
             fileInputRef={fileInputRef}
             isUploading={isUploading}
-            onUpload={handleUpload}
+            onUploadInput={handleUploadInput}
+            onUploadFile={(file) => void uploadFileToVault(file)}
             onDownload={handleDownload}
           />
         </TabsContent>
@@ -1104,18 +1476,21 @@ export default function StudentProfilePage() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <ArrowRightLeft className="h-5 w-5 text-primary" />
+              <ArrowRightLeft className="h-5 w-5 text-primary" aria-hidden="true" />
               Transfer Batch
             </DialogTitle>
             <DialogDescription>
-              Transfer student to an active batch in the current branch. Previous active enrollment will be marked as Transferred.
+              Transfer student to an active batch in the current branch. Previous active enrollment
+              will be marked as Transferred.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
-            <div className="space-y-1">
-              <Label className="text-xs text-content-muted">Current Active Batch</Label>
-              <p className="font-medium text-sm text-foreground">
-                {student.enrollments.find((e) => e.status === 'ACTIVE')?.batch?.name || 'No active batch'}
+            <div className="space-y-1 rounded-xl border border-border bg-muted/40 p-3">
+              <Label className="text-[11px] uppercase tracking-wider text-muted-foreground">
+                Current Active Batch
+              </Label>
+              <p className="text-sm font-semibold text-foreground">
+                {activeBatchName || 'No active batch'}
               </p>
             </div>
             <div className="space-y-2">
@@ -1126,8 +1501,8 @@ export default function StudentProfilePage() {
                 </SelectTrigger>
                 <SelectContent>
                   {batches
-                    .filter((b: any) => b.id !== student.enrollments.find((e) => e.status === 'ACTIVE')?.batch?.id)
-                    .map((batch: any) => (
+                    .filter((b) => b.id !== activeBatchId)
+                    .map((batch) => (
                       <SelectItem key={batch.id} value={batch.id}>
                         {batch.name} {batch.course?.name ? `(${batch.course.name})` : ''}
                       </SelectItem>
@@ -1145,12 +1520,16 @@ export default function StudentProfilePage() {
               />
             </div>
           </div>
-          <DialogFooter className="gap-2 sm:gap-0">
-            <Button variant="ghost" onClick={() => setIsTransferModalOpen(false)}>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setIsTransferModalOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={handleTransferSubmit} disabled={!selectedBatchId || isSubmittingTransfer}>
-              {isSubmittingTransfer ? 'Transferring...' : 'Confirm Transfer'}
+            <Button
+              onClick={handleTransferSubmit}
+              disabled={!selectedBatchId || isSubmittingTransfer}
+              isLoading={isSubmittingTransfer}
+            >
+              Confirm Transfer
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1161,16 +1540,19 @@ export default function StudentProfilePage() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <ShieldAlert className="h-5 w-5 text-warning" />
+              <ShieldAlert className="h-5 w-5 text-warning" aria-hidden="true" />
               Change Student Status
             </DialogTitle>
             <DialogDescription>
-              Update the student lifecycle status. Invoices, installments, and payment records remain permanently preserved.
+              Update the student lifecycle status. Invoices, installments, and payment records remain
+              permanently preserved.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
-            <div className="space-y-1">
-              <Label className="text-xs text-content-muted">Current Status</Label>
+            <div className="space-y-1.5">
+              <Label className="text-[11px] uppercase tracking-wider text-muted-foreground">
+                Current Status
+              </Label>
               <div>
                 <StatusBadge status={student.status} />
               </div>
@@ -1189,19 +1571,19 @@ export default function StudentProfilePage() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="rounded-md border border-border bg-muted/40 p-3 text-xs text-content-muted space-y-1">
-              <p className="font-medium text-foreground">Lifecycle effects:</p>
+            <div className="space-y-1 rounded-xl border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+              <p className="font-semibold text-foreground">Lifecycle effects:</p>
               {selectedStatus === 'SUSPENDED' && (
-                <p>• Halts automated fee reminders. Active enrollments and invoices remain completely preserved.</p>
+                <p>• Halts automated fee reminders. Active enrollments and invoices remain preserved.</p>
               )}
               {selectedStatus === 'WITHDRAWN' && (
-                <p>• Cascades active enrollments to Dropped. Halts automated fee reminders. Invoices and payment ledger remain intact.</p>
+                <p>• Cascades active enrollments to Dropped. Halts automated fee reminders. Financial ledger remains intact.</p>
               )}
               {selectedStatus === 'ALUMNI' && (
                 <p>• Cascades active enrollments to Completed. Preserves all academic and financial history.</p>
               )}
               {selectedStatus === 'ENROLLED' && (
-                <p>• Restores active student status. Note: historical dropped/completed enrollments are preserved; use Transfer Batch to allocate a class.</p>
+                <p>• Restores active student status. Historical dropped/completed enrollments remain intact; use Transfer Batch to assign a class.</p>
               )}
             </div>
             <div className="space-y-2">
@@ -1214,17 +1596,20 @@ export default function StudentProfilePage() {
               />
             </div>
           </div>
-          <DialogFooter className="gap-2 sm:gap-0">
-            <Button variant="ghost" onClick={() => setIsStatusModalOpen(false)}>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setIsStatusModalOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={handleStatusSubmit} disabled={!selectedStatus || selectedStatus === student.status || isSubmittingStatus}>
-              {isSubmittingStatus ? 'Updating...' : 'Update Status'}
+            <Button
+              onClick={handleStatusSubmit}
+              disabled={!selectedStatus || selectedStatus === student.status || isSubmittingStatus}
+              isLoading={isSubmittingStatus}
+            >
+              Update Status
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
     </div>
   );
 }

@@ -1,56 +1,123 @@
 'use client';
 
-import { useState } from 'react';
-import { useQuery, keepPreviousData } from '@tanstack/react-query';
-import { apiClient } from '@/lib/api/client';
-import { useAuthStore } from '@/store/auth-store';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import {
-  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
-} from '@/components/ui/table';
-import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-} from '@/components/ui/select';
-import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem,
-  DropdownMenuSeparator, DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import { StatusBadge } from '@/components/ui/badge';
-import { TableSkeleton } from '@/components/ui/skeleton';
-import { EmptyState } from '@/components/ui/empty-state';
-import { PageHeader } from '@/components/ui/page-header';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { ScheduleExamModal } from './components/schedule-exam-modal';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
-  ClipboardList, Search, MoreHorizontal, PenLine, BarChart2, X, Loader2
+  Award,
+  BarChart2,
+  CalendarDays,
+  CheckCircle2,
+  ClipboardList,
+  Clock,
+  Loader2,
+  MoreHorizontal,
+  PenLine,
+  Search,
+  X,
 } from 'lucide-react';
 
+import { apiClient } from '@/lib/api/client';
+import { useAuthStore } from '@/store/auth-store';
+import { Badge, StatusBadge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Input } from '@/components/ui/input';
+import { PageHeader } from '@/components/ui/page-header';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { KpiCardSkeleton, TableSkeleton } from '@/components/ui/skeleton';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { cn } from '@/lib/utils';
+
+import { ScheduleExamModal } from './components/schedule-exam-modal';
+
+interface ExamRecord {
+  id: string;
+  name: string;
+  examDate: string;
+  totalMarks: number;
+  status: 'SCHEDULED' | 'MARKING' | 'PUBLISHED' | string;
+  batch?: {
+    id: string;
+    name: string;
+  } | null;
+  subjects?: Array<{
+    id: string;
+    name: string;
+    maxMarks: number;
+  }>;
+}
+
 export default function ExamsDashboardPage() {
-  const activeBranchId = useAuthStore(s => s.activeBranchId);
+  const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
-  const { data: exams = [], isLoading, isFetching, isError, refetch } = useQuery({
+  const {
+    data: exams = [],
+    isLoading,
+    isFetching,
+    isError,
+    refetch,
+  } = useQuery<ExamRecord[]>({
     queryKey: ['exams', activeBranchId],
-    queryFn: async () => (await apiClient.get('/exams')).data,
+    queryFn: async () => (await apiClient.get<ExamRecord[]>('/exams')).data,
     enabled: !!activeBranchId,
     placeholderData: keepPreviousData,
   });
 
-  // ── Client-side filter ──────────────────────────────────────────────────
-  const filteredExams = exams.filter((exam: any) => {
-    const matchesSearch =
-      searchQuery === '' ||
-      exam.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      exam.batch?.name?.toLowerCase().includes(searchQuery.toLowerCase());
+  const stats = useMemo(() => {
+    let scheduled = 0;
+    let marking = 0;
+    let published = 0;
 
-    const matchesStatus =
-      statusFilter === 'ALL' || exam.status === statusFilter;
+    for (const exam of exams) {
+      if (exam.status === 'SCHEDULED') scheduled += 1;
+      else if (exam.status === 'MARKING') marking += 1;
+      else if (exam.status === 'PUBLISHED') published += 1;
+    }
 
-    return matchesSearch && matchesStatus;
-  });
+    return {
+      total: exams.length,
+      scheduled,
+      marking,
+      published,
+    };
+  }, [exams]);
+
+  const filteredExams = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return exams.filter((exam) => {
+      const matchesSearch =
+        query === '' ||
+        exam.name?.toLowerCase().includes(query) ||
+        exam.batch?.name?.toLowerCase().includes(query);
+
+      const matchesStatus = statusFilter === 'ALL' || exam.status === statusFilter;
+      return matchesSearch && matchesStatus;
+    });
+  }, [exams, searchQuery, statusFilter]);
 
   const hasActiveFilters = searchQuery !== '' || statusFilter !== 'ALL';
 
@@ -65,33 +132,136 @@ export default function ExamsDashboardPage() {
 
       <PageHeader
         title="Exams & Grading"
-        description="Schedule exams, enter marks, and generate result reports"
+        description="Schedule examinations, record subject marks, and publish cohort analytics."
         actions={[
           {
             label: 'Schedule Exam',
             onClick: () => setIsModalOpen(true),
-            icon: <ClipboardList className="h-4 w-4" />,
+            icon: <ClipboardList className="h-4 w-4" aria-hidden="true" />,
           },
         ]}
       />
 
-      {/* ── Filter Bar ─────────────────────────────────────────────────── */}
-      <div className="flex items-center gap-2 flex-wrap">
-        {isFetching && !isLoading && <Loader2 className="h-5 w-5 animate-spin text-muted-foreground mr-2" />}
-        {/* Search */}
-        <div className="relative">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 pointer-events-none" />
+      {/* Executive Summary Strip */}
+      {isLoading ? (
+        <KpiCardSkeleton count={4} />
+      ) : (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <Card
+            variant="interactive"
+            className={cn(
+              'cursor-pointer',
+              statusFilter === 'ALL' && 'border-primary/40 ring-1 ring-primary/20',
+            )}
+            onClick={() => setStatusFilter('ALL')}
+          >
+            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+              <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                Total Exams
+              </CardTitle>
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-subtle text-primary">
+                <Award className="h-4 w-4" aria-hidden="true" />
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="numeric text-2xl font-bold text-foreground">{stats.total}</div>
+              <p className="mt-1 text-xs text-muted-foreground">All academic assessments</p>
+            </CardContent>
+          </Card>
+
+          <Card
+            variant="interactive"
+            className={cn(
+              'cursor-pointer',
+              statusFilter === 'SCHEDULED' && 'border-teal-500/40 ring-1 ring-teal-500/20',
+            )}
+            onClick={() => setStatusFilter('SCHEDULED')}
+          >
+            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+              <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                Scheduled
+              </CardTitle>
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-500/10 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
+                <CalendarDays className="h-4 w-4" aria-hidden="true" />
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="numeric text-2xl font-bold text-teal-700 dark:text-teal-300">
+                {stats.scheduled}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">Upcoming exam dates</p>
+            </CardContent>
+          </Card>
+
+          <Card
+            variant="interactive"
+            className={cn(
+              'cursor-pointer',
+              statusFilter === 'MARKING' && 'border-amber-500/40 ring-1 ring-amber-500/20',
+            )}
+            onClick={() => setStatusFilter('MARKING')}
+          >
+            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+              <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                In Marking
+              </CardTitle>
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500/10 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                <Clock className="h-4 w-4" aria-hidden="true" />
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="numeric text-2xl font-bold text-amber-700 dark:text-amber-300">
+                {stats.marking}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">Awaiting marks completion</p>
+            </CardContent>
+          </Card>
+
+          <Card
+            variant="interactive"
+            className={cn(
+              'cursor-pointer',
+              statusFilter === 'PUBLISHED' && 'border-emerald-500/40 ring-1 ring-emerald-500/20',
+            )}
+            onClick={() => setStatusFilter('PUBLISHED')}
+          >
+            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+              <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                Published
+              </CardTitle>
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="numeric text-2xl font-bold text-emerald-700 dark:text-emerald-300">
+                {stats.published}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">Rankings &amp; PDFs live</p>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* Filter Bar */}
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3.5 shadow-xs">
+        <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          />
           <Input
             placeholder="Search exams or batches..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="pl-8 w-56"
+            className="bg-background pl-9"
+            aria-label="Search exams or batches"
           />
         </div>
 
-        {/* Status filter */}
+        {/* Status filter (strict Prisma ExamStatus enum values) */}
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-36" aria-label="Filter by status">
+          <SelectTrigger className="w-40 bg-background" aria-label="Filter by status">
             <SelectValue placeholder="All statuses" />
           </SelectTrigger>
           <SelectContent>
@@ -102,29 +272,33 @@ export default function ExamsDashboardPage() {
           </SelectContent>
         </Select>
 
-        {/* Clear filters */}
         {hasActiveFilters && (
           <Button
+            type="button"
             variant="ghost"
             size="sm"
             onClick={clearFilters}
             aria-label="Clear all filters"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
             Clear
           </Button>
         )}
 
-        {/* Results count */}
-        {!isLoading && !isError && (
-          <span className="text-xs text-slate-400 ml-auto">
-            {filteredExams.length} of {exams.length} exams
-          </span>
-        )}
+        <div className="ml-auto flex items-center gap-2">
+          {isFetching && !isLoading && (
+            <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-label="Refreshing exams" />
+          )}
+          {!isLoading && !isError && (
+            <Badge variant="secondary" className="numeric">
+              {filteredExams.length} of {exams.length} exams
+            </Badge>
+          )}
+        </div>
       </div>
 
-      {/* ── Table ──────────────────────────────────────────────────────── */}
-      <div className="bg-white rounded-lg border border-slate-200 shadow-[0_1px_3px_rgba(0,0,0,0.06)] overflow-hidden">
+      {/* Exams Directory Table */}
+      <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
         {isLoading ? (
           <TableSkeleton rows={6} columns={6} />
         ) : isError ? (
@@ -144,67 +318,98 @@ export default function ExamsDashboardPage() {
               <TableRow>
                 <TableHead>Exam Name</TableHead>
                 <TableHead>Batch</TableHead>
-                <TableHead>Date</TableHead>
-                <TableHead>Total Marks</TableHead>
+                <TableHead>Exam Date</TableHead>
+                <TableHead className="text-right">Total Marks</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead className="text-right w-16">Actions</TableHead>
+                <TableHead className="text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredExams.map((exam: any) => (
-                <TableRow key={exam.id}>
-                  <TableCell className="font-medium text-slate-900">
-                    {exam.name}
-                  </TableCell>
-                  <TableCell className="text-slate-600">
-                    {exam.batch?.name ?? <span className="text-slate-400 italic">No batch</span>}
-                  </TableCell>
-                  <TableCell className="text-slate-600">
-                    {new Date(exam.examDate).toLocaleDateString('en-IN', {
-                      day: 'numeric', month: 'short', year: 'numeric',
-                    })}
-                  </TableCell>
-                  <TableCell className="text-slate-600 tabular-nums">
-                    {exam.totalMarks}
-                  </TableCell>
-                  <TableCell>
-                    <StatusBadge status={exam.status} />
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`Actions for ${exam.name}`}
-                        >
-                          <MoreHorizontal className="h-4 w-4" />
+              {filteredExams.map((exam) => {
+                const subjectCount = exam.subjects?.length ?? 0;
+                return (
+                  <TableRow key={exam.id}>
+                    <TableCell>
+                      <div className="font-medium text-foreground">{exam.name}</div>
+                      {subjectCount > 0 && (
+                        <div className="mt-0.5 text-xs text-muted-foreground">
+                          <span className="numeric">{subjectCount}</span>{' '}
+                          {subjectCount === 1 ? 'subject' : 'subjects'}
+                        </div>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      {exam.batch?.name ? (
+                        <Badge variant="outline">{exam.batch.name}</Badge>
+                      ) : (
+                        <span className="text-xs italic text-muted-foreground">No batch</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="numeric text-muted-foreground">
+                      {new Date(exam.examDate).toLocaleDateString('en-IN', {
+                        day: 'numeric',
+                        month: 'short',
+                        year: 'numeric',
+                      })}
+                    </TableCell>
+                    <TableCell className="numeric text-right font-semibold text-foreground">
+                      {exam.totalMarks}
+                    </TableCell>
+                    <TableCell>
+                      <StatusBadge status={exam.status} />
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <Button variant="outline" size="sm" asChild className="hidden sm:inline-flex">
+                          <Link href={`/exams/${exam.id}/marks-entry`}>
+                            <PenLine className="h-3.5 w-3.5" aria-hidden="true" />
+                            Marks
+                          </Link>
                         </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="w-44">
-                        <DropdownMenuItem asChild>
-                          <Link
-                            href={`/exams/${exam.id}/marks-entry`}
-                            className="flex items-center gap-2"
-                          >
-                            <PenLine className="h-3.5 w-3.5" />
-                            Enter Marks
+                        <Button variant="ghost" size="sm" asChild className="hidden sm:inline-flex">
+                          <Link href={`/exams/${exam.id}/results`}>
+                            <BarChart2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            Results
                           </Link>
-                        </DropdownMenuItem>
-                        <DropdownMenuItem asChild>
-                          <Link
-                            href={`/exams/${exam.id}/results`}
-                            className="flex items-center gap-2"
-                          >
-                            <BarChart2 className="h-3.5 w-3.5" />
-                            View Results
-                          </Link>
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </TableCell>
-                </TableRow>
-              ))}
+                        </Button>
+
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`Actions for ${exam.name}`}
+                              className="sm:hidden"
+                            >
+                              <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-44">
+                            <DropdownMenuItem asChild>
+                              <Link
+                                href={`/exams/${exam.id}/marks-entry`}
+                                className="flex items-center gap-2"
+                              >
+                                <PenLine className="h-3.5 w-3.5" aria-hidden="true" />
+                                Enter Marks
+                              </Link>
+                            </DropdownMenuItem>
+                            <DropdownMenuItem asChild>
+                              <Link
+                                href={`/exams/${exam.id}/results`}
+                                className="flex items-center gap-2"
+                              >
+                                <BarChart2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                View Results
+                              </Link>
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         )}
