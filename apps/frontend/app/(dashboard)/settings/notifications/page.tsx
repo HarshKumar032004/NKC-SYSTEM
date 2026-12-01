@@ -1,22 +1,36 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, Loader2, Plus, Trash2 } from 'lucide-react';
-import { toast } from 'sonner';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
-import { Label } from '@/components/ui/label';
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+  ArrowLeft,
+  Bell,
+  CheckCheck,
+  Eye,
+  Mail,
+  MessageSquare,
+  Pencil,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import { toast } from 'sonner';
+
+import { apiClient } from '@/lib/api/client';
+import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from '@/components/ui/breadcrumb';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Dialog,
   DialogContent,
@@ -25,10 +39,20 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { PageHeader } from '@/components/ui/page-header';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
-import { EmptyState, ErrorState, LoadingState } from '@/components/ui/state-patterns';
-import { apiClient } from '@/lib/api/client';
-import { useAuthStore } from '@/store/auth-store';
+import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 
 type ActiveNotificationChannel = 'WHATSAPP' | 'EMAIL' | 'IN_APP';
@@ -53,11 +77,18 @@ interface TemplateFormValues {
   isArchived: boolean;
 }
 
-const ACTIVE_CHANNELS: Array<{ value: ActiveNotificationChannel; label: string }> = [
-  { value: 'WHATSAPP', label: 'WhatsApp' },
-  { value: 'EMAIL', label: 'Email' },
-  { value: 'IN_APP', label: 'In-App Alert' },
+const ACTIVE_CHANNELS: Array<{
+  value: ActiveNotificationChannel;
+  label: string;
+  variant: 'success' | 'info' | 'warning';
+  icon: typeof MessageSquare;
+}> = [
+  { value: 'WHATSAPP', label: 'WhatsApp', variant: 'success', icon: MessageSquare },
+  { value: 'EMAIL', label: 'Email', variant: 'info', icon: Mail },
+  { value: 'IN_APP', label: 'In-App Alert', variant: 'warning', icon: Bell },
 ];
+
+const CHANNEL_MAP = new Map(ACTIVE_CHANNELS.map((c) => [c.value, c]));
 
 const AVAILABLE_VARIABLES = [
   '{{student_name}}',
@@ -66,6 +97,15 @@ const AVAILABLE_VARIABLES = [
   '{{date}}',
   '{{exam_name}}',
   '{{total_marks}}',
+];
+
+const SAMPLE_VARIABLE_VALUES: ReadonlyArray<readonly [string, string]> = [
+  ['{{student_name}}', 'Aarav Verma'],
+  ['{{amount_due}}', '₹12,500.00'],
+  ['{{due_date}}', '15 Nov 2026'],
+  ['{{date}}', '01 Dec 2026'],
+  ['{{exam_name}}', 'Physics Half-Yearly'],
+  ['{{total_marks}}', '92 / 100'],
 ];
 
 const INITIAL_FORM_VALUES: TemplateFormValues = {
@@ -83,8 +123,9 @@ function normalizeActiveChannel(channel: string): ActiveNotificationChannel {
   return 'WHATSAPP';
 }
 
-function getApiErrorMessage(error: any, fallback: string): string {
-  const message = error?.response?.data?.message;
+function getApiErrorMessage(error: unknown, fallback: string): string {
+  const message = (error as { response?: { data?: { message?: string | string[] } } })?.response
+    ?.data?.message;
   if (Array.isArray(message)) {
     return message.join(', ');
   }
@@ -92,6 +133,14 @@ function getApiErrorMessage(error: any, fallback: string): string {
     return message;
   }
   return fallback;
+}
+
+function renderSamplePreviewText(raw: string): string {
+  let out = raw;
+  for (const [token, sample] of SAMPLE_VARIABLE_VALUES) {
+    out = out.replaceAll(token, sample);
+  }
+  return out;
 }
 
 export default function NotificationSettingsPage() {
@@ -112,13 +161,13 @@ export default function NotificationSettingsPage() {
     enabled: !!activeBranchId,
   });
 
+  const [searchQuery, setSearchQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editForm, setEditForm] = useState<TemplateFormValues>(INITIAL_FORM_VALUES);
 
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [createForm, setCreateForm] = useState<TemplateFormValues>(INITIAL_FORM_VALUES);
-
   const [templateToDelete, setTemplateToDelete] = useState<NotificationTemplate | null>(null);
 
   const selectedTemplate = templates.find((t) => t.id === selectedId) ?? templates[0] ?? null;
@@ -146,6 +195,17 @@ export default function NotificationSettingsPage() {
     }
   }, [selectedTemplate, isEditing]);
 
+  const filteredTemplates = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return templates;
+    return templates.filter(
+      (t) =>
+        t.code.toLowerCase().includes(q) ||
+        t.channel.toLowerCase().includes(q) ||
+        t.bodyTemplate.toLowerCase().includes(q),
+    );
+  }, [searchQuery, templates]);
+
   const createMutation = useMutation({
     mutationFn: async (values: TemplateFormValues) => {
       const payload = {
@@ -157,7 +217,8 @@ export default function NotificationSettingsPage() {
         bodyTemplate: values.bodyTemplate.trim(),
         isArchived: values.isArchived,
       };
-      return (await apiClient.post<NotificationTemplate>('/notifications/templates', payload)).data;
+      return (await apiClient.post<NotificationTemplate>('/notifications/templates', payload))
+        .data;
     },
     onSuccess: (created) => {
       queryClient.invalidateQueries({ queryKey });
@@ -166,7 +227,7 @@ export default function NotificationSettingsPage() {
       setCreateForm(INITIAL_FORM_VALUES);
       toast.success(`Template "${created.code}" created`);
     },
-    onError: (err: any) => {
+    onError: (err: unknown) => {
       toast.error(getApiErrorMessage(err, 'Failed to create notification template'));
     },
   });
@@ -190,7 +251,7 @@ export default function NotificationSettingsPage() {
       setIsEditing(false);
       toast.success(`Template "${updated.code}" saved`);
     },
-    onError: (err: any) => {
+    onError: (err: unknown) => {
       toast.error(getApiErrorMessage(err, 'Failed to update notification template'));
     },
   });
@@ -204,7 +265,7 @@ export default function NotificationSettingsPage() {
       setIsEditing(false);
       toast.success('Notification template deleted');
     },
-    onError: (err: any) => {
+    onError: (err: unknown) => {
       toast.error(getApiErrorMessage(err, 'Failed to delete notification template'));
     },
   });
@@ -239,286 +300,424 @@ export default function NotificationSettingsPage() {
     updateMutation.mutate({ id: selectedTemplate.id, values: editForm });
   };
 
+  const activeChannel = isEditing
+    ? editForm.channel
+    : normalizeActiveChannel(selectedTemplate?.channel ?? 'WHATSAPP');
+  const activeSubject = isEditing ? editForm.subject : (selectedTemplate?.subject ?? '');
+  const activeBody = isEditing ? editForm.bodyTemplate : (selectedTemplate?.bodyTemplate ?? '');
+  const activeCode = isEditing ? editForm.code : (selectedTemplate?.code ?? '');
+  const renderedBody = renderSamplePreviewText(
+    activeBody || 'Message preview appears here as you edit template content.',
+  );
+  const renderedSubject = renderSamplePreviewText(
+    activeSubject || `${activeCode.replaceAll('_', ' ') || 'Notification Update'}`,
+  );
+
   if (!activeBranchId) {
     return (
-      <div className="p-6">
-        <EmptyState
-          icon={Bell}
-          title="No active branch selected"
-          description="Select a branch from the header switcher to configure notification templates."
-        />
-      </div>
-    );
-  }
-
-  if (isLoading) {
-    return (
-      <div className="flex flex-col gap-6 p-6">
-        <LoadingState type="list" count={1} className="w-1/3" />
-        <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-          <LoadingState type="list" count={4} className="md:col-span-1" />
-          <LoadingState type="card" count={1} className="md:col-span-2" />
-        </div>
-      </div>
-    );
-  }
-
-  if (isError) {
-    return (
-      <div className="p-6">
-        <ErrorState
-          title="Unable to load notification templates"
-          description={getApiErrorMessage(
-            error,
-            'You may not have administrator permissions for notification templates.',
-          )}
-          onRetry={refetch}
-        />
-      </div>
+      <Card>
+        <CardContent className="p-0">
+          <EmptyState
+            type="notices"
+            title="No active branch selected"
+            description="Select a branch from the header switcher to configure notification templates."
+          />
+        </CardContent>
+      </Card>
     );
   }
 
   return (
-    <div className="flex flex-col gap-6 p-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Notification Templates</h1>
-          <p className="text-sm text-content-muted">
-            Manage automated message templates across WhatsApp, Email, and In-App Alerts.
-          </p>
-        </div>
-        <Button onClick={() => setIsCreateOpen(true)}>
-          <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        breadcrumbs={
+          <Breadcrumb>
+            <BreadcrumbList>
+              <BreadcrumbItem>
+                <BreadcrumbLink asChild>
+                  <Link href="/settings">Account &amp; Security</Link>
+                </BreadcrumbLink>
+              </BreadcrumbItem>
+              <BreadcrumbSeparator />
+              <BreadcrumbItem>
+                <BreadcrumbPage>Notification Templates</BreadcrumbPage>
+              </BreadcrumbItem>
+            </BreadcrumbList>
+          </Breadcrumb>
+        }
+        title="Notification Templates Studio"
+        description="Author branch templates with dynamic variable interpolation and live channel previews."
+      >
+        <Button variant="outline" size="sm" asChild>
+          <Link href="/settings">
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            Security Settings
+          </Link>
+        </Button>
+        <Button size="sm" onClick={() => setIsCreateOpen(true)}>
+          <Plus className="h-4 w-4" aria-hidden="true" />
           Create Template
         </Button>
-      </div>
+      </PageHeader>
 
-      {templates.length === 0 ? (
-        <EmptyState
-          icon={Bell}
-          title="No notification templates configured"
-          description="Create your first branch template for WhatsApp, Email, or In-App notifications."
-          actionLabel="Create Template"
-          onAction={() => setIsCreateOpen(true)}
-        />
+      {isLoading ? (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <Skeleton className="h-[520px] rounded-xl lg:col-span-4" />
+          <Skeleton className="h-[520px] rounded-xl lg:col-span-8" />
+        </div>
+      ) : isError ? (
+        <Card>
+          <CardContent className="p-0">
+            <EmptyState
+              type="error"
+              title="Unable to load notification templates"
+              description={getApiErrorMessage(
+                error,
+                'Administrator permissions are required to configure branch templates.',
+              )}
+              retry={refetch}
+            />
+          </CardContent>
+        </Card>
+      ) : templates.length === 0 ? (
+        <Card>
+          <CardContent className="p-0">
+            <EmptyState
+              type="notices"
+              title="No notification templates configured"
+              description="Create your first branch template for WhatsApp, Email, or In-App notifications."
+              action={{ label: 'Create Template', onClick: () => setIsCreateOpen(true) }}
+            />
+          </CardContent>
+        </Card>
       ) : (
-        <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Template List */}
-          <div className="col-span-1 overflow-hidden rounded-lg border border-border bg-surface">
-            <div className="border-b border-border bg-surface-muted px-4 py-3 text-sm font-semibold">
-              Templates ({templates.length})
-            </div>
+          <Card className="flex flex-col overflow-hidden lg:col-span-4">
+            <CardHeader className="space-y-3 border-b border-border bg-muted/30 p-4">
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-sm font-semibold">Templates</CardTitle>
+                <Badge variant="secondary" className="numeric">
+                  {templates.length}
+                </Badge>
+              </div>
+              <div className="relative">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <Input
+                  placeholder="Filter by code or text..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="h-8 bg-card pl-8 text-xs"
+                  aria-label="Filter notification templates"
+                />
+              </div>
+            </CardHeader>
+
             <div className="max-h-[600px] divide-y divide-border overflow-y-auto">
-              {templates.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedId(t.id);
-                    setIsEditing(false);
-                  }}
-                  className={cn(
-                    'w-full p-4 text-left transition-colors hover:bg-surface-muted focus-visible:bg-surface-muted focus-visible:outline-none',
-                    selectedTemplate?.id === t.id && 'bg-surface-muted',
-                  )}
-                >
-                  <div className="mb-2 flex items-start justify-between gap-2">
-                    <span className="text-sm font-medium text-foreground">
-                      {t.code.replace(/_/g, ' ')}
-                    </span>
-                    <div className="flex shrink-0 items-center gap-1">
-                      {t.isArchived && (
-                        <Badge variant="outline" className="text-[10px]">
-                          Archived
-                        </Badge>
+              {filteredTemplates.length === 0 ? (
+                <div className="p-8 text-center text-xs text-muted-foreground">
+                  No matching templates found.
+                </div>
+              ) : (
+                filteredTemplates.map((t) => {
+                  const chMeta = CHANNEL_MAP.get(normalizeActiveChannel(t.channel));
+                  const isSelected = selectedTemplate?.id === t.id;
+
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedId(t.id);
+                        setIsEditing(false);
+                      }}
+                      className={cn(
+                        'w-full p-4 text-left transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none',
+                        isSelected && 'border-l-2 border-l-primary bg-primary-subtle/50',
                       )}
-                      <Badge variant="outline" className="text-[10px]">
-                        {t.channel}
-                      </Badge>
-                    </div>
-                  </div>
-                  <p className="line-clamp-2 text-xs text-content-muted">{t.bodyTemplate}</p>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Template Editor */}
-          <div className="col-span-2">
-            {selectedTemplate ? (
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-lg">
-                    <span>
-                      {isEditing ? 'Edit Template' : 'Template'}: {selectedTemplate.code}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {!isEditing && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => startEditing(selectedTemplate)}
-                        >
-                          Edit
-                        </Button>
-                      )}
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                        onClick={() => setTemplateToDelete(selectedTemplate)}
-                      >
-                        <Trash2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                        Delete
-                      </Button>
-                    </div>
-                  </CardTitle>
-                  <CardDescription>
-                    Configure delivery channel and payload for {selectedTemplate.channel}
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <form onSubmit={handleEditSubmit} className="space-y-4">
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                      <div className="space-y-2">
-                        <Label htmlFor="edit-template-code">Event Code</Label>
-                        <Input
-                          id="edit-template-code"
-                          disabled={!isEditing || updateMutation.isPending}
-                          value={isEditing ? editForm.code : selectedTemplate.code}
-                          onChange={(e) =>
-                            setEditForm((prev) => ({
-                              ...prev,
-                              code: e.target.value.toUpperCase().replace(/\s+/g, '_'),
-                            }))
-                          }
-                          placeholder="e.g. FEE_DUE_REMINDER"
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="edit-template-channel">Delivery Channel</Label>
-                        <Select
-                          disabled={!isEditing || updateMutation.isPending}
-                          value={
-                            isEditing
-                              ? editForm.channel
-                              : normalizeActiveChannel(selectedTemplate.channel)
-                          }
-                          onValueChange={(value) =>
-                            setEditForm((prev) => ({
-                              ...prev,
-                              channel: value as ActiveNotificationChannel,
-                            }))
-                          }
-                        >
-                          <SelectTrigger id="edit-template-channel">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {ACTIVE_CHANNELS.map((ch) => (
-                              <SelectItem key={ch.value} value={ch.value}>
-                                {ch.label}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    </div>
-
-                    {(isEditing ? editForm.channel : selectedTemplate.channel) === 'EMAIL' && (
-                      <div className="space-y-2">
-                        <Label htmlFor="edit-template-subject">Email Subject</Label>
-                        <Input
-                          id="edit-template-subject"
-                          disabled={!isEditing || updateMutation.isPending}
-                          value={isEditing ? editForm.subject : (selectedTemplate.subject ?? '')}
-                          onChange={(e) =>
-                            setEditForm((prev) => ({ ...prev, subject: e.target.value }))
-                          }
-                          placeholder="e.g. Exam Results Available"
-                        />
-                      </div>
-                    )}
-
-                    <div className="space-y-2">
-                      <Label htmlFor="edit-template-body">Message Body</Label>
-                      <Textarea
-                        id="edit-template-body"
-                        className="min-h-[150px] font-mono text-sm"
-                        disabled={!isEditing || updateMutation.isPending}
-                        value={isEditing ? editForm.bodyTemplate : selectedTemplate.bodyTemplate}
-                        onChange={(e) =>
-                          setEditForm((prev) => ({ ...prev, bodyTemplate: e.target.value }))
-                        }
-                      />
-                      <div className="mt-2 text-xs text-content-muted">
-                        <span className="mb-1 block font-semibold">
-                          Available Variables {isEditing ? '(click to append)' : ''}:
+                    >
+                      <div className="mb-1.5 flex items-start justify-between gap-2">
+                        <span className="truncate font-mono text-xs font-semibold text-foreground">
+                          {t.code}
                         </span>
-                        <div className="flex flex-wrap gap-2">
-                          {AVAILABLE_VARIABLES.map((variable) => (
-                            <button
-                              key={variable}
-                              type="button"
-                              disabled={!isEditing || updateMutation.isPending}
-                              onClick={() =>
-                                setEditForm((prev) => ({
-                                  ...prev,
-                                  bodyTemplate: prev.bodyTemplate
-                                    ? `${prev.bodyTemplate} ${variable}`
-                                    : variable,
-                                }))
-                              }
-                              className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-xs transition-colors hover:bg-muted disabled:cursor-default disabled:opacity-80"
-                            >
-                              {variable}
-                            </button>
-                          ))}
+                        <div className="flex shrink-0 items-center gap-1">
+                          {t.isArchived && (
+                            <Badge variant="inactive" className="text-[10px]">
+                              Archived
+                            </Badge>
+                          )}
+                          <Badge
+                            variant={chMeta?.variant ?? 'default'}
+                            className="text-[10px]"
+                          >
+                            {chMeta?.label ?? t.channel}
+                          </Badge>
                         </div>
                       </div>
-                    </div>
+                      <p className="line-clamp-2 text-xs text-muted-foreground">
+                        {t.bodyTemplate}
+                      </p>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </Card>
 
-                    <div className="flex items-center justify-between rounded-md border border-border px-3 py-2.5">
+          {/* Split Editor + Live Preview */}
+          <div className="space-y-6 lg:col-span-8">
+            {selectedTemplate ? (
+              <>
+                <Card>
+                  <CardHeader className="border-b border-border">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <p className="text-sm font-medium text-foreground">Archived</p>
-                        <p className="text-xs text-content-muted">
-                          Archived templates remain saved but inactive for new dispatches.
-                        </p>
+                        <CardTitle className="flex items-center gap-2 text-base">
+                          <span>{isEditing ? 'Edit Template' : 'Template Configuration'}</span>
+                          <Badge variant="outline" className="numeric">
+                            {selectedTemplate.code}
+                          </Badge>
+                        </CardTitle>
+                        <CardDescription className="mt-0.5">
+                          Configure delivery channel, variables, and archive state.
+                        </CardDescription>
                       </div>
-                      <Switch
-                        aria-label="Archive template"
-                        disabled={!isEditing || updateMutation.isPending}
-                        checked={isEditing ? editForm.isArchived : selectedTemplate.isArchived}
-                        onCheckedChange={(checked) =>
-                          setEditForm((prev) => ({ ...prev, isArchived: checked }))
-                        }
-                      />
-                    </div>
 
-                    {isEditing && (
-                      <div className="flex justify-end gap-2 border-t border-border pt-4">
+                      <div className="flex items-center gap-2">
+                        {!isEditing && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => startEditing(selectedTemplate)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            Edit
+                          </Button>
+                        )}
                         <Button
                           type="button"
-                          variant="ghost"
-                          disabled={updateMutation.isPending}
-                          onClick={() => setIsEditing(false)}
+                          variant="outline"
+                          size="sm"
+                          className="text-destructive hover:bg-destructive-subtle hover:text-destructive"
+                          onClick={() => setTemplateToDelete(selectedTemplate)}
                         >
-                          Cancel
-                        </Button>
-                        <Button type="submit" disabled={updateMutation.isPending}>
-                          {updateMutation.isPending && (
-                            <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
-                          )}
-                          Save Changes
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          Delete
                         </Button>
                       </div>
+                    </div>
+                  </CardHeader>
+
+                  <CardContent className="pt-5">
+                    <form onSubmit={handleEditSubmit} className="space-y-4">
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div className="space-y-2">
+                          <Label htmlFor="edit-template-code">Event Code</Label>
+                          <Input
+                            id="edit-template-code"
+                            className="numeric"
+                            disabled={!isEditing || updateMutation.isPending}
+                            value={isEditing ? editForm.code : selectedTemplate.code}
+                            onChange={(e) =>
+                              setEditForm((prev) => ({
+                                ...prev,
+                                code: e.target.value.toUpperCase().replace(/\s+/g, '_'),
+                              }))
+                            }
+                            placeholder="FEE_DUE_REMINDER"
+                          />
+                        </div>
+                        <div className="space-y-2">
+                          <Label htmlFor="edit-template-channel">Delivery Channel</Label>
+                          <Select
+                            disabled={!isEditing || updateMutation.isPending}
+                            value={
+                              isEditing
+                                ? editForm.channel
+                                : normalizeActiveChannel(selectedTemplate.channel)
+                            }
+                            onValueChange={(value) =>
+                              setEditForm((prev) => ({
+                                ...prev,
+                                channel: value as ActiveNotificationChannel,
+                              }))
+                            }
+                          >
+                            <SelectTrigger id="edit-template-channel">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {ACTIVE_CHANNELS.map((ch) => (
+                                <SelectItem key={ch.value} value={ch.value}>
+                                  {ch.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+
+                      {activeChannel === 'EMAIL' && (
+                        <div className="space-y-2">
+                          <Label htmlFor="edit-template-subject">Email Subject</Label>
+                          <Input
+                            id="edit-template-subject"
+                            disabled={!isEditing || updateMutation.isPending}
+                            value={isEditing ? editForm.subject : (selectedTemplate.subject ?? '')}
+                            onChange={(e) =>
+                              setEditForm((prev) => ({ ...prev, subject: e.target.value }))
+                            }
+                            placeholder="e.g. Exam Results Available for {{student_name}}"
+                          />
+                        </div>
+                      )}
+
+                      <div className="space-y-2">
+                        <Label htmlFor="edit-template-body">Message Body</Label>
+                        <Textarea
+                          id="edit-template-body"
+                          className="min-h-[140px] font-mono text-sm"
+                          disabled={!isEditing || updateMutation.isPending}
+                          value={
+                            isEditing ? editForm.bodyTemplate : selectedTemplate.bodyTemplate
+                          }
+                          onChange={(e) =>
+                            setEditForm((prev) => ({ ...prev, bodyTemplate: e.target.value }))
+                          }
+                        />
+                        <div className="pt-1 text-xs text-muted-foreground">
+                          <span className="mb-1.5 flex items-center gap-1 font-medium text-foreground">
+                            <Sparkles className="h-3 w-3 text-primary" aria-hidden="true" />
+                            Template Variables {isEditing ? '(click to insert)' : ''}
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {AVAILABLE_VARIABLES.map((variable) => (
+                              <button
+                                key={variable}
+                                type="button"
+                                disabled={!isEditing || updateMutation.isPending}
+                                onClick={() =>
+                                  setEditForm((prev) => ({
+                                    ...prev,
+                                    bodyTemplate: prev.bodyTemplate
+                                      ? `${prev.bodyTemplate} ${variable}`
+                                      : variable,
+                                  }))
+                                }
+                                className="numeric rounded-md border border-border bg-muted px-2 py-0.5 text-xs text-foreground transition-colors hover:border-primary/40 hover:bg-primary-subtle hover:text-primary disabled:cursor-default disabled:opacity-70"
+                              >
+                                {variable}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between rounded-xl border border-border bg-muted/35 px-4 py-3">
+                        <div>
+                          <p className="text-sm font-medium text-foreground">Archive Template</p>
+                          <p className="text-xs text-muted-foreground">
+                            Archived templates stay stored but are skipped during automated dispatches.
+                          </p>
+                        </div>
+                        <Switch
+                          aria-label="Archive template"
+                          disabled={!isEditing || updateMutation.isPending}
+                          checked={isEditing ? editForm.isArchived : selectedTemplate.isArchived}
+                          onCheckedChange={(checked) =>
+                            setEditForm((prev) => ({ ...prev, isArchived: checked }))
+                          }
+                        />
+                      </div>
+
+                      {isEditing && (
+                        <div className="flex justify-end gap-2 border-t border-border pt-4">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={updateMutation.isPending}
+                            onClick={() => setIsEditing(false)}
+                          >
+                            Cancel
+                          </Button>
+                          <Button type="submit" isLoading={updateMutation.isPending}>
+                            Save Changes
+                          </Button>
+                        </div>
+                      )}
+                    </form>
+                  </CardContent>
+                </Card>
+
+                {/* Live Channel Preview Card */}
+                <Card>
+                  <CardHeader className="pb-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+                        <Eye className="h-4 w-4 text-primary" aria-hidden="true" />
+                        Live Channel Preview
+                      </CardTitle>
+                      <Badge variant={CHANNEL_MAP.get(activeChannel)?.variant ?? 'default'}>
+                        {CHANNEL_MAP.get(activeChannel)?.label ?? activeChannel} Preview
+                      </Badge>
+                    </div>
+                  </CardHeader>
+                  <CardContent>
+                    {activeChannel === 'WHATSAPP' ? (
+                      <div className="rounded-xl border border-border bg-muted/50 p-4">
+                        <div className="ml-auto max-w-md rounded-2xl rounded-tr-sm border border-emerald-500/25 bg-emerald-500/10 px-4 py-3 text-sm text-foreground shadow-xs dark:bg-emerald-500/15">
+                          <p className="whitespace-pre-wrap leading-relaxed">{renderedBody}</p>
+                          <div className="mt-1.5 flex items-center justify-end gap-1 font-mono text-[10px] text-muted-foreground">
+                            <span>10:30 AM</span>
+                            <CheckCheck
+                              className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
+                              aria-hidden="true"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    ) : activeChannel === 'EMAIL' ? (
+                      <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+                        <div className="border-b border-border bg-muted/40 px-4 py-2.5 text-xs">
+                          <p className="text-muted-foreground">
+                            From:{' '}
+                            <span className="font-medium text-foreground">
+                              NKC Institute &lt;noreply@nkcims.com&gt;
+                            </span>
+                          </p>
+                          <p className="mt-1 font-semibold text-foreground">
+                            Subject: {renderedSubject}
+                          </p>
+                        </div>
+                        <div className="whitespace-pre-wrap p-4 text-sm leading-relaxed text-foreground">
+                          {renderedBody}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm">
+                        <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-500/20 text-amber-700 dark:text-amber-300">
+                          <Bell className="h-4 w-4" aria-hidden="true" />
+                        </div>
+                        <div className="space-y-1">
+                          <p className="font-semibold text-foreground">
+                            {activeCode.replaceAll('_', ' ') || 'System Notification'}
+                          </p>
+                          <p className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
+                            {renderedBody}
+                          </p>
+                        </div>
+                      </div>
                     )}
-                  </form>
-                </CardContent>
-              </Card>
+                  </CardContent>
+                </Card>
+              </>
             ) : (
-              <div className="flex h-full items-center justify-center rounded-lg border border-dashed border-border text-sm text-content-muted">
-                Select a template to view details
+              <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-border text-sm text-muted-foreground">
+                Select a template to inspect and edit its payload.
               </div>
             )}
           </div>
@@ -535,11 +734,11 @@ export default function NotificationSettingsPage() {
           }
         }}
       >
-        <DialogContent>
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Create Notification Template</DialogTitle>
             <DialogDescription>
-              Define a reusable message template for this branch.
+              Define a reusable branch message template with variable placeholders.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreateSubmit} className="space-y-4">
@@ -549,6 +748,7 @@ export default function NotificationSettingsPage() {
                 <Input
                   id="create-template-code"
                   required
+                  className="numeric"
                   disabled={createMutation.isPending}
                   value={createForm.code}
                   onChange={(e) =>
@@ -628,7 +828,7 @@ export default function NotificationSettingsPage() {
                           : variable,
                       }))
                     }
-                    className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-xs hover:bg-muted"
+                    className="numeric rounded-md border border-border bg-muted px-2 py-0.5 text-xs hover:border-primary/40 hover:bg-primary-subtle hover:text-primary"
                   >
                     {variable}
                   </button>
@@ -636,19 +836,16 @@ export default function NotificationSettingsPage() {
               </div>
             </div>
 
-            <DialogFooter>
+            <DialogFooter className="border-t border-border pt-4">
               <Button
                 type="button"
-                variant="ghost"
+                variant="outline"
                 disabled={createMutation.isPending}
                 onClick={() => setIsCreateOpen(false)}
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={createMutation.isPending}>
-                {createMutation.isPending && (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
-                )}
+              <Button type="submit" isLoading={createMutation.isPending}>
                 Create Template
               </Button>
             </DialogFooter>
@@ -679,7 +876,7 @@ export default function NotificationSettingsPage() {
           <DialogFooter>
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               disabled={deleteMutation.isPending}
               onClick={() => setTemplateToDelete(null)}
             >
@@ -694,10 +891,8 @@ export default function NotificationSettingsPage() {
                   deleteMutation.mutate(templateToDelete.id);
                 }
               }}
+              isLoading={deleteMutation.isPending}
             >
-              {deleteMutation.isPending && (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
-              )}
               Delete Template
             </Button>
           </DialogFooter>

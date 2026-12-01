@@ -1,241 +1,781 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { apiClient } from '@/lib/api/client';
+import {
+  BarChart2,
+  CalendarCheck,
+  CheckCircle2,
+  Download,
+  DownloadCloud,
+  FileSpreadsheet,
+  GraduationCap,
+  IndianRupee,
+  Loader2,
+  TrendingUp,
+  UserPlus,
+  Users,
+} from 'lucide-react';
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { io } from 'socket.io-client';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { BarChart, DonutChart, LineChart } from '@tremor/react';
-import { DownloadCloud, TrendingUp, Users, CheckCircle, Activity, BarChart2, PieChart, TrendingUp as TrendingUpIcon } from 'lucide-react';
-import { LoadingState, EmptyState, ErrorState } from '@/components/ui/state-patterns';
 import { toast } from 'sonner';
-import { useAuthStore } from '@/store/auth-store';
+
+import { apiClient } from '@/lib/api/client';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+import { useAuthStore } from '@/store/auth-store';
+import { useTheme } from '@/components/theme/theme-provider';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { PageHeader } from '@/components/ui/page-header';
+import { KpiCardSkeleton, Skeleton } from '@/components/ui/skeleton';
+
+type ExportType = 'students' | 'leads' | 'feeInvoices';
+
+interface FinancialSummaryRow {
+  month?: string | Date;
+  total_collected?: number | string | null;
+  total_transactions?: number | string | null;
+}
+
+interface AcademicFunnelRow {
+  source?: string | null;
+  status?: string | null;
+  lead_count?: number | string | null;
+  name?: string | null;
+  value?: number | string | null;
+}
+
+interface AttendanceTrendRow {
+  week?: string | Date;
+  present_count?: number | string | null;
+  absent_count?: number | string | null;
+  present?: number | string | null;
+  absent?: number | string | null;
+}
+
+interface ReportsKpisResponse {
+  financialSummary?: FinancialSummaryRow[];
+  academicFunnel?: AcademicFunnelRow[];
+  attendanceTrends?: AttendanceTrendRow[];
+  realtime?: {
+    totalStudents?: number;
+    activeLeads?: number;
+    revenueThisMonth?: number;
+    todayClasses?: unknown[];
+  };
+}
+
+interface ExportJobStatus {
+  type: ExportType;
+  url: string;
+  completedAt: string;
+}
+
+const EXPORT_STUDIO_ITEMS: Array<{
+  type: ExportType;
+  title: string;
+  description: string;
+  columns: string;
+  icon: typeof GraduationCap;
+}> = [
+  {
+    type: 'students',
+    title: 'Students Directory',
+    description: 'Enrolled roster with admission numbers, batch status, and contact metadata.',
+    columns: 'Enrollment No · Full Name · Phone · Status · Batch',
+    icon: GraduationCap,
+  },
+  {
+    type: 'leads',
+    title: 'Admissions Leads',
+    description: 'Full CRM pipeline export grouped by lead source, stage, and follow-up state.',
+    columns: 'Lead Name · Phone · Source · Course · Funnel Stage',
+    icon: UserPlus,
+  },
+  {
+    type: 'feeInvoices',
+    title: 'Fee Invoices',
+    description: 'Branch billing & payment settlement records in integer INR formats.',
+    columns: 'Student · Fee Structure · Amount · Due Date · Status',
+    icon: IndianRupee,
+  },
+];
+
+function formatCompactInr(rupees: number): string {
+  if (!Number.isFinite(rupees) || rupees <= 0) return '₹0';
+  if (rupees >= 10_000_000) return `₹${(rupees / 10_000_000).toFixed(1)}Cr`;
+  if (rupees >= 100_000) return `₹${(rupees / 100_000).toFixed(1)}L`;
+  if (rupees >= 1_000) return `₹${Math.round(rupees / 1_000)}k`;
+  return `₹${Math.round(rupees)}`;
+}
+
+function RevenueTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: ReadonlyArray<{ payload?: { label: string; collectedPaise: number; transactions: number } }>;
+}) {
+  if (!active || !payload?.length) return null;
+  const point = payload[0]?.payload;
+  if (!point) return null;
+
+  return (
+    <div className="rounded-xl border border-border bg-popover/95 px-3 py-2 text-xs text-popover-foreground shadow-md backdrop-blur-sm">
+      <p className="font-semibold text-foreground">{point.label}</p>
+      <div className="mt-1 space-y-1">
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-muted-foreground">Collected</span>
+          <span className="numeric font-bold text-primary">
+            {formatCurrencyFromPaise(point.collectedPaise)}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-muted-foreground">Transactions</span>
+          <span className="numeric font-medium text-foreground">{point.transactions}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function FunnelTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: ReadonlyArray<{ payload?: { name: string; value: number } }>;
+}) {
+  if (!active || !payload?.length) return null;
+  const point = payload[0]?.payload;
+  if (!point) return null;
+
+  return (
+    <div className="rounded-xl border border-border bg-popover/95 px-3 py-2 text-xs text-popover-foreground shadow-md backdrop-blur-sm">
+      <p className="font-semibold text-foreground">{point.name}</p>
+      <p className="mt-0.5 text-muted-foreground">
+        Leads: <span className="numeric font-bold text-foreground">{point.value}</span>
+      </p>
+    </div>
+  );
+}
+
+function AttendanceTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: ReadonlyArray<{ payload?: { label: string; present: number; absent: number } }>;
+}) {
+  if (!active || !payload?.length) return null;
+  const point = payload[0]?.payload;
+  if (!point) return null;
+
+  return (
+    <div className="rounded-xl border border-border bg-popover/95 px-3 py-2 text-xs text-popover-foreground shadow-md backdrop-blur-sm">
+      <p className="font-semibold text-foreground">Week of {point.label}</p>
+      <div className="mt-1 space-y-1">
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-muted-foreground">Present</span>
+          <span className="numeric font-bold text-primary">{point.present}</span>
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-muted-foreground">Absent</span>
+          <span className="numeric font-bold text-highlight">{point.absent}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function ReportsDashboard() {
-  const activeBranchId = useAuthStore(s => s.activeBranchId);
+  const activeBranchId = useAuthStore((s) => s.activeBranchId);
+  const { resolvedTheme, mounted } = useTheme();
+  const isDark = mounted && resolvedTheme === 'dark';
 
-  const { data: kpis, isLoading, isError, refetch } = useQuery({
+  const [isExporting, setIsExporting] = useState<ExportType | null>(null);
+  const [readyExports, setReadyExports] = useState<Map<ExportType, ExportJobStatus>>(
+    () => new Map(),
+  );
+
+  const {
+    data: kpis,
+    isLoading,
+    isError,
+    refetch,
+  } = useQuery<ReportsKpisResponse>({
     queryKey: ['dashboard-kpis', activeBranchId],
-    queryFn: async () => (await apiClient.get('/reports/kpis', { params: { branchId: activeBranchId } })).data,
+    queryFn: async () =>
+      (await apiClient.get<ReportsKpisResponse>('/reports/kpis', { params: { branchId: activeBranchId } }))
+        .data,
     enabled: !!activeBranchId,
   });
 
-  const [isExporting, setIsExporting] = useState<string | null>(null);
-
   useEffect(() => {
-    // Connect to the notifications namespace using HttpOnly cookies
-    const socket = io((process.env.NEXT_PUBLIC_API_URL?.replace('/api/v1', '') || 'http://localhost:3001') + '/notifications', {
+    const baseUrl =
+      process.env.NEXT_PUBLIC_API_URL?.replace('/api/v1', '') || 'http://localhost:3001';
+    const socket = io(`${baseUrl}/notifications`, {
       path: '/socket.io',
       withCredentials: true,
       transports: ['websocket'],
     });
 
-    socket.on('connect', () => {
-      console.log('Reports websocket connected');
-    });
+    socket.on(
+      'notification.received',
+      (notification: { type?: string; metadata?: { url?: string; exportType?: ExportType } }) => {
+        if (notification.type === 'REPORT_EXPORT_READY' && notification.metadata?.url) {
+          const url = notification.metadata.url;
+          setIsExporting((currentType) => {
+            const targetType = notification.metadata?.exportType ?? currentType;
+            if (targetType) {
+              setReadyExports((prev) => {
+                const next = new Map(prev);
+                next.set(targetType, {
+                  type: targetType,
+                  url,
+                  completedAt: new Date().toLocaleTimeString('en-IN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  }),
+                });
+                return next;
+              });
+            }
+            return null;
+          });
 
-    socket.on('notification.received', (notification: any) => {
-      if (notification.type === 'REPORT_EXPORT_READY' && notification.metadata?.url) {
-        setIsExporting(null);
-        toast.success(
-          <div>
-            Report ready!{' '}
-            <a href={notification.metadata.url} className="underline font-medium" target="_blank" rel="noreferrer">
-              Download here
-            </a>
-          </div>,
-          { duration: 10000 }
-        );
-      } else if (notification.type === 'REPORT_EXPORT_FAILED') {
-        setIsExporting(null);
-        toast.error('Report export failed. Please try again.');
-      }
-    });
+          toast.success(
+            <div>
+              Report CSV ready!{' '}
+              <a
+                href={url}
+                className="font-semibold underline"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Download here
+              </a>
+            </div>,
+            { duration: 10000 },
+          );
+        } else if (notification.type === 'REPORT_EXPORT_FAILED') {
+          setIsExporting(null);
+          toast.error('Report export failed. Please try again.');
+        }
+      },
+    );
 
     return () => {
       socket.disconnect();
     };
   }, []);
 
-  const EXPORT_OPTIONS = [
-    { type: 'students', label: 'Export Students' },
-    { type: 'leads', label: 'Export Leads' },
-    { type: 'feeInvoices', label: 'Export Fee Invoices' },
-  ] as const;
-
-  const handleExport = async (type: 'students' | 'leads' | 'feeInvoices') => {
+  const handleExport = async (type: ExportType) => {
     try {
       setIsExporting(type);
       await apiClient.post('/reports/export', { type, branchId: activeBranchId });
-      toast.info('Export started. You will be notified when it is ready.');
+      toast.info('Export job queued. Download link will appear shortly.');
     } catch (error: unknown) {
       setIsExporting(null);
-      toast.error((error as any).response?.data?.message || 'Failed to trigger export');
+      const msg = (error as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      toast.error(msg || 'Failed to trigger export');
     }
   };
 
-  if (isLoading) return (
-    <div className="flex flex-col gap-6 p-6">
-      <div className="flex justify-between items-center">
-        <LoadingState type="list" count={1} className="w-1/3" />
-      </div>
-      <LoadingState type="card" count={4} />
-      <LoadingState type="card" count={2} />
-    </div>
-  );
+  const revenueData = useMemo(() => {
+    const byMonth = new Map<
+      string,
+      { label: string; collectedPaise: number; collectedRupees: number; transactions: number; ts: number }
+    >();
 
-  if (isError) return (
-    <div className="p-6">
-      <ErrorState title="Failed to load analytics" onRetry={refetch} />
-    </div>
-  );
+    for (const row of kpis?.financialSummary ?? []) {
+      if (!row?.month) continue;
+      const d = new Date(row.month);
+      if (Number.isNaN(d.getTime())) continue;
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const paise = Number(row.total_collected ?? 0);
+      const tx = Number(row.total_transactions ?? 0);
+      const existing = byMonth.get(key);
+      if (existing) {
+        existing.collectedPaise += paise;
+        existing.collectedRupees = existing.collectedPaise / 100;
+        existing.transactions += tx;
+      } else {
+        byMonth.set(key, {
+          label: new Intl.DateTimeFormat('en-IN', { month: 'short', year: '2-digit' }).format(d),
+          collectedPaise: paise,
+          collectedRupees: paise / 100,
+          transactions: tx,
+          ts: d.getTime(),
+        });
+      }
+    }
 
-  const financialData = kpis?.financialSummary || [];
-  const funnelData = kpis?.academicFunnel || [];
-  const attendanceData = kpis?.attendanceTrends || [];
+    return Array.from(byMonth.values()).sort((a, b) => a.ts - b.ts);
+  }, [kpis?.financialSummary]);
+
+  const funnelData = useMemo(() => {
+    const bySource = new Map<string, number>();
+    for (const row of kpis?.academicFunnel ?? []) {
+      const label = (row.source || row.name || 'Direct').replaceAll('_', ' ');
+      const count = Number(row.lead_count ?? row.value ?? 0);
+      bySource.set(label, (bySource.get(label) ?? 0) + (Number.isFinite(count) ? count : 0));
+    }
+
+    return Array.from(bySource.entries())
+      .map(([name, value]) => ({ name, value }))
+      .filter((d) => d.value > 0)
+      .sort((a, b) => b.value - a.value);
+  }, [kpis?.academicFunnel]);
+
+  const attendanceData = useMemo(() => {
+    const byWeek = new Map<string, { label: string; present: number; absent: number; ts: number }>();
+    for (const row of kpis?.attendanceTrends ?? []) {
+      if (!row?.week) continue;
+      const d = new Date(row.week);
+      if (Number.isNaN(d.getTime())) continue;
+      const key = d.toISOString().slice(0, 10);
+      const present = Number(row.present_count ?? row.present ?? 0);
+      const absent = Number(row.absent_count ?? row.absent ?? 0);
+      const existing = byWeek.get(key);
+      if (existing) {
+        existing.present += present;
+        existing.absent += absent;
+      } else {
+        byWeek.set(key, {
+          label: new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short' }).format(d),
+          present,
+          absent,
+          ts: d.getTime(),
+        });
+      }
+    }
+    return Array.from(byWeek.values()).sort((a, b) => a.ts - b.ts);
+  }, [kpis?.attendanceTrends]);
+
+  const palette = isDark
+    ? {
+        emerald: '#14B8A6',
+        amber: '#F59E0B',
+        teal: '#2DD4BF',
+        rose: '#F43F5E',
+        stone: '#78716C',
+        grid: '#272B2F',
+        tick: '#A8A29E',
+        cursorFill: 'rgba(20, 184, 166, 0.08)',
+      }
+    : {
+        emerald: '#0F766E',
+        amber: '#D97706',
+        teal: '#0D9488',
+        rose: '#BE123C',
+        stone: '#78716C',
+        grid: '#E7E5E0',
+        tick: '#64605A',
+        cursorFill: 'rgba(15, 118, 110, 0.06)',
+      };
+
+  const donutColors = [
+    palette.emerald,
+    palette.amber,
+    palette.teal,
+    palette.stone,
+    palette.rose,
+  ];
 
   return (
-    <div className="flex flex-col gap-6 p-6">
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        title="Reports & Export Studio"
+        description="Executive branch analytics across revenue, lead sources, attendance velocity, and async CSV exports."
+      />
 
-      <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Analytics & Reports</h1>
-          <p className="text-sm text-slate-500">Real-time performance metrics and data exports.</p>
+      {isLoading ? (
+        <div className="space-y-6">
+          <KpiCardSkeleton count={4} />
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <Skeleton key={i} className="h-36 rounded-xl" />
+            ))}
+          </div>
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <Skeleton className="h-80 rounded-xl" />
+            <Skeleton className="h-80 rounded-xl" />
+          </div>
         </div>
-        <div className="flex flex-wrap gap-2">
-          {EXPORT_OPTIONS.map(({ type, label }) => (
-            <Button
-              key={type}
-              variant="outline"
-              size="sm"
-              onClick={() => handleExport(type)}
-              disabled={!!isExporting}
-            >
-              {isExporting === type ? (
-                <Activity className="w-4 h-4 mr-2 animate-spin" />
-              ) : (
-                <DownloadCloud className="w-4 h-4 mr-2" />
-              )}
-              {label}
-            </Button>
-          ))}
-        </div>
-      </div>
-
-      {/* Top Level KPIs */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+      ) : isError ? (
         <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">Total Revenue (MTD)</CardTitle>
-            <TrendingUp className="h-4 w-4 text-emerald-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{formatCurrencyFromPaise(kpis?.realtime?.revenueThisMonth)}</div>
+          <CardContent className="p-0">
+            <EmptyState type="error" retry={refetch} />
           </CardContent>
         </Card>
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">Active Students</CardTitle>
-            <Users className="h-4 w-4 text-blue-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{kpis?.realtime?.totalStudents || 0}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">Active Leads</CardTitle>
-            <CheckCircle className="h-4 w-4 text-violet-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{kpis?.realtime?.activeLeads || 0}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">Classes Today</CardTitle>
-            <Activity className="h-4 w-4 text-orange-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{kpis?.realtime?.todayClasses?.length || 0}</div>
-          </CardContent>
-        </Card>
-      </div>
+      ) : (
+        <>
+          {/* KPI Strip */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Revenue (MTD)
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                  <TrendingUp className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-emerald-700 dark:text-emerald-400">
+                  {formatCurrencyFromPaise(kpis?.realtime?.revenueThisMonth ?? 0)}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">Settled invoices this month</p>
+              </CardContent>
+            </Card>
 
-      {/* Charts Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Active Students
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-subtle text-primary">
+                  <Users className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-foreground">
+                  {kpis?.realtime?.totalStudents ?? 0}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">Currently enrolled</p>
+              </CardContent>
+            </Card>
 
-        {/* Revenue Chart */}
-        <Card className="col-span-1 shadow-[0_1px_3px_rgba(0,0,0,0.06)]">
-          <CardHeader>
-            <CardTitle>Revenue Collection</CardTitle>
-            <CardDescription>Monthly aggregated fee transactions</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {financialData.length > 0 ? (
-              <BarChart
-                data={financialData}
-                index="month"
-                categories={['total_collected']}
-                colors={['blue']}
-                valueFormatter={(number) => formatCurrencyFromPaise(number)}
-                yAxisWidth={80}
-                className="h-72 mt-4"
-                showLegend={false}
-              />
-            ) : (
-              <EmptyState icon={BarChart2} title="No Revenue Data" description="There is not enough data to visualize revenue collection yet." className="h-72 border-0" />
-            )}
-          </CardContent>
-        </Card>
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Active Leads
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500/10 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-foreground">
+                  {kpis?.realtime?.activeLeads ?? 0}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">New &amp; contacted prospects</p>
+              </CardContent>
+            </Card>
 
-        {/* Lead Sources Pie */}
-        <Card className="col-span-1 shadow-[0_1px_3px_rgba(0,0,0,0.06)]">
-          <CardHeader>
-            <CardTitle>Lead Sources Funnel</CardTitle>
-            <CardDescription>Distribution of prospective student acquisition</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {funnelData.length > 0 ? (
-              <div className="h-72 mt-4 flex items-center justify-center">
-                <DonutChart
-                  data={funnelData}
-                  category="value"
-                  index="name"
-                  colors={['blue', 'emerald', 'amber', 'orange', 'indigo', 'rose']}
-                  className="w-full h-full"
-                />
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Classes Today
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-500/10 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
+                  <CalendarCheck className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-foreground">
+                  {kpis?.realtime?.todayClasses?.length ?? 0}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">Scheduled timetable sessions</p>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Data Export Studio Cards */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
+                  <FileSpreadsheet className="h-4 w-4 text-primary" aria-hidden="true" />
+                  Data Export Studio
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Stream cursor-paginated branch exports directly to secure R2 CSV links.
+                </p>
               </div>
-            ) : (
-              <EmptyState icon={PieChart} title="No Lead Data" description="There is no lead data available for the funnel." className="h-72 border-0" />
-            )}
-          </CardContent>
-        </Card>
+              {isExporting && (
+                <Badge variant="primary" className="gap-1.5">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  Processing CSV export…
+                </Badge>
+              )}
+            </div>
 
-        {/* Attendance Line Chart */}
-        <Card className="col-span-1 lg:col-span-2 shadow-[0_1px_3px_rgba(0,0,0,0.06)]">
-          <CardHeader>
-            <CardTitle>Batch Attendance Trends</CardTitle>
-            <CardDescription>Weekly aggregated student presence vs absence</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {attendanceData.length > 0 ? (
-              <LineChart
-                data={attendanceData}
-                index="week"
-                categories={['present', 'absent']}
-                colors={['emerald', 'red']}
-                className="h-72 mt-4"
-              />
-            ) : (
-              <EmptyState icon={TrendingUpIcon} title="No Attendance Data" description="Weekly attendance trends will appear here once recorded." className="h-72 border-0" />
-            )}
-          </CardContent>
-        </Card>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              {EXPORT_STUDIO_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const readyJob = readyExports.get(item.type);
+                const isRunning = isExporting === item.type;
 
-      </div>
+                return (
+                  <Card
+                    key={item.type}
+                    variant="interactive"
+                    className="flex flex-col justify-between"
+                  >
+                    <CardHeader className="pb-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-primary/20 bg-primary-subtle text-primary">
+                          <Icon className="h-4 w-4" aria-hidden="true" />
+                        </div>
+                        <Badge variant="outline">CSV</Badge>
+                      </div>
+                      <CardTitle className="mt-2 text-base">{item.title}</CardTitle>
+                      <CardDescription className="text-xs">{item.description}</CardDescription>
+                    </CardHeader>
+                    <CardContent className="space-y-3 pt-0">
+                      <p className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
+                        {item.columns}
+                      </p>
+
+                      {readyJob && (
+                        <Button variant="secondary" size="sm" className="w-full" asChild>
+                          <a href={readyJob.url} target="_blank" rel="noreferrer">
+                            <Download className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                            Download Ready ({readyJob.completedAt})
+                          </a>
+                        </Button>
+                      )}
+
+                      <Button
+                        type="button"
+                        variant={readyJob ? 'outline' : 'default'}
+                        size="sm"
+                        className="w-full"
+                        onClick={() => handleExport(item.type)}
+                        disabled={!!isExporting}
+                      >
+                        {isRunning ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            Generating Export…
+                          </>
+                        ) : (
+                          <>
+                            <DownloadCloud className="h-3.5 w-3.5" aria-hidden="true" />
+                            Export CSV
+                          </>
+                        )}
+                      </Button>
+                    </CardContent>
+                  </Card>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Warm Editorial Analytics Charts */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            {/* Revenue Collection */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Revenue Collection</CardTitle>
+                <CardDescription>Monthly aggregated fee settlements (INR)</CardDescription>
+              </CardHeader>
+              <CardContent className="h-80">
+                {revenueData.length === 0 ? (
+                  <EmptyState
+                    type="fees"
+                    title="No revenue data yet"
+                    description="Completed monthly fee transactions will display once recorded."
+                  />
+                ) : !mounted ? (
+                  <Skeleton className="h-full w-full rounded-lg" />
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={revenueData}
+                      margin={{ top: 10, right: 12, left: 0, bottom: 0 }}
+                    >
+                      <CartesianGrid stroke={palette.grid} strokeDasharray="3 3" vertical={false} />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fill: palette.tick, fontSize: 11 }}
+                        axisLine={{ stroke: palette.grid }}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        tickFormatter={formatCompactInr}
+                        tick={{ fill: palette.tick, fontSize: 11 }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={54}
+                      />
+                      <Tooltip cursor={{ fill: palette.cursorFill }} content={<RevenueTooltip />} />
+                      <Bar
+                        dataKey="collectedRupees"
+                        name="Revenue"
+                        fill={palette.emerald}
+                        radius={[6, 6, 0, 0]}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* Lead Sources Funnel */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Lead Sources Funnel</CardTitle>
+                <CardDescription>Prospective student acquisition channel mix</CardDescription>
+              </CardHeader>
+              <CardContent className="h-80">
+                {funnelData.length === 0 ? (
+                  <EmptyState
+                    type="generic"
+                    title="No lead source data"
+                    description="Admissions inquiries will display across channels once logged."
+                  />
+                ) : !mounted ? (
+                  <Skeleton className="h-full w-full rounded-lg" />
+                ) : (
+                  <div className="flex h-full flex-col items-center justify-between gap-4 sm:flex-row">
+                    <div className="h-56 w-full sm:h-64 sm:w-3/5">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie
+                            data={funnelData}
+                            dataKey="value"
+                            nameKey="name"
+                            innerRadius={52}
+                            outerRadius={84}
+                            paddingAngle={3}
+                          >
+                            {funnelData.map((entry, idx) => (
+                              <Cell
+                                key={entry.name}
+                                fill={donutColors.at(idx % donutColors.length) ?? palette.emerald}
+                              />
+                            ))}
+                          </Pie>
+                          <Tooltip content={<FunnelTooltip />} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
+                    <div className="w-full space-y-2 sm:w-2/5">
+                      {funnelData.map((entry, idx) => (
+                        <div key={entry.name} className="flex items-center justify-between text-xs">
+                          <span className="flex items-center gap-2 truncate text-foreground">
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              style={{
+                                backgroundColor:
+                                  donutColors.at(idx % donutColors.length) ?? palette.emerald,
+                              }}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{entry.name}</span>
+                          </span>
+                          <span className="numeric font-semibold text-muted-foreground">
+                            {entry.value}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* Attendance Trends */}
+            <Card className="lg:col-span-2">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <BarChart2 className="h-4 w-4 text-primary" aria-hidden="true" />
+                    Weekly Attendance Velocity
+                  </CardTitle>
+                  <CardDescription>
+                    Aggregated present vs. absent attendance marks per week
+                  </CardDescription>
+                </div>
+                <div className="flex items-center gap-3 text-xs">
+                  <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                    <span className="h-2.5 w-2.5 rounded-full bg-primary" aria-hidden="true" />
+                    Present
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                    <span className="h-2.5 w-2.5 rounded-full bg-highlight" aria-hidden="true" />
+                    Absent
+                  </span>
+                </div>
+              </CardHeader>
+              <CardContent className="h-80">
+                {attendanceData.length === 0 ? (
+                  <EmptyState
+                    type="attendance"
+                    title="No attendance trend data"
+                    description="Weekly presence and absence trends will display once classes are marked."
+                  />
+                ) : !mounted ? (
+                  <Skeleton className="h-full w-full rounded-lg" />
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart
+                      data={attendanceData}
+                      margin={{ top: 10, right: 12, left: 0, bottom: 0 }}
+                    >
+                      <defs>
+                        <linearGradient id="reportPresentFill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor={palette.emerald} stopOpacity={0.25} />
+                          <stop offset="95%" stopColor={palette.emerald} stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid stroke={palette.grid} strokeDasharray="3 3" vertical={false} />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fill: palette.tick, fontSize: 11 }}
+                        axisLine={{ stroke: palette.grid }}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        allowDecimals={false}
+                        tick={{ fill: palette.tick, fontSize: 11 }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={42}
+                      />
+                      <Tooltip content={<AttendanceTooltip />} />
+                      <Area
+                        type="monotone"
+                        dataKey="present"
+                        stroke={palette.emerald}
+                        strokeWidth={2}
+                        fill="url(#reportPresentFill)"
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="absent"
+                        stroke={palette.amber}
+                        strokeWidth={2}
+                        fillOpacity={0}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </>
+      )}
     </div>
   );
 }

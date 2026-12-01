@@ -1,54 +1,182 @@
 'use client';
 
-import { useState } from 'react';
-import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
-import { apiClient } from '@/lib/api/client';
-import { useAuthStore } from '@/store/auth-store';
-import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Eye, Plus, Loader2, Copy, Check } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  CreditCard,
+  Eye,
+  IndianRupee,
+  Layers,
+  Loader2,
+  Plus,
+} from 'lucide-react';
+import { toast } from 'sonner';
+
+import { apiClient } from '@/lib/api/client';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+import { useAuthStore } from '@/store/auth-store';
+import { Avatar, AvatarFallback } from '@/components/ui/avatar';
+import { Badge, StatusBadge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { DataTableFilter } from '@/components/ui/data-table-filter';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
+import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { DataTableFilter } from '@/components/ui/data-table-filter';
-import { Loading } from '@/components/ui/loading';
-import { toast } from 'sonner';
-import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+import { PageHeader } from '@/components/ui/page-header';
+import { KpiCardSkeleton, TableSkeleton } from '@/components/ui/skeleton';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+
+interface FeeInstallmentItem {
+  id: string;
+  amountDue: number;
+  amountPaid: number;
+  dueDate: string;
+  status: string;
+}
+
+interface FeeLedgerStudent {
+  id: string;
+  firstName: string;
+  lastName: string;
+  enrollmentNumber?: string | null;
+  phone?: string | null;
+  feeInstallments: FeeInstallmentItem[];
+}
+
+interface FeeStructureItem {
+  id: string;
+  name: string;
+  totalAmount: number;
+  isArchived: boolean;
+}
+
+function summarizeStudentFees(student: FeeLedgerStudent) {
+  let totalDue = 0;
+  let totalPaid = 0;
+  let overdueAmount = 0;
+  let overdueCount = 0;
+  let hasOverdue = false;
+  let nextDueDate: Date | null = null;
+  let earliestOverdueDate: Date | null = null;
+
+  for (const inst of student.feeInstallments ?? []) {
+    totalDue += inst.amountDue;
+    totalPaid += inst.amountPaid;
+
+    if (inst.status === 'OVERDUE') {
+      hasOverdue = true;
+      overdueCount += 1;
+      overdueAmount += Math.max(0, inst.amountDue - inst.amountPaid);
+      if (inst.dueDate) {
+        const d = new Date(inst.dueDate);
+        if (!earliestOverdueDate || d < earliestOverdueDate) {
+          earliestOverdueDate = d;
+        }
+      }
+    }
+
+    if (inst.status === 'PENDING' || inst.status === 'PARTIALLY_PAID' || inst.status === 'OVERDUE') {
+      const dDate = new Date(inst.dueDate);
+      if (!nextDueDate || dDate < nextDueDate) {
+        nextDueDate = dDate;
+      }
+    }
+  }
+
+  const computedStatus = hasOverdue
+    ? 'OVERDUE'
+    : totalDue > 0 && totalDue === totalPaid
+      ? 'PAID'
+      : 'PENDING';
+
+  const balance = Math.max(0, totalDue - totalPaid);
+  const collectionPct = totalDue > 0 ? Math.round((totalPaid / totalDue) * 100) : 0;
+
+  return {
+    totalDue,
+    totalPaid,
+    balance,
+    overdueAmount,
+    overdueCount,
+    hasOverdue,
+    nextDueDate,
+    earliestOverdueDate,
+    computedStatus,
+    collectionPct,
+  };
+}
 
 export default function FeesGlobalLedgerPage() {
-  const activeBranchId = useAuthStore(s => s.activeBranchId);
-  const userRole = useAuthStore(s => s.user?.role);
+  const activeBranchId = useAuthStore((s) => s.activeBranchId);
+  const userRole = useAuthStore((s) => s.user?.role);
   const queryClient = useQueryClient();
-  
+
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [isNewStructureOpen, setIsNewStructureOpen] = useState(false);
   const [newStructureData, setNewStructureData] = useState({ name: '', totalAmount: '' });
   const [copiedStudentId, setCopiedStudentId] = useState<string | null>(null);
 
-  const { data: students = [], isLoading: loadingLedger, isFetching } = useQuery({
+  const {
+    data: students = [],
+    isLoading: loadingLedger,
+    isFetching,
+    isError: ledgerError,
+    refetch: refetchLedger,
+  } = useQuery<FeeLedgerStudent[]>({
     queryKey: ['fees-ledger', activeBranchId],
     queryFn: async () => {
-      const res = await apiClient.get('/fees', { params: { branchId: activeBranchId } });
+      const res = await apiClient.get<FeeLedgerStudent[]>('/fees', {
+        params: { branchId: activeBranchId },
+      });
       return res.data;
     },
     enabled: !!activeBranchId,
     placeholderData: keepPreviousData,
   });
 
-  const { data: feeStructures = [], isLoading: loadingStructures } = useQuery({
+  const {
+    data: feeStructures = [],
+    isLoading: loadingStructures,
+    isError: structuresError,
+    refetch: refetchStructures,
+  } = useQuery<FeeStructureItem[]>({
     queryKey: ['fees-structures', activeBranchId],
     queryFn: async () => {
-      const res = await apiClient.get('/fees/structures', { params: { branchId: activeBranchId } });
+      const res = await apiClient.get<FeeStructureItem[]>('/fees/structures', {
+        params: { branchId: activeBranchId },
+      });
       return res.data;
     },
     enabled: !!activeBranchId,
   });
 
   const createStructureMutation = useMutation({
-    mutationFn: async (data: { name: string, totalAmount: number }) => {
+    mutationFn: async (data: { name: string; totalAmount: number }) => {
       await apiClient.post('/fees/structures', data);
     },
     onSuccess: () => {
@@ -57,14 +185,15 @@ export default function FeesGlobalLedgerPage() {
       setNewStructureData({ name: '', totalAmount: '' });
       toast.success('Fee structure created successfully');
     },
-    onError: (err: any) => {
-      const msg = err?.response?.data?.message;
+    onError: (err: unknown) => {
+      const msg = (err as { response?: { data?: { message?: string | string[] } } })?.response
+        ?.data?.message;
       toast.error(Array.isArray(msg) ? msg.join(', ') : msg || 'Failed to create fee structure');
     },
   });
 
   const handleCopyReminder = async (
-    student: any,
+    student: FeeLedgerStudent,
     overdueAmount: number,
     earliestDueDate: Date | null,
   ) => {
@@ -94,43 +223,83 @@ export default function FeesGlobalLedgerPage() {
 
   const handleCreateStructure = (e: React.FormEvent) => {
     e.preventDefault();
+    const numericRupees = Number.parseFloat(newStructureData.totalAmount);
+    if (!Number.isFinite(numericRupees) || numericRupees <= 0) {
+      toast.error('Enter a valid amount greater than ₹0.');
+      return;
+    }
     createStructureMutation.mutate({
-      name: newStructureData.name,
-      totalAmount: Math.round(parseFloat(newStructureData.totalAmount) * 100) // convert to cents
+      name: newStructureData.name.trim(),
+      totalAmount: Math.round(numericRupees * 100),
     });
   };
 
-  const filteredStudents = students.filter((student: any) => {
-    if (filters.search) {
-      const q = filters.search.toLowerCase();
-      if (!student.firstName.toLowerCase().includes(q) && 
-          !student.lastName.toLowerCase().includes(q) && 
-          !student.enrollmentNumber?.toLowerCase().includes(q)) {
-        return false;
+  const structurePreviewPaise = useMemo(() => {
+    const parsed = Number.parseFloat(newStructureData.totalAmount);
+    if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+    return Math.round(parsed * 100);
+  }, [newStructureData.totalAmount]);
+
+  const metrics = useMemo(() => {
+    let totalBilled = 0;
+    let totalCollected = 0;
+    let overdueTotal = 0;
+    let pendingAccounts = 0;
+    let overdueAccounts = 0;
+
+    for (const student of students) {
+      const summary = summarizeStudentFees(student);
+      totalBilled += summary.totalDue;
+      totalCollected += summary.totalPaid;
+      if (summary.hasOverdue) {
+        overdueAccounts += 1;
+        overdueTotal += summary.overdueAmount;
+      } else if (summary.balance > 0) {
+        pendingAccounts += 1;
       }
     }
-    
-    // Status filter logic
-    let hasOverdue = false;
-    let totalDue = 0;
-    let totalPaid = 0;
-    student.feeInstallments.forEach((inst: any) => {
-      totalDue += inst.amountDue;
-      totalPaid += inst.amountPaid;
-      if (inst.status === 'OVERDUE') hasOverdue = true;
-    });
-    
-    let computedStatus = hasOverdue ? 'OVERDUE' : (totalDue > 0 && totalDue === totalPaid) ? 'PAID' : 'PENDING';
-    
-    if (filters.feeStatus && filters.feeStatus !== computedStatus) {
-      return false;
-    }
-    return true;
-  });
 
-  const defaulters = students.filter((student: any) => {
-    return student.feeInstallments.some((inst: any) => inst.status === 'OVERDUE');
-  });
+    const pendingDues = Math.max(0, totalBilled - totalCollected);
+    const collectionRate = totalBilled > 0 ? Math.round((totalCollected / totalBilled) * 100) : 0;
+
+    return {
+      totalBilled,
+      totalCollected,
+      pendingDues,
+      overdueTotal,
+      pendingAccounts,
+      overdueAccounts,
+      collectionRate,
+    };
+  }, [students]);
+
+  const filteredStudents = useMemo(() => {
+    const searchQuery = (filters.search || '').trim().toLowerCase();
+    return students.filter((student) => {
+      if (searchQuery) {
+        const matchesName =
+          student.firstName.toLowerCase().includes(searchQuery) ||
+          student.lastName.toLowerCase().includes(searchQuery) ||
+          student.enrollmentNumber?.toLowerCase().includes(searchQuery);
+        if (!matchesName) return false;
+      }
+
+      if (filters.feeStatus) {
+        const summary = summarizeStudentFees(student);
+        if (summary.computedStatus !== filters.feeStatus) return false;
+      }
+
+      return true;
+    });
+  }, [filters.feeStatus, filters.search, students]);
+
+  const defaulters = useMemo(
+    () =>
+      students.filter((student) =>
+        (student.feeInstallments ?? []).some((inst) => inst.status === 'OVERDUE'),
+      ),
+    [students],
+  );
 
   const filterOptions = [
     {
@@ -140,253 +309,555 @@ export default function FeesGlobalLedgerPage() {
         { label: 'Pending', value: 'PENDING' },
         { label: 'Overdue', value: 'OVERDUE' },
         { label: 'Paid', value: 'PAID' },
-      ]
-    }
+      ],
+    },
   ];
 
-  if (loadingLedger) return <Loading variant="page" text="Loading Fee Dashboard..." />;
-
   return (
-    <div className="flex flex-col gap-6 max-w-6xl mx-auto py-6 px-4">
-      <div className="flex items-center justify-between shrink-0 mb-2">
-        <div className="flex items-center gap-3">
-          <h1 className="text-2xl font-bold tracking-tight">Fees & Financials</h1>
-          {isFetching && !loadingLedger && <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />}
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        title="Fees Command Center"
+        description="Track branch receivables, collection efficiency, overdue reminders, and tuition fee templates."
+      >
+        {isFetching && !loadingLedger && (
+          <Badge variant="secondary" className="gap-1.5">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            Syncing
+          </Badge>
+        )}
+      </PageHeader>
+
+      {loadingLedger ? (
+        <div className="space-y-6">
+          <KpiCardSkeleton count={4} />
+          <div className="overflow-hidden rounded-xl border border-border bg-card">
+            <TableSkeleton rows={6} columns={6} />
+          </div>
         </div>
-      </div>
-      
-      <Tabs defaultValue="ledger" className="w-full">
-        <TabsList className="mb-4">
-          <TabsTrigger value="ledger">Fee Ledger</TabsTrigger>
-          <TabsTrigger value="defaulters">Defaulters ({defaulters.length})</TabsTrigger>
-          {userRole === 'SUPER_ADMIN' && (
-            <TabsTrigger value="structures">Fee Structures</TabsTrigger>
-          )}
-        </TabsList>
+      ) : ledgerError ? (
+        <Card>
+          <CardContent className="p-0">
+            <EmptyState type="error" retry={refetchLedger} />
+          </CardContent>
+        </Card>
+      ) : (
+        <>
+          {/* Financial KPI Strip */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Card className="border-t-2 border-t-primary/50">
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Total Billed
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-subtle text-primary">
+                  <IndianRupee className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-foreground">
+                  {formatCurrencyFromPaise(metrics.totalBilled)}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Across <span className="numeric font-medium text-foreground">{students.length}</span>{' '}
+                  student ledgers
+                </p>
+              </CardContent>
+            </Card>
 
-        <TabsContent value="ledger" className="space-y-4">
-          <DataTableFilter 
-            searchPlaceholder="Search students by name or ID..."
-            filters={filterOptions}
-            onFilterChange={setFilters}
-          />
-          
-          <Card>
-            <CardContent className="p-0">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm text-left">
-                  <thead className="bg-slate-50 dark:bg-slate-900 border-b">
-                    <tr>
-                      <th className="px-4 py-3 font-medium">Student Name</th>
-                      <th className="px-4 py-3 font-medium">Enrollment No</th>
-                      <th className="px-4 py-3 font-medium">Total Due</th>
-                      <th className="px-4 py-3 font-medium">Total Paid</th>
-                      <th className="px-4 py-3 font-medium">Next Due Date</th>
-                      <th className="px-4 py-3 font-medium">Status</th>
-                      <th className="px-4 py-3 font-medium text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {filteredStudents.map((student: any) => {
-                      let totalDue = 0;
-                      let totalPaid = 0;
-                      let hasOverdue = false;
-                      let nextDueDate: Date | null = null;
+            <Card className="border-t-2 border-t-emerald-500">
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Collected
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-emerald-700 dark:text-emerald-400">
+                  {formatCurrencyFromPaise(metrics.totalCollected)}
+                </div>
+                <div className="mt-2 space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                    <span>Collection rate</span>
+                    <span className="numeric font-semibold text-emerald-700 dark:text-emerald-300">
+                      {metrics.collectionRate}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-full rounded-full bg-emerald-600 transition-[width] duration-300 dark:bg-emerald-500"
+                      style={{ width: `${Math.min(100, metrics.collectionRate)}%` }}
+                    />
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
 
-                      student.feeInstallments.forEach((inst: any) => {
-                        totalDue += inst.amountDue;
-                        totalPaid += inst.amountPaid;
-                        if (inst.status === 'OVERDUE') hasOverdue = true;
-                        if (inst.status === 'PENDING' || inst.status === 'PARTIALLY_PAID') {
-                          const dDate = new Date(inst.dueDate);
-                          if (!nextDueDate || dDate < nextDueDate) {
-                            nextDueDate = dDate;
-                          }
-                        }
-                      });
+            <Card className="border-t-2 border-t-amber-500">
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Pending Dues
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500/10 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                  <Clock className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-amber-700 dark:text-amber-300">
+                  {formatCurrencyFromPaise(metrics.pendingDues)}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  <span className="numeric font-medium text-foreground">
+                    {metrics.pendingAccounts}
+                  </span>{' '}
+                  upcoming active balances
+                </p>
+              </CardContent>
+            </Card>
 
-                      const statusBadge = hasOverdue 
-                        ? <Badge variant="destructive">Overdue</Badge> 
-                        : (totalDue > 0 && totalDue === totalPaid) 
-                          ? <Badge variant="secondary" className="bg-green-100 text-green-800">Fully Paid</Badge>
-                          : <Badge variant="outline">Pending</Badge>;
+            <Card className="border-t-2 border-t-rose-500">
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Overdue Accounts
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-500/10 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                  <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-rose-700 dark:text-rose-400">
+                  {formatCurrencyFromPaise(metrics.overdueTotal)}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  <span className="numeric font-semibold text-rose-700 dark:text-rose-300">
+                    {metrics.overdueAccounts}
+                  </span>{' '}
+                  accounts requiring follow-up
+                </p>
+              </CardContent>
+            </Card>
+          </div>
 
-                      return (
-                        <tr key={student.id} className="hover:bg-slate-50 dark:hover:bg-slate-900/50 transition-colors">
-                          <td className="px-4 py-3 font-medium">{student.firstName} {student.lastName}</td>
-                          <td className="px-4 py-3 text-muted-foreground">{student.enrollmentNumber || 'N/A'}</td>
-                          <td className="px-4 py-3">{formatCurrencyFromPaise(totalDue)}</td>
-                          <td className="px-4 py-3 text-green-600">{formatCurrencyFromPaise(totalPaid)}</td>
-                          <td className="px-4 py-3">
-                            {nextDueDate ? (nextDueDate as Date).toLocaleDateString() : 'N/A'}
-                          </td>
-                          <td className="px-4 py-3">{statusBadge}</td>
-                          <td className="px-4 py-3 text-right">
-                            <Link href={`/fees/${student.id}`}>
-                              <Button variant="ghost" size="sm">
-                                <Eye className="w-4 h-4 mr-2" />
-                                Ledger
-                              </Button>
-                            </Link>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+          <Tabs defaultValue="ledger" className="w-full space-y-4">
+            <TabsList className="grid w-full max-w-md grid-cols-3 sm:inline-grid sm:w-auto">
+              <TabsTrigger value="ledger" className="gap-1.5">
+                Fee Ledgers
+                <span className="numeric rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                  {students.length}
+                </span>
+              </TabsTrigger>
+              <TabsTrigger value="defaulters" className="gap-1.5">
+                Defaulters
+                <span className="numeric rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                  {defaulters.length}
+                </span>
+              </TabsTrigger>
+              {userRole === 'SUPER_ADMIN' && (
+                <TabsTrigger value="structures" className="gap-1.5">
+                  Fee Structures
+                  <span className="numeric rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                    {feeStructures.length}
+                  </span>
+                </TabsTrigger>
+              )}
+            </TabsList>
+
+            {/* Tab 1: Fee Ledgers */}
+            <TabsContent value="ledger" className="space-y-4">
+              <div className="rounded-xl border border-border bg-card p-3.5 shadow-xs [&>div]:mb-0">
+                <DataTableFilter
+                  searchPlaceholder="Search students by name or enrollment ID..."
+                  filters={filterOptions}
+                  onFilterChange={setFilters}
+                />
               </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
 
-        <TabsContent value="defaulters">
-          <Card className="border-red-200 dark:border-red-900/50">
-            <CardHeader className="bg-red-50 dark:bg-red-900/10">
-              <CardTitle className="text-red-600">Defaulters List</CardTitle>
-            </CardHeader>
-            <CardContent className="p-0">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm text-left">
-                  <thead className="bg-slate-50 dark:bg-slate-900 border-b">
-                    <tr>
-                      <th className="px-4 py-3 font-medium">Student Name</th>
-                      <th className="px-4 py-3 font-medium">Phone</th>
-                      <th className="px-4 py-3 font-medium">Overdue Amount</th>
-                      <th className="px-4 py-3 font-medium">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {defaulters.length === 0 ? (
-                      <tr>
-                        <td colSpan={4} className="px-4 py-8 text-center text-content-muted">
-                          No overdue accounts found for this branch.
-                        </td>
-                      </tr>
-                    ) : (
-                      defaulters.map((student: any) => {
-                        let overdueAmount = 0;
-                        let earliestDueDate: Date | null = null;
-                        student.feeInstallments.forEach((inst: any) => {
-                          if (inst.status === 'OVERDUE') {
-                            overdueAmount += inst.amountDue - inst.amountPaid;
-                            if (inst.dueDate) {
-                              const d = new Date(inst.dueDate);
-                              if (!earliestDueDate || d < earliestDueDate) {
-                                earliestDueDate = d;
-                              }
-                            }
-                          }
-                        });
-                        const isCopied = copiedStudentId === student.id;
+              <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+                {filteredStudents.length === 0 ? (
+                  <EmptyState
+                    type={filters.search || filters.feeStatus ? 'search' : 'fees'}
+                    action={
+                      filters.search || filters.feeStatus
+                        ? { label: 'Clear filters', onClick: () => setFilters({}) }
+                        : undefined
+                    }
+                  />
+                ) : (
+                  <Table aria-label="Student fee ledgers">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Student</TableHead>
+                        <TableHead className="text-right">Total Fee</TableHead>
+                        <TableHead className="text-right">Paid</TableHead>
+                        <TableHead className="text-right">Balance</TableHead>
+                        <TableHead>Next Due</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead className="text-right">Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredStudents.map((student) => {
+                        const summary = summarizeStudentFees(student);
+                        const initials = `${student.firstName.charAt(0)}${student.lastName.charAt(0)}`.toUpperCase();
 
                         return (
-                          <tr key={student.id} className="hover:bg-surface-muted transition-colors">
-                            <td className="px-4 py-3 font-medium">
-                              {student.firstName} {student.lastName}
-                            </td>
-                            <td className="px-4 py-3 text-content-muted">
-                              {student.phone || 'N/A'}
-                            </td>
-                            <td className="numeric px-4 py-3 font-semibold text-destructive">
-                              {formatCurrencyFromPaise(overdueAmount)}
-                            </td>
-                            <td className="flex flex-wrap items-center gap-2 px-4 py-3">
-                              <Button variant="outline" size="sm" asChild>
-                                <Link href={`/fees/${student.id}`}>Collect Payment</Link>
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                onClick={() =>
-                                  handleCopyReminder(student, overdueAmount, earliestDueDate)
-                                }
-                              >
-                                {isCopied ? (
-                                  <>
-                                    <Check className="mr-1.5 h-3.5 w-3.5 text-success" aria-hidden="true" />
-                                    Copied
-                                  </>
+                          <TableRow key={student.id}>
+                            <TableCell>
+                              <div className="flex items-center gap-3">
+                                <Avatar className="h-8 w-8 rounded-lg border border-border">
+                                  <AvatarFallback className="rounded-lg bg-primary-subtle text-xs font-semibold text-primary">
+                                    {initials}
+                                  </AvatarFallback>
+                                </Avatar>
+                                <div>
+                                  <div className="font-medium text-foreground">
+                                    {student.firstName} {student.lastName}
+                                  </div>
+                                  <div className="numeric text-xs text-muted-foreground">
+                                    {student.enrollmentNumber || 'No Enrol ID'}
+                                  </div>
+                                </div>
+                              </div>
+                            </TableCell>
+                            <TableCell className="numeric text-right font-medium text-foreground">
+                              {formatCurrencyFromPaise(summary.totalDue)}
+                            </TableCell>
+                            <TableCell className="numeric text-right font-medium text-emerald-700 dark:text-emerald-400">
+                              <div>{formatCurrencyFromPaise(summary.totalPaid)}</div>
+                              <div className="ml-auto mt-1 h-1 w-16 overflow-hidden rounded-full bg-muted">
+                                <div
+                                  className="h-full rounded-full bg-emerald-600 dark:bg-emerald-500"
+                                  style={{ width: `${summary.collectionPct}%` }}
+                                />
+                              </div>
+                            </TableCell>
+                            <TableCell className="numeric text-right font-semibold text-foreground">
+                              {formatCurrencyFromPaise(summary.balance)}
+                            </TableCell>
+                            <TableCell className="numeric text-xs text-muted-foreground">
+                              {summary.nextDueDate
+                                ? summary.nextDueDate.toLocaleDateString('en-IN', {
+                                    day: 'numeric',
+                                    month: 'short',
+                                    year: 'numeric',
+                                  })
+                                : 'Settled'}
+                            </TableCell>
+                            <TableCell>
+                              <StatusBadge status={summary.computedStatus} />
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <div className="flex items-center justify-end gap-1.5">
+                                {summary.balance > 0 ? (
+                                  <Button size="sm" asChild>
+                                    <Link href={`/fees/${student.id}`}>
+                                      <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
+                                      Collect Payment
+                                    </Link>
+                                  </Button>
                                 ) : (
-                                  <>
-                                    <Copy className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                                    Copy Reminder
-                                  </>
+                                  <Button variant="ghost" size="sm" asChild>
+                                    <Link href={`/fees/${student.id}`}>
+                                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                                      View Ledger
+                                    </Link>
+                                  </Button>
                                 )}
-                              </Button>
-                            </td>
-                          </tr>
+                              </div>
+                            </TableCell>
+                          </TableRow>
                         );
-                      })
-                    )}
-                  </tbody>
-                </table>
+                      })}
+                    </TableBody>
+                  </Table>
+                )}
               </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
+            </TabsContent>
 
-        <TabsContent value="structures">
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between">
-              <CardTitle>Fee Structures Configuration</CardTitle>
-              <Dialog open={isNewStructureOpen} onOpenChange={setIsNewStructureOpen}>
-                <DialogTrigger asChild>
-                  <Button size="sm"><Plus className="mr-2 h-4 w-4" /> New Structure</Button>
-                </DialogTrigger>
-                <DialogContent>
-                  <DialogHeader>
-                    <DialogTitle>Create Fee Structure</DialogTitle>
-                  </DialogHeader>
-                  <form onSubmit={handleCreateStructure} className="space-y-4 pt-4">
-                    <div className="space-y-2">
-                      <Label>Template Name (e.g. Class 10 PCM, Hostel A)</Label>
-                      <Input required value={newStructureData.name} onChange={e => setNewStructureData({...newStructureData, name: e.target.value})} />
+            {/* Tab 2: Defaulters */}
+            <TabsContent value="defaulters">
+              <Card className="overflow-hidden border-rose-500/25">
+                <CardHeader className="border-b border-border bg-rose-500/5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <CardTitle className="flex items-center gap-2 text-base text-rose-700 dark:text-rose-300">
+                        <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                        Overdue Defaulters Queue
+                      </CardTitle>
+                      <CardDescription>
+                        Copy templated parent reminders or open the ledger to collect pending dues.
+                      </CardDescription>
                     </div>
-                    <div className="space-y-2">
-                      <Label>Total Amount (₹)</Label>
-                      <Input type="number" required min="1" step="0.01" value={newStructureData.totalAmount} onChange={e => setNewStructureData({...newStructureData, totalAmount: e.target.value})} />
+                    <Badge variant="error" className="numeric">
+                      {defaulters.length} overdue {defaulters.length === 1 ? 'account' : 'accounts'}
+                    </Badge>
+                  </div>
+                </CardHeader>
+                <CardContent className="p-0">
+                  {defaulters.length === 0 ? (
+                    <EmptyState
+                      type="fees"
+                      title="Zero overdue accounts"
+                      description="All billed student installments for this branch are up to date."
+                    />
+                  ) : (
+                    <Table aria-label="Overdue student accounts">
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Student</TableHead>
+                          <TableHead>Contact Phone</TableHead>
+                          <TableHead>Earliest Due</TableHead>
+                          <TableHead className="text-right">Overdue Balance</TableHead>
+                          <TableHead className="text-right">Actions</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {defaulters.map((student) => {
+                          const summary = summarizeStudentFees(student);
+                          const isCopied = copiedStudentId === student.id;
+                          const initials = `${student.firstName.charAt(0)}${student.lastName.charAt(0)}`.toUpperCase();
+
+                          return (
+                            <TableRow key={student.id}>
+                              <TableCell>
+                                <div className="flex items-center gap-3">
+                                  <Avatar className="h-8 w-8 rounded-lg border border-rose-500/25">
+                                    <AvatarFallback className="rounded-lg bg-rose-500/10 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                                      {initials}
+                                    </AvatarFallback>
+                                  </Avatar>
+                                  <div>
+                                    <div className="font-medium text-foreground">
+                                      {student.firstName} {student.lastName}
+                                    </div>
+                                    <div className="numeric text-xs text-muted-foreground">
+                                      {summary.overdueCount} overdue{' '}
+                                      {summary.overdueCount === 1 ? 'installment' : 'installments'}
+                                    </div>
+                                  </div>
+                                </div>
+                              </TableCell>
+                              <TableCell className="numeric text-sm text-muted-foreground">
+                                {student.phone || 'N/A'}
+                              </TableCell>
+                              <TableCell className="numeric text-xs text-muted-foreground">
+                                {summary.earliestOverdueDate
+                                  ? summary.earliestOverdueDate.toLocaleDateString('en-IN', {
+                                      day: 'numeric',
+                                      month: 'short',
+                                      year: 'numeric',
+                                    })
+                                  : 'N/A'}
+                              </TableCell>
+                              <TableCell className="numeric text-right font-bold text-rose-700 dark:text-rose-400">
+                                {formatCurrencyFromPaise(summary.overdueAmount)}
+                              </TableCell>
+                              <TableCell className="text-right">
+                                <div className="flex flex-wrap items-center justify-end gap-2">
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() =>
+                                      handleCopyReminder(
+                                        student,
+                                        summary.overdueAmount,
+                                        summary.earliestOverdueDate,
+                                      )
+                                    }
+                                  >
+                                    {isCopied ? (
+                                      <>
+                                        <Check
+                                          className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
+                                          aria-hidden="true"
+                                        />
+                                        Copied
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                                        Copy Reminder
+                                      </>
+                                    )}
+                                  </Button>
+                                  <Button size="sm" asChild>
+                                    <Link href={`/fees/${student.id}`}>
+                                      Collect Payment
+                                      <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                                    </Link>
+                                  </Button>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            {/* Tab 3: Fee Structures (SuperAdmin) */}
+            {userRole === 'SUPER_ADMIN' && (
+              <TabsContent value="structures">
+                <Card className="overflow-hidden">
+                  <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b border-border">
+                    <div>
+                      <CardTitle className="flex items-center gap-2 text-base">
+                        <Layers className="h-4 w-4 text-primary" aria-hidden="true" />
+                        Fee Structures Configuration
+                      </CardTitle>
+                      <CardDescription>
+                        Standardized course fee templates assigned at student admission.
+                      </CardDescription>
                     </div>
-                    <Button type="submit" className="w-full" isLoading={createStructureMutation.isPending}>
-                      Create Structure
-                    </Button>
-                  </form>
-                </DialogContent>
-              </Dialog>
-            </CardHeader>
-            <CardContent className="p-0">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm text-left">
-                  <thead className="bg-slate-50 dark:bg-slate-900 border-b">
-                    <tr>
-                      <th className="px-4 py-3 font-medium">Template Name</th>
-                      <th className="px-4 py-3 font-medium">Total Amount</th>
-                      <th className="px-4 py-3 font-medium">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
+
+                    <Dialog open={isNewStructureOpen} onOpenChange={setIsNewStructureOpen}>
+                      <DialogTrigger asChild>
+                        <Button size="sm">
+                          <Plus className="h-4 w-4" aria-hidden="true" />
+                          New Structure
+                        </Button>
+                      </DialogTrigger>
+                      <DialogContent className="sm:max-w-md">
+                        <DialogHeader>
+                          <DialogTitle>Create Fee Structure</DialogTitle>
+                          <DialogDescription>
+                            Define a reusable tuition fee template stored securely in integer paise.
+                          </DialogDescription>
+                        </DialogHeader>
+                        <form onSubmit={handleCreateStructure} className="space-y-4 pt-2">
+                          <div className="space-y-2">
+                            <Label htmlFor="structure-name">Template Name</Label>
+                            <Input
+                              id="structure-name"
+                              required
+                              placeholder="e.g. Class 10 PCM, Target JEE"
+                              value={newStructureData.name}
+                              onChange={(e) =>
+                                setNewStructureData({
+                                  ...newStructureData,
+                                  name: e.target.value,
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="space-y-2">
+                            <Label htmlFor="structure-amount">Total Amount (₹)</Label>
+                            <div className="relative">
+                              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
+                                ₹
+                              </span>
+                              <Input
+                                id="structure-amount"
+                                type="number"
+                                required
+                                min="1"
+                                step="0.01"
+                                placeholder="45000"
+                                className="numeric pl-7"
+                                value={newStructureData.totalAmount}
+                                onChange={(e) =>
+                                  setNewStructureData({
+                                    ...newStructureData,
+                                    totalAmount: e.target.value,
+                                  })
+                                }
+                              />
+                            </div>
+                          </div>
+
+                          {structurePreviewPaise > 0 && (
+                            <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs">
+                              <p className="font-medium text-foreground">Enrollment schedule preview</p>
+                              <div className="mt-1.5 flex items-center justify-between text-muted-foreground">
+                                <span>Lump Sum (1×)</span>
+                                <span className="numeric font-semibold text-foreground">
+                                  {formatCurrencyFromPaise(structurePreviewPaise)}
+                                </span>
+                              </div>
+                              <div className="mt-1 flex items-center justify-between text-muted-foreground">
+                                <span>2-Installment Plan (50% × 2)</span>
+                                <span className="numeric font-medium text-foreground">
+                                  {formatCurrencyFromPaise(Math.round(structurePreviewPaise / 2))} +{' '}
+                                  {formatCurrencyFromPaise(
+                                    structurePreviewPaise - Math.round(structurePreviewPaise / 2),
+                                  )}
+                                </span>
+                              </div>
+                            </div>
+                          )}
+
+                          <DialogFooter className="pt-2">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              onClick={() => setIsNewStructureOpen(false)}
+                              disabled={createStructureMutation.isPending}
+                            >
+                              Cancel
+                            </Button>
+                            <Button type="submit" isLoading={createStructureMutation.isPending}>
+                              Create Structure
+                            </Button>
+                          </DialogFooter>
+                        </form>
+                      </DialogContent>
+                    </Dialog>
+                  </CardHeader>
+                  <CardContent className="p-0">
                     {loadingStructures ? (
-                      <tr><td colSpan={3} className="px-4 py-6 text-center"><Loading variant="inline" /></td></tr>
+                      <TableSkeleton rows={4} columns={3} />
+                    ) : structuresError ? (
+                      <EmptyState type="error" retry={refetchStructures} />
+                    ) : feeStructures.length === 0 ? (
+                      <EmptyState
+                        type="fees"
+                        title="No fee structures configured"
+                        description="Create your first fee template to enable streamlined admissions."
+                        action={{
+                          label: 'New Structure',
+                          onClick: () => setIsNewStructureOpen(true),
+                        }}
+                      />
                     ) : (
-                      feeStructures.map((struct: any) => (
-                        <tr key={struct.id} className="hover:bg-slate-50 dark:hover:bg-slate-900/50">
-                          <td className="px-4 py-3 font-medium">{struct.name}</td>
-                          <td className="px-4 py-3">{formatCurrencyFromPaise(struct.totalAmount)}</td>
-                          <td className="px-4 py-3">
-                            <Badge variant={struct.isArchived ? "secondary" : "default"}>
-                              {struct.isArchived ? 'Archived' : 'Active'}
-                            </Badge>
-                          </td>
-                        </tr>
-                      ))
+                      <Table aria-label="Fee structures">
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Template Name</TableHead>
+                            <TableHead className="text-right">Total Amount</TableHead>
+                            <TableHead>Status</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {feeStructures.map((struct) => (
+                            <TableRow key={struct.id}>
+                              <TableCell className="font-medium text-foreground">
+                                {struct.name}
+                              </TableCell>
+                              <TableCell className="numeric text-right font-semibold text-foreground">
+                                {formatCurrencyFromPaise(struct.totalAmount)}
+                              </TableCell>
+                              <TableCell>
+                                <Badge variant={struct.isArchived ? 'inactive' : 'success'} showDot>
+                                  {struct.isArchived ? 'Archived' : 'Active'}
+                                </Badge>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
                     )}
-                  </tbody>
-                </table>
-              </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-      </Tabs>
+                  </CardContent>
+                </Card>
+              </TabsContent>
+            )}
+          </Tabs>
+        </>
+      )}
     </div>
   );
 }

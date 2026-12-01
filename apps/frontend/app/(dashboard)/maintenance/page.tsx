@@ -1,29 +1,85 @@
 'use client';
 
-import { useState } from 'react';
-import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  CheckCircle2,
+  ClipboardList,
+  Clock,
+  IndianRupee,
+  Loader2,
+  Plus,
+  Wrench,
+} from 'lucide-react';
+import { toast } from 'sonner';
+
 import { apiClient } from '@/lib/api/client';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAuthStore } from '@/store/auth-store';
-import { Loading } from '@/components/ui/loading';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Plus, Wrench, MoreVertical, Loader2, CheckCircle2 } from 'lucide-react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { DataTableFilter } from '@/components/ui/data-table-filter';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
+import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { PageHeader } from '@/components/ui/page-header';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { KpiCardSkeleton, TableSkeleton } from '@/components/ui/skeleton';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { DataTableFilter } from '@/components/ui/data-table-filter';
-import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+
+interface MaintenanceExpense {
+  id: string;
+  title: string;
+  category: string;
+  amount: number;
+  paymentMode: string;
+  explanation?: string | null;
+  status: 'PENDING' | 'RESOLVED' | string;
+  createdAt: string;
+  resolvedAt?: string | null;
+}
+
+const CATEGORY_LABELS = new Map<string, string>([
+  ['ELECTRONICS', 'Electronics'],
+  ['FURNITURE', 'Furniture'],
+  ['MAINTENANCE', 'General Maintenance'],
+  ['STATIONERY', 'Stationery'],
+  ['UTILITIES', 'Utilities'],
+  ['OTHER', 'Other'],
+]);
 
 export default function MaintenanceExpensesPage() {
-  const activeBranchId = useAuthStore(s => s.activeBranchId);
+  const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const queryClient = useQueryClient();
-  
+
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [isNewExpenseOpen, setIsNewExpenseOpen] = useState(false);
-  
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
+
   const [newExpense, setNewExpense] = useState({
     title: '',
     category: 'MAINTENANCE',
@@ -32,15 +88,21 @@ export default function MaintenanceExpensesPage() {
     explanation: '',
   });
 
-  const { data: expenses = [], isLoading, isFetching } = useQuery({
+  const {
+    data: expenses = [],
+    isLoading,
+    isFetching,
+    isError,
+    refetch,
+  } = useQuery<MaintenanceExpense[]>({
     queryKey: ['maintenance-expenses', activeBranchId, filters],
     queryFn: async () => {
-      const res = await apiClient.get('/maintenance', { 
-        params: { 
+      const res = await apiClient.get<MaintenanceExpense[]>('/maintenance', {
+        params: {
           branchId: activeBranchId,
           search: filters.search || undefined,
           status: filters.status || undefined,
-        } 
+        },
       });
       return res.data;
     },
@@ -49,36 +111,93 @@ export default function MaintenanceExpensesPage() {
   });
 
   const createExpenseMutation = useMutation({
-    mutationFn: async (data: any) => {
+    mutationFn: async (data: {
+      title: string;
+      category: string;
+      amount: number;
+      paymentMode: string;
+      explanation: string;
+      branchId: string | null;
+    }) => {
       await apiClient.post('/maintenance', data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['maintenance-expenses', activeBranchId] });
       setIsNewExpenseOpen(false);
-      setNewExpense({ title: '', category: 'MAINTENANCE', amount: '', paymentMode: 'CASH', explanation: '' });
-    }
+      setNewExpense({
+        title: '',
+        category: 'MAINTENANCE',
+        amount: '',
+        paymentMode: 'CASH',
+        explanation: '',
+      });
+      toast.success('Maintenance expense logged');
+    },
+    onError: (err: unknown) => {
+      const apiMsg = (err as { response?: { data?: { message?: string | string[] } } })?.response
+        ?.data?.message;
+      toast.error(Array.isArray(apiMsg) ? apiMsg.join(', ') : apiMsg || 'Failed to log expense');
+    },
   });
 
   const resolveExpenseMutation = useMutation({
     mutationFn: async (id: string) => {
-      await apiClient.patch(`/maintenance/${id}/resolve`, {}, { params: { branchId: activeBranchId } });
+      await apiClient.patch(
+        `/maintenance/${id}/resolve`,
+        {},
+        { params: { branchId: activeBranchId } },
+      );
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['maintenance-expenses', activeBranchId] });
-    }
+      toast.success('Ticket marked as resolved');
+    },
+    onError: (err: unknown) => {
+      const apiMsg = (err as { response?: { data?: { message?: string } } })?.response?.data
+        ?.message;
+      toast.error(apiMsg || 'Failed to resolve ticket');
+    },
+    onSettled: () => {
+      setResolvingId(null);
+    },
   });
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
+    const numericRupees = Number.parseFloat(newExpense.amount);
+    if (!Number.isFinite(numericRupees) || numericRupees <= 0) {
+      toast.error('Enter a valid amount greater than ₹0.');
+      return;
+    }
+
     createExpenseMutation.mutate({
-      title: newExpense.title,
+      title: newExpense.title.trim(),
       category: newExpense.category,
-      amount: Math.round(parseFloat(newExpense.amount) * 100), // convert to cents
+      amount: Math.round(numericRupees * 100),
       paymentMode: newExpense.paymentMode,
-      explanation: newExpense.explanation,
+      explanation: newExpense.explanation.trim(),
       branchId: activeBranchId,
     });
   };
+
+  const metrics = useMemo(() => {
+    let pendingCount = 0;
+    let resolvedCount = 0;
+    let totalSpendPaise = 0;
+
+    for (const exp of expenses) {
+      totalSpendPaise += exp.amount || 0;
+      if (exp.status === 'RESOLVED') resolvedCount += 1;
+      else pendingCount += 1;
+    }
+
+    return {
+      totalTickets: expenses.length,
+      pendingCount,
+      resolvedCount,
+      totalSpendPaise,
+    };
+  }, [expenses]);
 
   const filterOptions = [
     {
@@ -87,37 +206,62 @@ export default function MaintenanceExpensesPage() {
       options: [
         { label: 'Pending', value: 'PENDING' },
         { label: 'Resolved', value: 'RESOLVED' },
-      ]
-    }
+      ],
+    },
   ];
 
   return (
-    <div className="flex flex-col gap-6 max-w-6xl mx-auto py-6 px-4">
-      <div className="flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3">
-          <h1 className="text-2xl font-bold tracking-tight">Maintenance & Expenses</h1>
-          {isFetching && !isLoading && <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />}
-        </div>
-        
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        title="Facility Maintenance & Expenses"
+        description="Track campus repairs, facility expenses, and operational ticket resolutions."
+      >
+        {isFetching && !isLoading && (
+          <Badge variant="secondary" className="gap-1.5">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            Syncing
+          </Badge>
+        )}
+
         <Dialog open={isNewExpenseOpen} onOpenChange={setIsNewExpenseOpen}>
           <DialogTrigger asChild>
-            <Button><Plus className="mr-2 h-4 w-4" /> Log Expense</Button>
+            <Button size="sm">
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Log Maintenance Expense
+            </Button>
           </DialogTrigger>
-          <DialogContent>
+          <DialogContent className="sm:max-w-lg">
             <DialogHeader>
-              <DialogTitle>Log New Maintenance / Expense</DialogTitle>
+              <DialogTitle className="flex items-center gap-2">
+                <Wrench className="h-4 w-4 text-primary" aria-hidden="true" />
+                Log Maintenance / Expense
+              </DialogTitle>
+              <DialogDescription>
+                Record a facility issue or branch disbursement in integer paise.
+              </DialogDescription>
             </DialogHeader>
-            <form onSubmit={handleCreate} className="space-y-4 pt-4">
+            <form onSubmit={handleCreate} className="space-y-4 pt-1">
               <div className="space-y-2">
-                <Label>Title / Issue</Label>
-                <Input required placeholder="e.g. Broken AC Repair, Painting" value={newExpense.title} onChange={e => setNewExpense({...newExpense, title: e.target.value})} />
+                <Label htmlFor="expense-title">Title / Issue</Label>
+                <Input
+                  id="expense-title"
+                  required
+                  placeholder="e.g. AC Compressor Repair, Whiteboards"
+                  value={newExpense.title}
+                  onChange={(e) => setNewExpense({ ...newExpense, title: e.target.value })}
+                />
               </div>
-              
-              <div className="grid grid-cols-2 gap-4">
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <Label>Category</Label>
-                  <Select value={newExpense.category} onValueChange={(val) => setNewExpense({...newExpense, category: val})}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
+                  <Label htmlFor="expense-category">Category</Label>
+                  <Select
+                    value={newExpense.category}
+                    onValueChange={(val) => setNewExpense({ ...newExpense, category: val })}
+                  >
+                    <SelectTrigger id="expense-category" aria-label="Expense category">
+                      <SelectValue />
+                    </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="ELECTRONICS">Electronics</SelectItem>
                       <SelectItem value="FURNITURE">Furniture</SelectItem>
@@ -128,102 +272,283 @@ export default function MaintenanceExpensesPage() {
                     </SelectContent>
                   </Select>
                 </div>
-                
+
                 <div className="space-y-2">
-                  <Label>Payment Mode</Label>
-                  <Select value={newExpense.paymentMode} onValueChange={(val) => setNewExpense({...newExpense, paymentMode: val})}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
+                  <Label htmlFor="expense-payment-mode">Payment Mode</Label>
+                  <Select
+                    value={newExpense.paymentMode}
+                    onValueChange={(val) => setNewExpense({ ...newExpense, paymentMode: val })}
+                  >
+                    <SelectTrigger id="expense-payment-mode" aria-label="Payment mode">
+                      <SelectValue />
+                    </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="CASH">Cash</SelectItem>
                       <SelectItem value="UPI">UPI</SelectItem>
-                      <SelectItem value="BANK_TRANSFER">Bank Transfer</SelectItem>
                       <SelectItem value="CHEQUE">Cheque</SelectItem>
-                      <SelectItem value="ONLINE">Online</SelectItem>
+                      <SelectItem value="ONLINE">Online Transfer</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
               </div>
 
               <div className="space-y-2">
-                <Label>Amount (₹)</Label>
-                <Input type="number" required min="1" step="0.01" placeholder="e.g. 5000" value={newExpense.amount} onChange={e => setNewExpense({...newExpense, amount: e.target.value})} />
+                <Label htmlFor="expense-amount">Amount (₹)</Label>
+                <div className="relative">
+                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
+                    ₹
+                  </span>
+                  <Input
+                    id="expense-amount"
+                    type="number"
+                    required
+                    min="1"
+                    step="0.01"
+                    placeholder="5000"
+                    className="numeric pl-7"
+                    value={newExpense.amount}
+                    onChange={(e) => setNewExpense({ ...newExpense, amount: e.target.value })}
+                  />
+                </div>
               </div>
 
               <div className="space-y-2">
-                <Label>Explanation / Details</Label>
-                <Textarea placeholder="Explain the issue and resolution..." rows={3} value={newExpense.explanation} onChange={e => setNewExpense({...newExpense, explanation: e.target.value})} />
+                <Label htmlFor="expense-explanation">Explanation / Notes</Label>
+                <Textarea
+                  id="expense-explanation"
+                  placeholder="Describe the repair scope, vendor invoice, or room impacted..."
+                  rows={3}
+                  value={newExpense.explanation}
+                  onChange={(e) => setNewExpense({ ...newExpense, explanation: e.target.value })}
+                />
               </div>
-              
-              <Button type="submit" className="w-full" isLoading={createExpenseMutation.isPending}>
-                Log Expense
-              </Button>
+
+              <DialogFooter className="border-t border-border pt-4">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setIsNewExpenseOpen(false)}
+                  disabled={createExpenseMutation.isPending}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" isLoading={createExpenseMutation.isPending}>
+                  Log Expense
+                </Button>
+              </DialogFooter>
             </form>
           </DialogContent>
         </Dialog>
-      </div>
-      
-      <DataTableFilter 
-        searchPlaceholder="Search maintenance records..."
-        filters={filterOptions}
-        onFilterChange={setFilters}
-      />
-      
-      <Card>
-        <CardContent className="p-0">
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-slate-50 dark:bg-slate-900 border-b">
-                <tr>
-                  <th className="px-4 py-3 font-medium">Date</th>
-                  <th className="px-4 py-3 font-medium">Title</th>
-                  <th className="px-4 py-3 font-medium">Category</th>
-                  <th className="px-4 py-3 font-medium">Amount</th>
-                  <th className="px-4 py-3 font-medium">Payment Mode</th>
-                  <th className="px-4 py-3 font-medium">Status</th>
-                  <th className="px-4 py-3 font-medium text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {isLoading ? (
-                  <tr><td colSpan={7} className="px-4 py-8"><Loading variant="inline" text="Loading expenses..." /></td></tr>
-                ) : expenses.length === 0 ? (
-                  <tr><td colSpan={7} className="px-4 py-8 text-center text-muted-foreground">No maintenance records found.</td></tr>
-                ) : (
-                  expenses.map((exp: any) => (
-                    <tr key={exp.id} className="hover:bg-slate-50 dark:hover:bg-slate-900/50 transition-colors">
-                      <td className="px-4 py-3">{new Date(exp.createdAt).toLocaleDateString()}</td>
-                      <td className="px-4 py-3 font-medium">
-                        {exp.title}
-                        {exp.explanation && <p className="text-xs text-muted-foreground line-clamp-1 mt-0.5">{exp.explanation}</p>}
-                      </td>
-                      <td className="px-4 py-3"><Badge variant="outline">{exp.category}</Badge></td>
-                      <td className="px-4 py-3 font-medium text-red-600">{formatCurrencyFromPaise(exp.amount)}</td>
-                      <td className="px-4 py-3 text-muted-foreground">{exp.paymentMode}</td>
-                      <td className="px-4 py-3">
-                        {exp.status === 'RESOLVED' 
-                          ? <Badge variant="secondary" className="bg-green-100 text-green-800"><CheckCircle2 className="w-3 h-3 mr-1"/> Resolved</Badge>
-                          : <Badge variant="outline">Pending</Badge>
-                        }
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        {exp.status === 'PENDING' && (
-                          <Button 
-                            size="sm" 
-                            onClick={() => resolveExpenseMutation.mutate(exp.id)}
-                            isLoading={resolveExpenseMutation.isPending}
-                          >
-                            Resolve
-                          </Button>
-                        )}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+      </PageHeader>
+
+      {isLoading ? (
+        <div className="space-y-6">
+          <KpiCardSkeleton count={4} />
+          <div className="overflow-hidden rounded-xl border border-border bg-card">
+            <TableSkeleton rows={6} columns={7} />
           </div>
-        </CardContent>
-      </Card>
+        </div>
+      ) : isError ? (
+        <Card>
+          <CardContent className="p-0">
+            <EmptyState type="error" retry={refetch} />
+          </CardContent>
+        </Card>
+      ) : (
+        <>
+          {/* Expense & Ticket KPI Strip */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Total Tickets
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-subtle text-primary">
+                  <ClipboardList className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-foreground">
+                  {metrics.totalTickets}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">Matching log entries</p>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Open / Pending
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500/10 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                  <Clock className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-amber-700 dark:text-amber-300">
+                  {metrics.pendingCount}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">Awaiting resolution</p>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Resolved
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-emerald-700 dark:text-emerald-400">
+                  {metrics.resolvedCount}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">Completed facility tasks</p>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Total Spend
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-500/10 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                  <IndianRupee className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-rose-700 dark:text-rose-400">
+                  {formatCurrencyFromPaise(metrics.totalSpendPaise)}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">Branch maintenance outflow</p>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Search & Status Toolbar */}
+          <div className="rounded-xl border border-border bg-card p-3.5 shadow-xs [&>div]:mb-0">
+            <DataTableFilter
+              searchPlaceholder="Search maintenance titles or notes..."
+              filters={filterOptions}
+              onFilterChange={setFilters}
+            />
+          </div>
+
+          {/* Expenses Table */}
+          <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+            {expenses.length === 0 ? (
+              <EmptyState
+                type={filters.search || filters.status ? 'search' : 'generic'}
+                title={
+                  filters.search || filters.status
+                    ? 'No matching maintenance logs'
+                    : 'No maintenance expenses logged'
+                }
+                description={
+                  filters.search || filters.status
+                    ? 'Try clearing your search or status filter.'
+                    : 'Log your first repair or facility expenditure to monitor campus upkeep.'
+                }
+                action={
+                  filters.search || filters.status
+                    ? { label: 'Clear filters', onClick: () => setFilters({}) }
+                    : {
+                        label: 'Log Maintenance Expense',
+                        onClick: () => setIsNewExpenseOpen(true),
+                      }
+                }
+              />
+            ) : (
+              <Table aria-label="Facility maintenance and expense ledger">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Date</TableHead>
+                    <TableHead>Title &amp; Details</TableHead>
+                    <TableHead>Category</TableHead>
+                    <TableHead>Method</TableHead>
+                    <TableHead className="text-right">Amount</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {expenses.map((exp) => {
+                    const catLabel = CATEGORY_LABELS.get(exp.category) ?? exp.category;
+                    const isResolved = exp.status === 'RESOLVED';
+
+                    return (
+                      <TableRow key={exp.id}>
+                        <TableCell className="numeric text-xs text-muted-foreground">
+                          {new Date(exp.createdAt).toLocaleDateString('en-IN', {
+                            day: 'numeric',
+                            month: 'short',
+                            year: 'numeric',
+                          })}
+                        </TableCell>
+                        <TableCell>
+                          <div className="font-medium text-foreground">{exp.title}</div>
+                          {exp.explanation && (
+                            <p className="mt-0.5 line-clamp-1 max-w-md text-xs text-muted-foreground">
+                              {exp.explanation}
+                            </p>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline">{catLabel}</Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="secondary">{exp.paymentMode}</Badge>
+                        </TableCell>
+                        <TableCell className="numeric text-right font-semibold text-rose-700 dark:text-rose-400">
+                          {formatCurrencyFromPaise(exp.amount)}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={isResolved ? 'success' : 'pending'} showDot>
+                            {isResolved ? 'Resolved' : 'Pending'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          {isResolved ? (
+                            <span className="numeric text-xs text-muted-foreground">
+                              {exp.resolvedAt
+                                ? `Closed ${new Date(exp.resolvedAt).toLocaleDateString('en-IN', {
+                                    day: 'numeric',
+                                    month: 'short',
+                                  })}`
+                                : 'Closed'}
+                            </span>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              isLoading={resolvingId === exp.id}
+                              disabled={resolveExpenseMutation.isPending}
+                              onClick={() => {
+                                setResolvingId(exp.id);
+                                resolveExpenseMutation.mutate(exp.id);
+                              }}
+                            >
+                              {resolvingId !== exp.id && (
+                                <CheckCircle2
+                                  className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              Mark Resolved
+                            </Button>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }

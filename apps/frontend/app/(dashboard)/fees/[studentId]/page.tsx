@@ -1,133 +1,493 @@
 'use client';
 
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { apiClient } from '@/lib/api/client';
-import { Loading } from '@/components/ui/loading';
-import { useAuthStore } from '@/store/auth-store';
-import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+import { useQuery } from '@tanstack/react-query';
+import {
+  ArrowLeft,
+  Calendar,
+  CheckCircle2,
+  CreditCard,
+  Download,
+  IndianRupee,
+  Loader2,
+  Receipt,
+  User,
+  Wallet,
+} from 'lucide-react';
 
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { apiClient } from '@/lib/api/client';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+import { Avatar, AvatarFallback } from '@/components/ui/avatar';
+import { Badge, StatusBadge } from '@/components/ui/badge';
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from '@/components/ui/breadcrumb';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Download, CreditCard, CheckCircle2 } from 'lucide-react';
-import { PaymentModal } from '../components/payment-modal';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { PageHeader } from '@/components/ui/page-header';
+import { KpiCardSkeleton, Skeleton, TableSkeleton } from '@/components/ui/skeleton';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { cn } from '@/lib/utils';
+
+import { PaymentModal, type InstallmentSummary } from '../components/payment-modal';
+
+interface PaymentTransaction {
+  id: string;
+  amount: number;
+  paymentMethod: string;
+  referenceNumber?: string | null;
+  createdAt: string;
+  receipt?: {
+    receiptNumber?: string;
+    documentUrl?: string | null;
+  } | null;
+}
+
+interface StudentLedgerDetail {
+  id: string;
+  firstName: string;
+  lastName: string;
+  enrollmentNumber?: string | null;
+  phone?: string | null;
+  status?: string;
+  isHosteler?: boolean;
+  feeInstallments: Array<InstallmentSummary & { feeStructure: { name: string } }>;
+  paymentTransactions: PaymentTransaction[];
+}
 
 export default function StudentFeeLedgerPage() {
   const { studentId } = useParams();
-  const activeBranchId = useAuthStore(s => s.activeBranchId);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
-  const [selectedInstallment, setSelectedInstallment] = useState<any>(null);
+  const [selectedInstallment, setSelectedInstallment] = useState<InstallmentSummary | null>(null);
 
-  const { data: student, isLoading } = useQuery({
+  const {
+    data: student,
+    isLoading,
+    isError,
+    refetch,
+  } = useQuery<StudentLedgerDetail>({
     queryKey: ['student-ledger', studentId],
     queryFn: async () => {
-      const res = await apiClient.get(`/fees/student/${studentId}`);
+      const res = await apiClient.get<StudentLedgerDetail>(`/fees/student/${studentId}`);
       return res.data;
     },
     enabled: !!studentId,
   });
 
-  if (isLoading) return <Loading variant="page" text="Loading Ledger..." />;
-  if (!student) return <div className="p-8 text-red-500">Student not found</div>;
+  const ledgerSummary = useMemo(() => {
+    const installments = student?.feeInstallments ?? [];
+    let totalDue = 0;
+    let totalPaid = 0;
+    let hasOverdue = false;
 
-  return (
-    <div className="flex flex-col gap-6 max-w-5xl mx-auto py-6 px-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">{student.firstName} {student.lastName}'s Fee Ledger</h1>
-          <p className="text-muted-foreground">Enrollment No: {student.enrollmentNumber || 'N/A'}</p>
+    for (const inst of installments) {
+      totalDue += inst.amountDue;
+      totalPaid += inst.amountPaid;
+      if (inst.status === 'OVERDUE') hasOverdue = true;
+    }
+
+    const balanceDue = Math.max(0, totalDue - totalPaid);
+    const completionPct = totalDue > 0 ? Math.round((totalPaid / totalDue) * 100) : 0;
+
+    return {
+      totalDue,
+      totalPaid,
+      balanceDue,
+      hasOverdue,
+      completionPct,
+    };
+  }, [student?.feeInstallments]);
+
+  if (isLoading) {
+    return (
+      <div className="space-y-6">
+        <Skeleton className="h-28 w-full rounded-xl" />
+        <KpiCardSkeleton count={3} />
+        <div className="grid gap-6 lg:grid-cols-2">
+          <Skeleton className="h-80 rounded-xl" />
+          <div className="overflow-hidden rounded-xl border border-border bg-card">
+            <TableSkeleton rows={5} columns={4} />
+          </div>
         </div>
       </div>
+    );
+  }
 
-      <div className="grid md:grid-cols-2 gap-6">
-        <Card>
-          <CardHeader>
-            <CardTitle>Installments</CardTitle>
-            <CardDescription>Scheduled fee breakdowns</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {student.feeInstallments.map((inst: any) => {
-              const isFullyPaid = inst.status === 'PAID';
-              
-              return (
-                <div key={inst.id} className={`p-4 border rounded-lg flex flex-col gap-3 ${isFullyPaid ? 'bg-green-50/50 dark:bg-green-950/20' : 'bg-slate-50 dark:bg-slate-900/50'}`}>
-                  <div className="flex justify-between items-start">
-                    <div>
-                      <div className="font-semibold">{inst.feeStructure.name}</div>
-                      <div className="text-sm text-muted-foreground">Due: {new Date(inst.dueDate).toLocaleDateString()}</div>
-                    </div>
-                    {isFullyPaid ? (
-                      <Badge variant="secondary" className="bg-green-100 text-green-800"><CheckCircle2 className="w-3 h-3 mr-1" /> Paid</Badge>
-                    ) : inst.status === 'OVERDUE' ? (
-                      <Badge variant="destructive">Overdue</Badge>
-                    ) : (
-                      <Badge variant="outline">Pending</Badge>
-                    )}
-                  </div>
-                  
-                  <div className="flex justify-between items-center text-sm">
-                    <div>
-                      <span className="text-muted-foreground">Paid:</span> <span className="font-medium text-green-600">{formatCurrencyFromPaise(inst.amountPaid)}</span>
-                      <span className="mx-2">/</span>
-                      <span className="text-muted-foreground">Total:</span> <span className="font-medium">{formatCurrencyFromPaise(inst.amountDue)}</span>
-                    </div>
-                    {!isFullyPaid && (
-                      <Button size="sm" onClick={() => { setSelectedInstallment(inst); setIsPaymentModalOpen(true); }}>
-                        <CreditCard className="w-4 h-4 mr-2" /> Pay Now
-                      </Button>
-                    )}
-                  </div>
+  if (isError || !student) {
+    return (
+      <Card>
+        <CardContent className="p-0">
+          <EmptyState
+            type={isError ? 'error' : 'fees'}
+            title={isError ? 'Unable to load student ledger' : 'Student ledger not found'}
+            description="Check the student identifier or return to the Fees Command Center."
+            retry={isError ? refetch : undefined}
+            action={{ label: 'Back to Fees', href: '/fees' }}
+          />
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const fullName = `${student.firstName} ${student.lastName}`.trim();
+  const initials = `${student.firstName.charAt(0)}${student.lastName.charAt(0)}`.toUpperCase();
+
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        breadcrumbs={
+          <Breadcrumb>
+            <BreadcrumbList>
+              <BreadcrumbItem>
+                <BreadcrumbLink asChild>
+                  <Link href="/fees">Fees &amp; Financials</Link>
+                </BreadcrumbLink>
+              </BreadcrumbItem>
+              <BreadcrumbSeparator />
+              <BreadcrumbItem>
+                <BreadcrumbPage>{fullName}</BreadcrumbPage>
+              </BreadcrumbItem>
+            </BreadcrumbList>
+          </Breadcrumb>
+        }
+        title={`${fullName} — Fee Ledger`}
+        description="Installment schedule, real-time dues summary, and itemized payment receipts."
+      >
+        <Button variant="outline" size="sm" asChild>
+          <Link href="/fees">
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            All Ledgers
+          </Link>
+        </Button>
+        <Button variant="outline" size="sm" asChild>
+          <Link href={`/students/${student.id}`}>
+            <User className="h-3.5 w-3.5" aria-hidden="true" />
+            Student Profile
+          </Link>
+        </Button>
+      </PageHeader>
+
+      {/* Student Financial Hero Card */}
+      <Card className="overflow-hidden">
+        <CardContent className="space-y-5 p-6">
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+            <div className="flex items-center gap-4">
+              <Avatar className="h-14 w-14 rounded-xl border border-primary/25">
+                <AvatarFallback className="rounded-xl bg-primary-subtle text-base font-bold text-primary">
+                  {initials}
+                </AvatarFallback>
+              </Avatar>
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg font-semibold text-foreground">{fullName}</h2>
+                  {student.status && <StatusBadge status={student.status} />}
+                  {student.isHosteler && <Badge variant="info">Hosteler</Badge>}
                 </div>
-              );
-            })}
-            {student.feeInstallments.length === 0 && (
-              <div className="text-center text-muted-foreground py-8 border border-dashed rounded-lg">
-                No fee installments found.
+                <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                  <span className="numeric font-medium text-foreground">
+                    {student.enrollmentNumber || 'No Enrollment ID'}
+                  </span>
+                  {student.phone && (
+                    <span className="numeric">{student.phone}</span>
+                  )}
+                </div>
               </div>
+            </div>
+
+            <div className="w-full space-y-1.5 sm:max-w-xs">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-muted-foreground">Overall Fee Settlement</span>
+                <span className="numeric font-bold text-foreground">
+                  {ledgerSummary.completionPct}%
+                </span>
+              </div>
+              <div className="h-2.5 w-full overflow-hidden rounded-full bg-muted">
+                <div
+                  className="h-full rounded-full bg-emerald-600 transition-[width] duration-300 dark:bg-emerald-500"
+                  style={{ width: `${Math.min(100, ledgerSummary.completionPct)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="rounded-xl border border-border bg-muted/35 p-4">
+              <div className="flex items-center justify-between text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                <span>Total Fee</span>
+                <IndianRupee className="h-4 w-4 text-primary" aria-hidden="true" />
+              </div>
+              <div className="numeric mt-2 text-2xl font-bold text-foreground">
+                {formatCurrencyFromPaise(ledgerSummary.totalDue)}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-4 dark:bg-emerald-500/15">
+              <div className="flex items-center justify-between text-xs font-medium uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                <span>Total Paid</span>
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div className="numeric mt-2 text-2xl font-bold text-emerald-700 dark:text-emerald-400">
+                {formatCurrencyFromPaise(ledgerSummary.totalPaid)}
+              </div>
+            </div>
+
+            <div
+              className={cn(
+                'rounded-xl border p-4',
+                ledgerSummary.hasOverdue
+                  ? 'border-rose-500/25 bg-rose-500/10 dark:bg-rose-500/15'
+                  : ledgerSummary.balanceDue > 0
+                    ? 'border-amber-500/25 bg-amber-500/10 dark:bg-amber-500/15'
+                    : 'border-border bg-muted/35',
+              )}
+            >
+              <div
+                className={cn(
+                  'flex items-center justify-between text-xs font-medium uppercase tracking-wider',
+                  ledgerSummary.hasOverdue
+                    ? 'text-rose-800 dark:text-rose-300'
+                    : ledgerSummary.balanceDue > 0
+                      ? 'text-amber-800 dark:text-amber-300'
+                      : 'text-muted-foreground',
+                )}
+              >
+                <span>Balance Due</span>
+                <Wallet className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div
+                className={cn(
+                  'numeric mt-2 text-2xl font-bold',
+                  ledgerSummary.hasOverdue
+                    ? 'text-rose-700 dark:text-rose-400'
+                    : ledgerSummary.balanceDue > 0
+                      ? 'text-amber-700 dark:text-amber-300'
+                      : 'text-foreground',
+                )}
+              >
+                {formatCurrencyFromPaise(ledgerSummary.balanceDue)}
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Installments Timeline & Transaction History */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <Card className="lg:col-span-5">
+          <CardHeader>
+            <CardTitle className="text-base">Installment Schedule</CardTitle>
+            <CardDescription>
+              Chronological fee tranches and balance collection.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3.5">
+            {student.feeInstallments.length === 0 ? (
+              <EmptyState
+                type="fees"
+                title="No fee installments generated"
+                description="Fee installments appear here after fee structure enrollment."
+              />
+            ) : (
+              student.feeInstallments.map((inst, idx) => {
+                const isFullyPaid = inst.status === 'PAID';
+                const remaining = Math.max(0, inst.amountDue - inst.amountPaid);
+                const pct =
+                  inst.amountDue > 0 ? Math.round((inst.amountPaid / inst.amountDue) * 100) : 0;
+
+                return (
+                  <div
+                    key={inst.id}
+                    className={cn(
+                      'flex flex-col gap-3 rounded-xl border p-4 transition-colors',
+                      isFullyPaid
+                        ? 'border-emerald-500/25 bg-emerald-500/5'
+                        : inst.status === 'OVERDUE'
+                          ? 'border-rose-500/30 bg-rose-500/5'
+                          : 'border-border bg-muted/30',
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="numeric inline-flex h-5 items-center rounded bg-muted px-1.5 text-[11px] font-semibold text-muted-foreground">
+                            #{idx + 1}
+                          </span>
+                          <span className="font-semibold text-foreground">
+                            {inst.feeStructure?.name || 'Fee Installment'}
+                          </span>
+                        </div>
+                        <div className="numeric flex items-center gap-1.5 text-xs text-muted-foreground">
+                          <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+                          Due{' '}
+                          {new Date(inst.dueDate).toLocaleDateString('en-IN', {
+                            day: 'numeric',
+                            month: 'short',
+                            year: 'numeric',
+                          })}
+                        </div>
+                      </div>
+                      <StatusBadge status={inst.status} />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-muted-foreground">
+                          Paid{' '}
+                          <span className="numeric font-semibold text-emerald-700 dark:text-emerald-400">
+                            {formatCurrencyFromPaise(inst.amountPaid)}
+                          </span>
+                        </span>
+                        <span className="text-muted-foreground">
+                          Total{' '}
+                          <span className="numeric font-semibold text-foreground">
+                            {formatCurrencyFromPaise(inst.amountDue)}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                        <div
+                          className={cn(
+                            'h-full rounded-full transition-[width] duration-300',
+                            isFullyPaid
+                              ? 'bg-emerald-600 dark:bg-emerald-500'
+                              : inst.status === 'OVERDUE'
+                                ? 'bg-rose-500'
+                                : 'bg-primary',
+                          )}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    {!isFullyPaid && (
+                      <div className="flex items-center justify-between border-t border-border/70 pt-2.5">
+                        <span className="text-xs text-muted-foreground">
+                          Remaining:{' '}
+                          <strong className="numeric text-foreground">
+                            {formatCurrencyFromPaise(remaining)}
+                          </strong>
+                        </span>
+                        <Button
+                          size="sm"
+                          onClick={() => {
+                            setSelectedInstallment(inst);
+                            setIsPaymentModalOpen(true);
+                          }}
+                        >
+                          <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
+                          Collect Payment
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
             )}
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader>
-            <CardTitle>Transaction History</CardTitle>
-            <CardDescription>Past payments and receipts</CardDescription>
+        <Card className="flex flex-col overflow-hidden lg:col-span-7">
+          <CardHeader className="flex flex-row items-center justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Receipt className="h-4 w-4 text-primary" aria-hidden="true" />
+                Transaction History &amp; Receipts
+              </CardTitle>
+              <CardDescription>
+                Completed payments with immutable audit reference numbers.
+              </CardDescription>
+            </div>
+            <Badge variant="secondary" className="numeric">
+              {student.paymentTransactions.length}{' '}
+              {student.paymentTransactions.length === 1 ? 'receipt' : 'receipts'}
+            </Badge>
           </CardHeader>
-          <CardContent className="space-y-4">
-            {student.paymentTransactions.map((tx: any) => (
-              <div key={tx.id} className="p-3 border-b last:border-0 flex justify-between items-center">
-                <div>
-                  <div className="font-medium">{formatCurrencyFromPaise(tx.amount)}</div>
-                  <div className="text-xs text-muted-foreground">
-                    {new Date(tx.createdAt).toLocaleDateString()} • {tx.paymentMethod}
-                    {tx.referenceNumber && ` • Ref: ${tx.referenceNumber}`}
-                  </div>
-                </div>
-                {tx.receipt?.documentUrl ? (
-                  <Button variant="ghost" size="sm" asChild>
-                    <a href={tx.receipt.documentUrl} target="_blank" rel="noopener noreferrer">
-                      <Download className="w-4 h-4 mr-2" /> Receipt
-                    </a>
-                  </Button>
-                ) : (
-                  <span className="text-xs text-muted-foreground italic">Generating...</span>
-                )}
-              </div>
-            ))}
-            {student.paymentTransactions.length === 0 && (
-              <div className="text-center text-muted-foreground py-8">
-                No payment transactions yet.
-              </div>
+          <CardContent className="flex-1 border-t border-border p-0">
+            {student.paymentTransactions.length === 0 ? (
+              <EmptyState
+                type="fees"
+                title="No payments recorded yet"
+                description="Receipts and transaction logs will appear here once an installment is collected."
+              />
+            ) : (
+              <Table aria-label="Student payment transactions">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Date</TableHead>
+                    <TableHead>Method</TableHead>
+                    <TableHead>Reference</TableHead>
+                    <TableHead className="text-right">Amount</TableHead>
+                    <TableHead className="text-right">Receipt</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {student.paymentTransactions.map((tx) => (
+                    <TableRow key={tx.id}>
+                      <TableCell className="numeric text-xs text-muted-foreground">
+                        {new Date(tx.createdAt).toLocaleDateString('en-IN', {
+                          day: 'numeric',
+                          month: 'short',
+                          year: 'numeric',
+                        })}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="outline">{tx.paymentMethod}</Badge>
+                      </TableCell>
+                      <TableCell className="numeric text-xs text-muted-foreground">
+                        {tx.referenceNumber || tx.receipt?.receiptNumber || '—'}
+                      </TableCell>
+                      <TableCell className="numeric text-right font-semibold text-emerald-700 dark:text-emerald-400">
+                        {formatCurrencyFromPaise(tx.amount)}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {tx.receipt?.documentUrl ? (
+                          <Button variant="outline" size="sm" asChild>
+                            <a
+                              href={tx.receipt.documentUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                              Receipt
+                            </a>
+                          </Button>
+                        ) : (
+                          <Badge variant="secondary" className="gap-1 text-[11px]">
+                            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                            Generating…
+                          </Badge>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
             )}
           </CardContent>
         </Card>
       </div>
 
-      <PaymentModal 
-        isOpen={isPaymentModalOpen} 
-        onClose={() => { setIsPaymentModalOpen(false); setSelectedInstallment(null); }} 
+      <PaymentModal
+        isOpen={isPaymentModalOpen}
+        onClose={() => {
+          setIsPaymentModalOpen(false);
+          setSelectedInstallment(null);
+        }}
         studentId={studentId as string}
         installment={selectedInstallment}
       />

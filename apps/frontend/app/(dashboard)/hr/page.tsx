@@ -1,18 +1,58 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ArrowUpRight,
+  BookOpen,
+  Calculator,
+  Clock,
+  Eye,
+  EyeOff,
+  IndianRupee,
+  Plus,
+  Search,
+  ShieldCheck,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import { toast } from 'sonner';
+
 import { apiClient } from '@/lib/api/client';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
-import {
-  ColumnDef,
-  flexRender,
-  getCoreRowModel,
-  useReactTable,
-} from '@tanstack/react-table';
+import { useAuthStore } from '@/store/auth-store';
+import { Avatar, AvatarFallback } from '@/components/ui/avatar';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Loading } from '@/components/ui/loading';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { PageHeader } from '@/components/ui/page-header';
+import {
+  isStrongPassword,
+  PasswordStrengthChecklist,
+} from '@/components/auth/password-strength';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { KpiCardSkeleton, TableSkeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
 import {
   Table,
   TableBody,
@@ -21,19 +61,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from '@/components/ui/dialog';
-import { useAuthStore } from '@/store/auth-store';
-import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { Plus, Calculator, ExternalLink } from 'lucide-react';
-import { Label } from '@/components/ui/label';
-import { toast } from 'sonner';
 
 interface Teacher {
   id: string;
@@ -46,312 +74,616 @@ interface Teacher {
   user?: {
     email: string;
     isActive: boolean;
-  };
+  } | null;
   teacherSubjects: Array<{ subject: { name: string } }>;
 }
 
-const columns: ColumnDef<Teacher>[] = [
-  {
-    accessorKey: 'name',
-    header: 'Name',
-    cell: ({ row }) => {
-      const teacher = row.original;
-      return (
-        <Link href={`/hr/${teacher.id}`} className="font-medium text-primary hover:underline flex items-center gap-2">
-          {teacher.name} <ExternalLink className="h-3 w-3" />
-        </Link>
-      );
-    },
-  },
-  {
-    accessorKey: 'phone',
-    header: 'Phone',
-    cell: ({ row }) => row.getValue('phone') || 'N/A',
-  },
-  {
-    accessorKey: 'user.email',
-    header: 'Email / Account',
-    cell: ({ row }) => {
-      const user = row.original.user;
-      if (!user) return <span className="text-muted-foreground text-sm">No Account</span>;
-      return <span>{user.email}</span>;
-    },
-  },
-  {
-    accessorKey: 'specialization',
-    header: 'Specialization',
-    cell: ({ row }) => row.getValue('specialization') || 'N/A',
-  },
-  {
-    accessorKey: 'baseSalary',
-    header: 'Base Salary',
-    cell: ({ row }) => {
-      const salary = row.getValue('baseSalary') as number;
-      return salary > 0 ? formatCurrencyFromPaise(salary) : '-';
-    },
-  },
-  {
-    accessorKey: 'hourlyRate',
-    header: 'Hourly Rate',
-    cell: ({ row }) => {
-      const rate = row.getValue('hourlyRate') as number;
-      return rate > 0 ? `${formatCurrencyFromPaise(rate)}/hr` : '-';
-    },
-  },
-];
+const DEFAULT_FORM_DATA = {
+  name: '',
+  phone: '',
+  address: '',
+  createAccount: false,
+  email: '',
+  password: '',
+  specialization: '',
+  baseSalary: 0,
+  hourlyRate: 0,
+};
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'T';
+  if (parts.length === 1) return parts[0].charAt(0).toUpperCase();
+  return `${parts[0].charAt(0)}${parts[parts.length - 1].charAt(0)}`.toUpperCase();
+}
 
 export default function TeacherDirectoryPage() {
-  const userRole = useAuthStore(s => s.user?.role);
-  const canManageHR = userRole === 'SUPER_ADMIN' || userRole === 'BRANCH_ADMIN' || userRole === 'HR_ADMIN' || userRole === 'BRANCH_MANAGER';
+  const activeBranchId = useAuthStore((s) => s.activeBranchId);
+  const userRole = useAuthStore((s) => s.user?.role);
+  const canManageHR =
+    userRole === 'SUPER_ADMIN' ||
+    userRole === 'BRANCH_ADMIN' ||
+    userRole === 'HR_ADMIN' ||
+    userRole === 'BRANCH_MANAGER';
+
   const queryClient = useQueryClient();
   const [isOpen, setIsOpen] = useState(false);
-  
-  const defaultFormData = {
-    name: '',
-    phone: '',
-    address: '',
-    createAccount: false,
-    email: '',
-    password: '',
-    specialization: '',
-    baseSalary: 0,
-    hourlyRate: 0,
-  };
-  const [formData, setFormData] = useState(defaultFormData);
+  const [showPassword, setShowPassword] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [payFilter, setPayFilter] = useState<'ALL' | 'FIXED' | 'HOURLY'>('ALL');
+  const [formData, setFormData] = useState(DEFAULT_FORM_DATA);
 
-  const { data: teachers, isLoading } = useQuery({
-    queryKey: ['teachers'],
+  const {
+    data: teachers = [],
+    isLoading,
+    isError,
+    refetch,
+  } = useQuery<Teacher[]>({
+    queryKey: ['teachers', activeBranchId],
     queryFn: async () => {
       const { data } = await apiClient.get<Teacher[]>('/hr/teachers');
       return data;
     },
+    enabled: !!activeBranchId,
+    placeholderData: keepPreviousData,
   });
 
   const createMutation = useMutation({
     mutationFn: async (data: typeof formData) => {
-      return await apiClient.post('/hr/teachers', data);
+      return apiClient.post('/hr/teachers', data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['teachers'] });
       setIsOpen(false);
-      setFormData(defaultFormData);
-      toast.success('Teacher created successfully!');
+      setShowPassword(false);
+      setFormData(DEFAULT_FORM_DATA);
+      toast.success('Teacher created successfully');
     },
-    onError: (error: any) => {
-      console.error('Failed to create teacher:', error);
-      toast.error(error?.response?.data?.message || error?.message || 'Failed to create teacher. Please check the inputs.');
-    }
+    onError: (error: unknown) => {
+      const msg = (error as { response?: { data?: { message?: string | string[] } } })?.response
+        ?.data?.message;
+      toast.error(
+        Array.isArray(msg) ? msg.join(', ') : msg || 'Failed to create teacher. Please check inputs.',
+      );
+    },
   });
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (formData.createAccount && !isStrongPassword(formData.password)) {
+      toast.error(
+        'Password must be at least 12 characters with uppercase, lowercase, number, and special character.',
+      );
+      return;
+    }
+
     createMutation.mutate({
       ...formData,
-      // Convert to integer cents/paise for backend storage
-      baseSalary: Math.round(formData.baseSalary * 100),
-      hourlyRate: Math.round(formData.hourlyRate * 100),
+      baseSalary: Math.round((Number(formData.baseSalary) || 0) * 100),
+      hourlyRate: Math.round((Number(formData.hourlyRate) || 0) * 100),
     });
   };
 
-  const table = useReactTable({
-    data: teachers || [],
-    columns,
-    getCoreRowModel: getCoreRowModel(),
-  });
+  const summary = useMemo(() => {
+    let activeAccounts = 0;
+    let fixedCount = 0;
+    let hourlyCount = 0;
+
+    for (const t of teachers) {
+      if (t.user?.isActive) activeAccounts += 1;
+      if (t.hourlyRate > 0) hourlyCount += 1;
+      else fixedCount += 1;
+    }
+
+    return {
+      total: teachers.length,
+      activeAccounts,
+      fixedCount,
+      hourlyCount,
+    };
+  }, [teachers]);
+
+  const filteredTeachers = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return teachers.filter((teacher) => {
+      const matchesSearch =
+        query === '' ||
+        teacher.name.toLowerCase().includes(query) ||
+        teacher.specialization?.toLowerCase().includes(query) ||
+        teacher.user?.email.toLowerCase().includes(query) ||
+        teacher.phone?.toLowerCase().includes(query);
+
+      const isHourly = teacher.hourlyRate > 0;
+      const matchesPay =
+        payFilter === 'ALL' ||
+        (payFilter === 'HOURLY' && isHourly) ||
+        (payFilter === 'FIXED' && !isHourly);
+
+      return matchesSearch && matchesPay;
+    });
+  }, [payFilter, searchQuery, teachers]);
+
+  const hasActiveFilters = searchQuery !== '' || payFilter !== 'ALL';
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight">Teacher Directory</h1>
-          <p className="text-muted-foreground">Manage teaching staff and HR profiles.</p>
-        </div>
-        <div className="flex gap-2">
-          {canManageHR && (
-            <>
-              <Button variant="outline" asChild>
-                <Link href="/hr/payroll">
-                  <Calculator className="mr-2 h-4 w-4" />
-                  Payroll Processing
-                </Link>
-              </Button>
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        title="HR & Faculty Directory"
+        description="Manage faculty profiles, compensation models, portal credentials, and teaching schedules."
+      >
+        {canManageHR && (
+          <>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/hr/payroll">
+                <Calculator className="h-4 w-4" aria-hidden="true" />
+                Payroll Processing
+              </Link>
+            </Button>
 
-              <Dialog open={isOpen} onOpenChange={setIsOpen}>
-                <DialogTrigger asChild>
-                  <Button>
-                    <Plus className="mr-2 h-4 w-4" />
-                    Add Teacher
-                  </Button>
-                </DialogTrigger>
-            <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-              <DialogHeader>
-                <DialogTitle>Add New Teacher</DialogTitle>
-              </DialogHeader>
-              <form onSubmit={handleSubmit} className="space-y-4">
-                
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="col-span-2 md:col-span-1">
-                    <label className="text-sm font-medium">Full Name</label>
-                    <Input 
-                      type="text" 
-                      required 
-                      value={formData.name}
-                      onChange={e => setFormData({...formData, name: e.target.value})}
-                      placeholder="Jane Doe"
-                    />
-                  </div>
-                  <div className="col-span-2 md:col-span-1">
-                    <label className="text-sm font-medium">Phone</label>
-                    <Input 
-                      type="tel" 
-                      value={formData.phone}
-                      onChange={e => setFormData({...formData, phone: e.target.value})}
-                      placeholder="+91 98765 43210"
-                    />
-                  </div>
-                </div>
+            <Dialog
+              open={isOpen}
+              onOpenChange={(open) => {
+                setIsOpen(open);
+                if (!open) {
+                  setShowPassword(false);
+                }
+              }}
+            >
+              <DialogTrigger asChild>
+                <Button size="sm">
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  Add Teacher
+                </Button>
+              </DialogTrigger>
+              <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+                <DialogHeader>
+                  <DialogTitle>Add New Teacher</DialogTitle>
+                  <DialogDescription>
+                    Register faculty profile details, monthly/hourly compensation, and optional login access.
+                  </DialogDescription>
+                </DialogHeader>
 
-                <div>
-                  <label className="text-sm font-medium">Address</label>
-                  <Textarea 
-                    value={formData.address}
-                    onChange={e => setFormData({...formData, address: e.target.value})}
-                    placeholder="Full Address"
-                  />
-                </div>
+                <form onSubmit={handleSubmit} className="space-y-5 pt-1">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="space-y-2">
+                      <Label htmlFor="teacher-name">Full Name</Label>
+                      <Input
+                        id="teacher-name"
+                        type="text"
+                        required
+                        value={formData.name}
+                        onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                        placeholder="Jane Doe"
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="teacher-phone">Phone</Label>
+                      <Input
+                        id="teacher-phone"
+                        type="tel"
+                        className="numeric"
+                        value={formData.phone}
+                        onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                        placeholder="+91 98765 43210"
+                      />
+                    </div>
+                  </div>
 
-                <div>
-                  <label className="text-sm font-medium">Specialization (What they teach)</label>
-                  <Input 
-                    type="text" 
-                    value={formData.specialization}
-                    onChange={e => setFormData({...formData, specialization: e.target.value})}
-                    placeholder="e.g. Mathematics"
-                  />
-                </div>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="space-y-2">
+                      <Label htmlFor="teacher-spec">Specialization</Label>
+                      <Input
+                        id="teacher-spec"
+                        type="text"
+                        value={formData.specialization}
+                        onChange={(e) =>
+                          setFormData({ ...formData, specialization: e.target.value })
+                        }
+                        placeholder="e.g. Organic Chemistry, Physics"
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="teacher-address">Residential Address</Label>
+                      <Textarea
+                        id="teacher-address"
+                        rows={1}
+                        value={formData.address}
+                        onChange={(e) => setFormData({ ...formData, address: e.target.value })}
+                        placeholder="City, Street address"
+                      />
+                    </div>
+                  </div>
 
-                <div className="grid grid-cols-2 gap-4 border p-4 rounded-md">
-                  <div className="col-span-2 text-sm text-muted-foreground mb-2">
-                    Enter either a Base Salary OR an Hourly Rate. Leave as 0 if not applicable.
-                  </div>
-                  <div>
-                    <label className="text-sm font-medium">Base Salary (₹/month)</label>
-                    <Input 
-                      type="number" 
-                      min="0"
-                      step="0.01"
-                      value={formData.baseSalary === 0 ? '' : formData.baseSalary}
-                      onChange={e => setFormData({...formData, baseSalary: Number(e.target.value)})}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-sm font-medium">Hourly Rate (₹/hr)</label>
-                    <Input 
-                      type="number" 
-                      min="0"
-                      step="0.01"
-                      value={formData.hourlyRate === 0 ? '' : formData.hourlyRate}
-                      onChange={e => setFormData({...formData, hourlyRate: Number(e.target.value)})}
-                    />
-                  </div>
-                </div>
-
-                <div className="border p-4 rounded-md bg-muted/50 space-y-4">
-                  <div className="flex items-center space-x-2">
-                    <input 
-                      type="checkbox"
-                      id="create-account" 
-                      className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary"
-                      checked={formData.createAccount}
-                      onChange={(e) => setFormData({...formData, createAccount: e.target.checked})}
-                    />
-                    <Label htmlFor="create-account">Create Login Account?</Label>
-                  </div>
-                  
-                  {formData.createAccount && (
-                    <div className="grid grid-cols-2 gap-4">
-                      <div>
-                        <label className="text-sm font-medium">Email Address</label>
-                        <Input 
-                          type="email" 
-                          required={formData.createAccount}
-                          value={formData.email}
-                          onChange={e => setFormData({...formData, email: e.target.value})}
-                          placeholder="teacher@branch.com"
-                        />
+                  <div className="space-y-3 rounded-xl border border-border bg-muted/35 p-4">
+                    <div>
+                      <h4 className="text-sm font-semibold text-foreground">Compensation Model</h4>
+                      <p className="text-xs text-muted-foreground">
+                        Configure either a fixed monthly salary OR an hourly session rate. Leave 0 if unused.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="teacher-salary">Base Salary (₹/month)</Label>
+                        <div className="relative">
+                          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
+                            ₹
+                          </span>
+                          <Input
+                            id="teacher-salary"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            className="numeric bg-card pl-7"
+                            value={formData.baseSalary === 0 ? '' : formData.baseSalary}
+                            onChange={(e) =>
+                              setFormData({ ...formData, baseSalary: Number(e.target.value) })
+                            }
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label className="text-sm font-medium">Temp Password</label>
-                        <Input 
-                          type="password" 
-                          required={formData.createAccount}
-                          value={formData.password}
-                          onChange={e => setFormData({...formData, password: e.target.value})}
-                        />
+                      <div className="space-y-1.5">
+                        <Label htmlFor="teacher-hourly">Hourly Rate (₹/hr)</Label>
+                        <div className="relative">
+                          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
+                            ₹
+                          </span>
+                          <Input
+                            id="teacher-hourly"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            className="numeric bg-card pl-7"
+                            value={formData.hourlyRate === 0 ? '' : formData.hourlyRate}
+                            onChange={(e) =>
+                              setFormData({ ...formData, hourlyRate: Number(e.target.value) })
+                            }
+                          />
+                        </div>
                       </div>
                     </div>
-                  )}
-                </div>
+                  </div>
 
-                <Button type="submit" className="w-full" isLoading={createMutation.isPending}>
-                  Create Teacher
-                </Button>
-              </form>
-            </DialogContent>
-          </Dialog>
-            </>
-          )}
+                  <div className="space-y-4 rounded-xl border border-border bg-muted/35 p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <Label htmlFor="create-account" className="cursor-pointer font-semibold">
+                          Create Login Account
+                        </Label>
+                        <p className="text-xs text-muted-foreground">
+                          Provision a Faculty portal login with 12-character strong password rules.
+                        </p>
+                      </div>
+                      <Switch
+                        id="create-account"
+                        checked={formData.createAccount}
+                        onCheckedChange={(checked) =>
+                          setFormData({ ...formData, createAccount: checked })
+                        }
+                      />
+                    </div>
+
+                    {formData.createAccount && (
+                      <div className="space-y-3 border-t border-border/80 pt-3">
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                          <div className="space-y-1.5">
+                            <Label htmlFor="teacher-email">Email Address</Label>
+                            <Input
+                              id="teacher-email"
+                              type="email"
+                              required={formData.createAccount}
+                              className="bg-card"
+                              value={formData.email}
+                              onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                              placeholder="faculty@nkcinstitute.in"
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label htmlFor="teacher-password">Temporary Password</Label>
+                            <div className="relative">
+                              <Input
+                                id="teacher-password"
+                                type={showPassword ? 'text' : 'password'}
+                                required={formData.createAccount}
+                                className="bg-card pr-10"
+                                placeholder="Minimum 12 characters"
+                                value={formData.password}
+                                onChange={(e) =>
+                                  setFormData({ ...formData, password: e.target.value })
+                                }
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowPassword((prev) => !prev)}
+                                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                                aria-pressed={showPassword}
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              >
+                                {showPassword ? (
+                                  <EyeOff className="h-4 w-4" aria-hidden="true" />
+                                ) : (
+                                  <Eye className="h-4 w-4" aria-hidden="true" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                        <PasswordStrengthChecklist password={formData.password} />
+                      </div>
+                    )}
+                  </div>
+
+                  <DialogFooter className="border-t border-border pt-4">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setIsOpen(false)}
+                      disabled={createMutation.isPending}
+                    >
+                      Cancel
+                    </Button>
+                    <Button type="submit" isLoading={createMutation.isPending}>
+                      Create Teacher
+                    </Button>
+                  </DialogFooter>
+                </form>
+              </DialogContent>
+            </Dialog>
+          </>
+        )}
+      </PageHeader>
+
+      {isLoading ? (
+        <div className="space-y-6">
+          <KpiCardSkeleton count={4} />
+          <div className="overflow-hidden rounded-xl border border-border bg-card">
+            <TableSkeleton rows={6} columns={6} />
+          </div>
         </div>
-      </div>
+      ) : isError ? (
+        <Card>
+          <CardContent className="p-0">
+            <EmptyState type="error" retry={refetch} />
+          </CardContent>
+        </Card>
+      ) : (
+        <>
+          {/* Summary KPI Strip */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Total Faculty
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-subtle text-primary">
+                  <Users className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-foreground">{summary.total}</div>
+                <p className="mt-1 text-xs text-muted-foreground">Active branch directory</p>
+              </CardContent>
+            </Card>
 
-      <div className="rounded-md border bg-white dark:bg-slate-900">
-        <Table>
-          <TableHeader>
-            {table.getHeaderGroups().map((headerGroup) => (
-              <TableRow key={headerGroup.id}>
-                {headerGroup.headers.map((header) => (
-                  <TableHead key={header.id}>
-                    {header.isPlaceholder
-                      ? null
-                      : flexRender(
-                          header.column.columnDef.header,
-                          header.getContext()
-                        )}
-                  </TableHead>
-                ))}
-              </TableRow>
-            ))}
-          </TableHeader>
-          <TableBody>
-            {isLoading ? (
-              <TableRow>
-                <TableCell colSpan={columns.length} className="px-4 py-8">
-                  <Loading variant="inline" text="Loading HR directory..." />
-                </TableCell>
-              </TableRow>
-            ) : table.getRowModel().rows?.length ? (
-              table.getRowModel().rows.map((row) => (
-                <TableRow
-                  key={row.id}
-                  data-state={row.getIsSelected() && 'selected'}
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <TableCell key={cell.id}>
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))
-            ) : (
-              <TableRow>
-                <TableCell colSpan={columns.length} className="h-24 text-center">
-                  No teachers found.
-                </TableCell>
-              </TableRow>
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Portal Access
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                  <UserCheck className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-emerald-700 dark:text-emerald-400">
+                  {summary.activeAccounts}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">Enabled faculty logins</p>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Fixed Salary
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-500/10 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
+                  <IndianRupee className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-foreground">
+                  {summary.fixedCount}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">Monthly salaried staff</p>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Hourly Visiting
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500/10 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                  <Clock className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-foreground">
+                  {summary.hourlyCount}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">Session-rate compensated</p>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Search & Filter Toolbar */}
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3.5 shadow-xs">
+            <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Input
+                placeholder="Search faculty by name, specialization, or phone..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="bg-background pl-9"
+                aria-label="Search faculty directory"
+              />
+            </div>
+
+            <Select
+              value={payFilter}
+              onValueChange={(value) => setPayFilter(value as 'ALL' | 'FIXED' | 'HOURLY')}
+            >
+              <SelectTrigger className="w-44 bg-background" aria-label="Filter by compensation model">
+                <SelectValue placeholder="Compensation model" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ALL">All Models</SelectItem>
+                <SelectItem value="FIXED">Fixed Salary</SelectItem>
+                <SelectItem value="HOURLY">Hourly Rate</SelectItem>
+              </SelectContent>
+            </Select>
+
+            {hasActiveFilters && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setSearchQuery('');
+                  setPayFilter('ALL');
+                }}
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                Clear
+              </Button>
             )}
-          </TableBody>
-        </Table>
-      </div>
+
+            <Badge variant="secondary" className="numeric ml-auto">
+              {filteredTeachers.length} of {teachers.length} faculty
+            </Badge>
+          </div>
+
+          {/* Faculty Table */}
+          <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+            {filteredTeachers.length === 0 ? (
+              <EmptyState
+                type={hasActiveFilters ? 'search' : 'staff'}
+                title={hasActiveFilters ? 'No matching faculty profiles' : 'No teachers added yet'}
+                description={
+                  hasActiveFilters
+                    ? 'Try clearing your search query or payroll model filter.'
+                    : 'Add your first teacher profile to track workload and payroll.'
+                }
+                action={
+                  hasActiveFilters
+                    ? {
+                        label: 'Clear filters',
+                        onClick: () => {
+                          setSearchQuery('');
+                          setPayFilter('ALL');
+                        },
+                      }
+                    : canManageHR
+                      ? { label: 'Add Teacher', onClick: () => setIsOpen(true) }
+                      : undefined
+                }
+              />
+            ) : (
+              <Table aria-label="Faculty directory">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Faculty Member</TableHead>
+                    <TableHead>Contact Phone</TableHead>
+                    <TableHead>Portal Account</TableHead>
+                    <TableHead>Pay Model</TableHead>
+                    <TableHead className="text-right">Compensation</TableHead>
+                    <TableHead>Subjects</TableHead>
+                    <TableHead className="text-right">Profile</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredTeachers.map((teacher) => {
+                    const isHourly = teacher.hourlyRate > 0;
+                    const primaryComp = isHourly
+                      ? `${formatCurrencyFromPaise(teacher.hourlyRate)}/hr`
+                      : teacher.baseSalary > 0
+                        ? `${formatCurrencyFromPaise(teacher.baseSalary)}/mo`
+                        : '—';
+
+                    return (
+                      <TableRow key={teacher.id}>
+                        <TableCell>
+                          <div className="flex items-center gap-3">
+                            <Avatar className="h-9 w-9 rounded-lg border border-border">
+                              <AvatarFallback className="rounded-lg bg-primary-subtle text-xs font-bold text-primary">
+                                {getInitials(teacher.name)}
+                              </AvatarFallback>
+                            </Avatar>
+                            <div>
+                              <Link
+                                href={`/hr/${teacher.id}`}
+                                className="font-semibold text-foreground transition-colors hover:text-primary"
+                              >
+                                {teacher.name}
+                              </Link>
+                              <div className="text-xs text-muted-foreground">
+                                {teacher.specialization || 'General Faculty'}
+                              </div>
+                            </div>
+                          </div>
+                        </TableCell>
+                        <TableCell className="numeric text-xs text-muted-foreground">
+                          {teacher.phone || 'N/A'}
+                        </TableCell>
+                        <TableCell>
+                          {teacher.user ? (
+                            <div className="flex items-center gap-1.5 text-xs">
+                              <ShieldCheck
+                                className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
+                                aria-hidden="true"
+                              />
+                              <span className="truncate max-w-[180px] text-foreground">
+                                {teacher.user.email}
+                              </span>
+                            </div>
+                          ) : (
+                            <Badge variant="secondary">Profile only</Badge>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={isHourly ? 'warning' : 'info'}>
+                            {isHourly ? 'Hourly' : 'Fixed'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="numeric text-right font-semibold text-foreground">
+                          {primaryComp}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline" className="gap-1">
+                            <BookOpen className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+                            <span className="numeric">{teacher.teacherSubjects?.length ?? 0}</span>
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button variant="ghost" size="sm" asChild>
+                            <Link href={`/hr/${teacher.id}`}>
+                              View
+                              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                            </Link>
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }

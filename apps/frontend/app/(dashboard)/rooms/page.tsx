@@ -1,36 +1,28 @@
 'use client';
 
-import { useState, useMemo } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { zodResolver } from '@hookform/resolvers/zod';
+import {
+  Archive,
+  DoorOpen,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
+import { useForm } from 'react-hook-form';
+import { toast } from 'sonner';
+import { z } from 'zod';
+
 import { apiClient } from '@/lib/api/client';
 import { useAuthStore } from '@/store/auth-store';
-import {
-  flexRender,
-  getCoreRowModel,
-  useReactTable,
-} from '@tanstack/react-table';
-import { Plus, MoreHorizontal, Pencil, Trash2, DoorOpen } from 'lucide-react';
-import { z } from 'zod';
-import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Loading } from '@/components/ui/loading';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Dialog,
   DialogContent,
@@ -40,6 +32,14 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { EmptyState } from '@/components/ui/empty-state';
+import {
   Form,
   FormControl,
   FormField,
@@ -48,51 +48,79 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
-import { toast } from 'sonner';
+import { PageHeader } from '@/components/ui/page-header';
+import { KpiCardSkeleton, Skeleton } from '@/components/ui/skeleton';
+
+interface RoomRecord {
+  id: string;
+  name: string;
+  capacity: number;
+}
 
 const roomSchema = z.object({
   name: z.string().min(1, 'Name is required'),
   capacity: z.number().min(1, 'Capacity must be greater than 0'),
 });
 
+type RoomFormValues = z.infer<typeof roomSchema>;
+
+function inferRoomTier(capacity: number) {
+  if (capacity >= 80) return { label: 'Lecture Hall', variant: 'primary' as const };
+  if (capacity >= 35) return { label: 'Classroom', variant: 'info' as const };
+  return { label: 'Lab / Seminar', variant: 'warning' as const };
+}
+
 export default function RoomsPage() {
-  const { user } = useAuthStore();
+  const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const queryClient = useQueryClient();
 
+  const [searchQuery, setSearchQuery] = useState('');
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
-  const [selectedRoom, setSelectedRoom] = useState<any>(null);
+  const [selectedRoom, setSelectedRoom] = useState<RoomRecord | null>(null);
 
-  const { data: rooms = [], isLoading } = useQuery({
-    queryKey: ['rooms'],
+  const {
+    data: rooms = [],
+    isLoading,
+    isError,
+    refetch,
+  } = useQuery<RoomRecord[]>({
+    queryKey: ['rooms', activeBranchId],
     queryFn: async () => {
-      const res = await apiClient.get('/operations/rooms');
+      const res = await apiClient.get<RoomRecord[]>('/operations/rooms');
       return res.data;
     },
+    enabled: !!activeBranchId,
   });
 
   const createMutation = useMutation({
-    mutationFn: (data: z.infer<typeof roomSchema>) => apiClient.post('/operations/rooms', data),
+    mutationFn: (data: RoomFormValues) => apiClient.post('/operations/rooms', data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rooms'] });
       setIsCreateOpen(false);
       createForm.reset();
+      toast.success('Classroom created successfully');
     },
-    onError: (error: any) => {
-      toast.error(error.response?.data?.message || 'Failed to create room.');
+    onError: (error: unknown) => {
+      const msg = (error as { response?: { data?: { message?: string | string[] } } })?.response
+        ?.data?.message;
+      toast.error(Array.isArray(msg) ? msg.join(', ') : msg || 'Failed to create room.');
     },
   });
 
   const updateMutation = useMutation({
-    mutationFn: (data: { id: string; payload: z.infer<typeof roomSchema> }) =>
+    mutationFn: (data: { id: string; payload: RoomFormValues }) =>
       apiClient.put(`/operations/rooms/${data.id}`, data.payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rooms'] });
       setIsEditOpen(false);
+      toast.success('Classroom updated successfully');
     },
-    onError: (error: any) => {
-      toast.error(error.response?.data?.message || 'Failed to update room.');
+    onError: (error: unknown) => {
+      const msg = (error as { response?: { data?: { message?: string | string[] } } })?.response
+        ?.data?.message;
+      toast.error(Array.isArray(msg) ? msg.join(', ') : msg || 'Failed to update room.');
     },
   });
 
@@ -101,13 +129,16 @@ export default function RoomsPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rooms'] });
       setIsDeleteOpen(false);
+      toast.success('Classroom archived successfully');
     },
-    onError: (error: any) => {
-      toast.error(error.response?.data?.message || 'Failed to archive room.');
+    onError: (error: unknown) => {
+      const msg = (error as { response?: { data?: { message?: string | string[] } } })?.response
+        ?.data?.message;
+      toast.error(Array.isArray(msg) ? msg.join(', ') : msg || 'Failed to archive room.');
     },
   });
 
-  const createForm = useForm<z.infer<typeof roomSchema>>({
+  const createForm = useForm<RoomFormValues>({
     resolver: zodResolver(roomSchema),
     defaultValues: {
       name: '',
@@ -115,7 +146,7 @@ export default function RoomsPage() {
     },
   });
 
-  const editForm = useForm<z.infer<typeof roomSchema>>({
+  const editForm = useForm<RoomFormValues>({
     resolver: zodResolver(roomSchema),
     defaultValues: {
       name: '',
@@ -123,7 +154,29 @@ export default function RoomsPage() {
     },
   });
 
-  const handleEditClick = (room: any) => {
+  const metrics = useMemo(() => {
+    let totalSeats = 0;
+    let maxCapacity = 0;
+    for (const room of rooms) {
+      totalSeats += room.capacity || 0;
+      maxCapacity = Math.max(maxCapacity, room.capacity || 0);
+    }
+    const avgCapacity = rooms.length > 0 ? Math.round(totalSeats / rooms.length) : 0;
+    return {
+      totalRooms: rooms.length,
+      totalSeats,
+      avgCapacity,
+      maxCapacity: Math.max(maxCapacity, 1),
+    };
+  }, [rooms]);
+
+  const filteredRooms = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return rooms;
+    return rooms.filter((r) => r.name.toLowerCase().includes(q));
+  }, [rooms, searchQuery]);
+
+  const handleEditClick = (room: RoomRecord) => {
     setSelectedRoom(room);
     editForm.reset({
       name: room.name,
@@ -132,130 +185,261 @@ export default function RoomsPage() {
     setIsEditOpen(true);
   };
 
-  const handleDeleteClick = (room: any) => {
+  const handleDeleteClick = (room: RoomRecord) => {
     setSelectedRoom(room);
     setIsDeleteOpen(true);
   };
 
-  const columns = useMemo(() => [
-    {
-      accessorKey: 'name',
-      header: 'Room Name',
-      cell: ({ row }: any) => (
-        <div className="flex items-center gap-2">
-          <DoorOpen className="h-4 w-4 text-muted-foreground" />
-          <span className="font-medium">{row.original.name}</span>
-        </div>
-      ),
-    },
-    {
-      accessorKey: 'capacity',
-      header: 'Capacity',
-    },
-    {
-      id: 'actions',
-      cell: ({ row }: any) => {
-        return (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-8 w-8 p-0">
-                <MoreHorizontal className="h-4 w-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuLabel>Actions</DropdownMenuLabel>
-              <DropdownMenuItem onClick={() => handleEditClick(row.original)}>
-                <Pencil className="mr-2 h-4 w-4" />
-                Edit Room
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                className="text-destructive focus:text-destructive"
-                onClick={() => handleDeleteClick(row.original)}
-              >
-                <Trash2 className="mr-2 h-4 w-4" />
-                Archive
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        );
-      },
-    },
-  ], [user]);
-
-  const table = useReactTable({
-    data: rooms,
-    columns,
-    getCoreRowModel: getCoreRowModel(),
-  });
-
   return (
-    <div className="flex flex-col gap-6 p-2 sm:p-6 max-w-6xl mx-auto">
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight">Rooms</h1>
-          <p className="text-muted-foreground">Manage physical spaces and capacities.</p>
-        </div>
-        <Button onClick={() => setIsCreateOpen(true)}>
-          <Plus className="mr-2 h-4 w-4" /> Add Room
-        </Button>
-      </div>
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        title="Classrooms & Labs"
+        description="Manage physical lecture rooms, labs, and verified seating capacities."
+        actions={[
+          {
+            label: 'Add Room',
+            onClick: () => setIsCreateOpen(true),
+            icon: <Plus className="h-4 w-4" aria-hidden="true" />,
+          },
+        ]}
+      />
 
-      <div className="rounded-md border bg-card">
-        <Table>
-          <TableHeader>
-            {table.getHeaderGroups().map((headerGroup) => (
-              <TableRow key={headerGroup.id}>
-                {headerGroup.headers.map((header) => (
-                  <TableHead key={header.id}>
-                    {header.isPlaceholder
-                      ? null
-                      : flexRender(header.column.columnDef.header, header.getContext())}
-                  </TableHead>
-                ))}
-              </TableRow>
+      {isLoading ? (
+        <div className="space-y-6">
+          <KpiCardSkeleton count={3} />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <Skeleton key={i} className="h-44 rounded-xl" />
             ))}
-          </TableHeader>
-          <TableBody>
-            {table.getRowModel().rows?.length ? (
-              table.getRowModel().rows.map((row) => (
-                <TableRow key={row.id}>
-                  {row.getVisibleCells().map((cell) => (
-                    <TableCell key={cell.id}>
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))
-            ) : (
-              <TableRow>
-                <TableCell colSpan={columns.length} className="h-24 text-center">
-                  {isLoading ? <Loading variant="inline" text="Loading rooms..." /> : 'No rooms found.'}
-                </TableCell>
-              </TableRow>
+          </div>
+        </div>
+      ) : isError ? (
+        <Card>
+          <CardContent className="p-0">
+            <EmptyState type="error" retry={refetch} />
+          </CardContent>
+        </Card>
+      ) : (
+        <>
+          {/* Capacity KPI Strip */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Total Rooms
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-subtle text-primary">
+                  <DoorOpen className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-foreground">
+                  {metrics.totalRooms}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">Active instructional spaces</p>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Total Seating Capacity
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                  <Users className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-emerald-700 dark:text-emerald-400">
+                  {metrics.totalSeats}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">Simultaneous student seats</p>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Average Room Size
+                </CardTitle>
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-500/10 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
+                  <Users className="h-4 w-4" aria-hidden="true" />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="numeric text-2xl font-bold text-foreground">
+                  {metrics.avgCapacity}{' '}
+                  <span className="font-sans text-xs font-normal text-muted-foreground">seats</span>
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">Per scheduled classroom</p>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Search Bar */}
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3.5 shadow-xs">
+            <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Input
+                placeholder="Search classroom or lab name..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="bg-background pl-9"
+                aria-label="Search classrooms"
+              />
+            </div>
+
+            {searchQuery !== '' && (
+              <Button type="button" variant="ghost" size="sm" onClick={() => setSearchQuery('')}>
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                Clear
+              </Button>
             )}
-          </TableBody>
-        </Table>
-      </div>
+
+            <Badge variant="secondary" className="numeric ml-auto">
+              {filteredRooms.length} of {rooms.length} rooms
+            </Badge>
+          </div>
+
+          {/* Room Cards Grid */}
+          {filteredRooms.length === 0 ? (
+            <Card>
+              <CardContent className="p-0">
+                <EmptyState
+                  type={searchQuery ? 'search' : 'generic'}
+                  title={searchQuery ? 'No matching classrooms' : 'No classrooms added yet'}
+                  description={
+                    searchQuery
+                      ? 'Adjust your room search query.'
+                      : 'Add classrooms and labs to enable timetable conflict checks.'
+                  }
+                  action={
+                    searchQuery
+                      ? { label: 'Clear search', onClick: () => setSearchQuery('') }
+                      : { label: 'Add Room', onClick: () => setIsCreateOpen(true) }
+                  }
+                />
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredRooms.map((room) => {
+                const tier = inferRoomTier(room.capacity);
+                const capPct = Math.round(((room.capacity || 0) / metrics.maxCapacity) * 100);
+
+                return (
+                  <Card
+                    key={room.id}
+                    variant="interactive"
+                    className="flex flex-col justify-between overflow-hidden"
+                  >
+                    <CardHeader className="space-y-3 pb-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <Badge variant={tier.variant}>{tier.label}</Badge>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`Actions for ${room.name}`}
+                            >
+                              <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuLabel>Actions</DropdownMenuLabel>
+                            <DropdownMenuItem onClick={() => handleEditClick(room)}>
+                              <Pencil className="mr-2 h-4 w-4" aria-hidden="true" />
+                              Edit Room
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              className="text-destructive focus:text-destructive"
+                              onClick={() => handleDeleteClick(room)}
+                            >
+                              <Archive className="mr-2 h-4 w-4" aria-hidden="true" />
+                              Archive Room
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-primary/20 bg-primary-subtle text-primary">
+                          <DoorOpen className="h-5 w-5" aria-hidden="true" />
+                        </div>
+                        <CardTitle className="truncate text-base font-semibold text-foreground">
+                          {room.name}
+                        </CardTitle>
+                      </div>
+                    </CardHeader>
+
+                    <CardContent className="space-y-2 pb-4">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-muted-foreground">Seating capacity</span>
+                        <span className="numeric font-bold text-foreground">
+                          {room.capacity} seats
+                        </span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                        <div
+                          className="h-full rounded-full bg-primary transition-[width] duration-300"
+                          style={{ width: `${Math.min(100, Math.max(10, capPct))}%` }}
+                        />
+                      </div>
+                    </CardContent>
+
+                    <CardFooter className="flex items-center justify-between border-t border-border/70 bg-muted/25 px-6 py-2.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleEditClick(room)}
+                      >
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                        Edit
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="text-destructive hover:bg-destructive-subtle hover:text-destructive"
+                        onClick={() => handleDeleteClick(room)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        Archive
+                      </Button>
+                    </CardFooter>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
 
       {/* CREATE MODAL */}
       <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Add New Room</DialogTitle>
-            <DialogDescription>
-              Create a new physical space.
-            </DialogDescription>
+            <DialogDescription>Register a classroom, seminar space, or lab.</DialogDescription>
           </DialogHeader>
           <Form {...createForm}>
-            <form onSubmit={createForm.handleSubmit((data) => createMutation.mutate(data))} className="space-y-4">
+            <form
+              onSubmit={createForm.handleSubmit((data) => createMutation.mutate(data))}
+              className="space-y-4"
+            >
               <FormField
                 control={createForm.control}
                 name="name"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Name</FormLabel>
+                    <FormLabel>Room Name / Code</FormLabel>
                     <FormControl>
-                      <Input placeholder="Room 101" {...field} />
+                      <Input placeholder="Room 101, Physics Lab" {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -266,15 +450,23 @@ export default function RoomsPage() {
                 name="capacity"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Capacity</FormLabel>
+                    <FormLabel>Seating Capacity</FormLabel>
                     <FormControl>
-                      <Input type="number" {...field} onChange={e => field.onChange(parseInt(e.target.value) || 0)} />
+                      <Input
+                        type="number"
+                        className="numeric"
+                        {...field}
+                        onChange={(e) => field.onChange(Number.parseInt(e.target.value, 10) || 0)}
+                      />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
                 )}
               />
-              <DialogFooter>
+              <DialogFooter className="border-t border-border pt-4">
+                <Button type="button" variant="outline" onClick={() => setIsCreateOpen(false)}>
+                  Cancel
+                </Button>
                 <Button type="submit" isLoading={createMutation.isPending}>
                   Save Room
                 </Button>
@@ -289,12 +481,14 @@ export default function RoomsPage() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Edit Room</DialogTitle>
+            <DialogDescription>Update room label or seating capacity.</DialogDescription>
           </DialogHeader>
           <Form {...editForm}>
             <form
-              onSubmit={editForm.handleSubmit((data) =>
-                updateMutation.mutate({ id: selectedRoom?.id, payload: data })
-              )}
+              onSubmit={editForm.handleSubmit((data) => {
+                if (!selectedRoom) return;
+                updateMutation.mutate({ id: selectedRoom.id, payload: data });
+              })}
               className="space-y-4"
             >
               <FormField
@@ -302,7 +496,7 @@ export default function RoomsPage() {
                 name="name"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Name</FormLabel>
+                    <FormLabel>Room Name / Code</FormLabel>
                     <FormControl>
                       <Input {...field} />
                     </FormControl>
@@ -315,15 +509,23 @@ export default function RoomsPage() {
                 name="capacity"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Capacity</FormLabel>
+                    <FormLabel>Seating Capacity</FormLabel>
                     <FormControl>
-                      <Input type="number" {...field} onChange={e => field.onChange(parseInt(e.target.value) || 0)} />
+                      <Input
+                        type="number"
+                        className="numeric"
+                        {...field}
+                        onChange={(e) => field.onChange(Number.parseInt(e.target.value, 10) || 0)}
+                      />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
                 )}
               />
-              <DialogFooter>
+              <DialogFooter className="border-t border-border pt-4">
+                <Button type="button" variant="outline" onClick={() => setIsEditOpen(false)}>
+                  Cancel
+                </Button>
                 <Button type="submit" isLoading={updateMutation.isPending}>
                   Save Changes
                 </Button>
@@ -333,19 +535,22 @@ export default function RoomsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* DELETE CONFIRMATION */}
+      {/* ARCHIVE CONFIRMATION */}
       <Dialog open={isDeleteOpen} onOpenChange={setIsDeleteOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Are you absolutely sure?</DialogTitle>
+            <DialogTitle>Archive classroom?</DialogTitle>
             <DialogDescription>
-              This action will archive the room "{selectedRoom?.name}". 
+              &ldquo;{selectedRoom?.name}&rdquo; will be archived and hidden from future timetable
+              scheduling.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsDeleteOpen(false)}>Cancel</Button>
-            <Button 
-              variant="destructive" 
+            <Button variant="outline" onClick={() => setIsDeleteOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
               onClick={() => {
                 if (selectedRoom?.id) {
                   deleteMutation.mutate(selectedRoom.id);
