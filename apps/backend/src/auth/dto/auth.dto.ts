@@ -1,6 +1,8 @@
 import { IsEmail, IsNotEmpty, IsString, IsStrongPassword } from 'class-validator';
+import { TrimString } from '../../common/dto/trim.decorator';
 
 export class LoginDto {
+  @TrimString()
   @IsEmail({}, { message: 'Invalid email format' })
   @IsNotEmpty({ message: 'Email is required' })
   email!: string;
@@ -11,22 +13,37 @@ export class LoginDto {
 }
 
 export class VerifyMfaDto {
+  @TrimString()
   @IsString()
   @IsNotEmpty({ message: 'MFA challenge token is required' })
   mfaChallengeToken!: string;
 
+  @TrimString()
   @IsString()
   @IsNotEmpty({ message: 'MFA token is required' })
   token!: string;
 }
 
 export class ConfirmMfaSetupDto {
+  @TrimString()
   @IsString()
   @IsNotEmpty({ message: 'MFA token is required' })
   token!: string;
 }
 
+export class DisableMfaDto {
+  @IsString()
+  @IsNotEmpty({ message: 'Current password is required to disable 2FA' })
+  password!: string;
+
+  @TrimString()
+  @IsString()
+  @IsNotEmpty({ message: 'Authenticator 6-digit code or backup code is required' })
+  token!: string;
+}
+
 export class ForgotPasswordDto {
+  @TrimString()
   @IsEmail({}, { message: 'Invalid email format' })
   @IsNotEmpty({ message: 'Email is required' })
   email!: string;

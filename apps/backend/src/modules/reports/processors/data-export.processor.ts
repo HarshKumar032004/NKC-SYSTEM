@@ -110,7 +110,7 @@ export class DataExportProcessor extends WorkerHost {
 
           let batch: any[];
           if (type === 'students') {
-            batch = await this.prisma.student.findMany({
+            const rawBatch = await this.prisma.student.findMany({
               where: { branchId, deletedAt: null },
               select: {
                 id: true,
@@ -129,11 +129,18 @@ export class DataExportProcessor extends WorkerHost {
                 discountPercent: true,
                 paymentType: true,
                 createdAt: true,
+                course: { select: { name: true } },
+                session: { select: { name: true } },
               },
               ...pagination,
             });
+            batch = rawBatch.map(({ course, session, ...rest }: any) => ({
+              ...rest,
+              course: course?.name ?? '',
+              academicSession: session?.name ?? '',
+            }));
           } else if (type === 'leads') {
-            batch = await this.prisma.lead.findMany({
+            const rawBatch = await this.prisma.lead.findMany({
               where: { branchId },
               select: {
                 id: true,
@@ -144,11 +151,18 @@ export class DataExportProcessor extends WorkerHost {
                 status: true,
                 createdAt: true,
                 updatedAt: true,
+                course: { select: { name: true } },
+                session: { select: { name: true } },
               },
               ...pagination,
             });
+            batch = rawBatch.map(({ course, session, ...rest }: any) => ({
+              ...rest,
+              course: course?.name ?? '',
+              academicSession: session?.name ?? '',
+            }));
           } else if (type === 'feeInvoices') {
-            batch = await this.prisma.feeInvoice.findMany({
+            const rawBatch = await this.prisma.feeInvoice.findMany({
               where: { student: { branchId }, deletedAt: null },
               select: {
                 id: true,
@@ -161,9 +175,21 @@ export class DataExportProcessor extends WorkerHost {
                 paymentRef: true,
                 description: true,
                 createdAt: true,
+                session: { select: { name: true } },
+                student: {
+                  select: {
+                    course: { select: { name: true } },
+                    session: { select: { name: true } },
+                  },
+                },
               },
               ...pagination,
             });
+            batch = rawBatch.map(({ session, student, ...rest }: any) => ({
+              ...rest,
+              course: student?.course?.name ?? '',
+              academicSession: session?.name ?? student?.session?.name ?? '',
+            }));
           } else {
             throw new Error(`Unsupported export type: ${type}`);
           }

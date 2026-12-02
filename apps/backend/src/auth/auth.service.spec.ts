@@ -40,6 +40,7 @@ describe('AuthService — Security Sprint S1, SuperAdmin-Only 2FA & MFA Correctn
     branchId,
     isActive: true,
     role: { id: 'role-sa', name: 'SUPER_ADMIN', isSystem: true },
+    mfaEnabled: false,
     mfaSecret: null as string | null,
     mfaPendingSecret: null as string | null,
     backupCodes: [] as string[],
@@ -50,6 +51,9 @@ describe('AuthService — Security Sprint S1, SuperAdmin-Only 2FA & MFA Correctn
       user: {
         findUnique: async () => null,
         update: async () => null,
+      },
+      auditLog: {
+        create: async () => ({ id: 'audit-1' }),
       },
       $queryRaw: async () => [],
       $transaction: async (cb: any) => cb(mockPrisma),
@@ -204,6 +208,7 @@ describe('AuthService — Security Sprint S1, SuperAdmin-Only 2FA & MFA Correctn
       user: {
         findUnique: async () => ({
           ...superAdminUser,
+          mfaEnabled: true,
           mfaSecret: validSecret,
         }),
         update: async (args: any) => {
@@ -301,6 +306,7 @@ describe('AuthService — Security Sprint S1, SuperAdmin-Only 2FA & MFA Correctn
       user: {
         findUnique: async () => ({
           ...superAdminUser,
+          mfaEnabled: true,
           mfaSecret: validSecret,
         }),
         update: async () => superAdminUser,
@@ -348,6 +354,7 @@ describe('AuthService — Security Sprint S1, SuperAdmin-Only 2FA & MFA Correctn
     const backupHash = await argon2.hash(backupPlain);
     let currentUserState = {
       ...superAdminUser,
+      mfaEnabled: true,
       mfaSecret: otplib.generateSecret(),
       backupCodes: [backupHash],
     };
@@ -374,13 +381,15 @@ describe('AuthService — Security Sprint S1, SuperAdmin-Only 2FA & MFA Correctn
     );
   });
 
-  it('activates mfaPendingSecret only via authenticated confirmMfaSetup for SUPER_ADMIN', async () => {
+  it('activates mfaPendingSecret, mfaEnabled=true, and generates 10 backupCodes only via confirmMfaSetup', async () => {
     const pendingSecret = otplib.generateSecret();
     const validTotp = otplib.generateSync({ secret: pendingSecret });
     let currentUserState: any = {
       ...superAdminUser,
+      mfaEnabled: false,
       mfaSecret: null,
       mfaPendingSecret: pendingSecret,
+      backupCodes: [],
     };
 
     const { service } = createAuthService({
@@ -395,8 +404,11 @@ describe('AuthService — Security Sprint S1, SuperAdmin-Only 2FA & MFA Correctn
 
     const res = await service.confirmMfaSetup(superAdminId, validTotp);
     assert.strictEqual(res.success, true);
+    assert.strictEqual(res.backupCodes.length, 10);
+    assert.strictEqual(currentUserState.mfaEnabled, true);
     assert.strictEqual(currentUserState.mfaSecret, pendingSecret);
     assert.strictEqual(currentUserState.mfaPendingSecret, null);
+    assert.strictEqual(currentUserState.backupCodes.length, 10);
 
     await assert.rejects(
       async () => service.confirmMfaSetup(superAdminId, validTotp),
@@ -412,6 +424,7 @@ describe('AuthService — Security Sprint S1, SuperAdmin-Only 2FA & MFA Correctn
       user: {
         findUnique: async () => ({
           ...superAdminUser,
+          mfaEnabled: true,
           mfaSecret: validSecret,
         }),
         update: async () => {
@@ -528,5 +541,159 @@ describe('AuthService — Security Sprint S1, SuperAdmin-Only 2FA & MFA Correctn
     assert.strictEqual(redisStore.get(`reset_token:${tokenHash}`), undefined);
     assert.strictEqual(redisStore.get(`refresh_token:${userId}:sess-1`), undefined);
     assert(redisStore.get(`token_invalid_before:${userId}`));
+  });
+
+  it('bypasses MFA on SUPER_ADMIN login when mfaEnabled=false even if mfaSecret exists', async () => {
+    const { service, redisStore } = createAuthService({
+      user: {
+        update: async () => superAdminUser,
+      },
+    });
+
+    const result = (await service.login({
+      ...superAdminUser,
+      mfaEnabled: false,
+      mfaSecret: 'JBSWY3DPEHPK3PXP',
+    })) as any;
+
+    assert.strictEqual(result.mfa_required, undefined);
+    assert(result.accessToken);
+    assert.strictEqual(redisStore.size, 1, 'Only refresh token should be saved when MFA disabled');
+  });
+
+  it('setupMfa generates canonical RFC 6238 URI + QR code without enabling MFA or overwriting active secret/backupCodes', async () => {
+    let updatePayload: any = null;
+    const activeSecret = 'ACTIVEBASE32SECRET';
+    const existingBackup = ['hashed-code-1'];
+
+    const { service } = createAuthService({
+      user: {
+        findUnique: async () => ({
+          ...superAdminUser,
+          mfaEnabled: true,
+          mfaSecret: activeSecret,
+          backupCodes: existingBackup,
+        }),
+        update: async (args: any) => {
+          updatePayload = args.data;
+          return { ...superAdminUser, ...args.data };
+        },
+      },
+    });
+
+    const res = await service.setupMfa(superAdminId);
+
+    assert(res.qrCodeDataUrl.startsWith('data:image/png;base64,'), 'Must return PNG QR data URL');
+    assert.strictEqual(typeof res.manualEntryKey, 'string');
+    assert(res.manualEntryKey.length >= 16);
+    assert(
+      res.otpauthUrl.startsWith(`otpauth://totp/NKC%20IMS:superadmin%40nkc.edu?secret=${res.manualEntryKey}`),
+    );
+    assert(res.otpauthUrl.includes('issuer=NKC%20IMS'));
+    assert(res.otpauthUrl.includes('algorithm=SHA1'));
+    assert(res.otpauthUrl.includes('digits=6'));
+    assert(res.otpauthUrl.includes('period=30'));
+
+    assert.deepStrictEqual(
+      updatePayload,
+      { mfaPendingSecret: res.manualEntryKey },
+      'setupMfa must ONLY write mfaPendingSecret and must NEVER overwrite mfaEnabled, mfaSecret, or backupCodes',
+    );
+  });
+
+  it('supports +-30s clock-skew tolerance on TOTP verification', async () => {
+    const validSecret = otplib.generateSecret();
+    const pastEpoch = Math.floor(Date.now() / 1000) - 30;
+    const skewedToken = otplib.generateSync({ secret: validSecret, epoch: pastEpoch });
+
+    const { service, redisStore } = createAuthService({
+      user: {
+        findUnique: async () => ({
+          ...superAdminUser,
+          mfaEnabled: true,
+          mfaSecret: validSecret,
+        }),
+        update: async () => superAdminUser,
+      },
+    });
+
+    redisStore.set('mfa_challenge:skew-1', superAdminId);
+    const result = await service.verifyMfa('skew-1', skewedToken);
+    assert(result.accessToken, 'Token from -1 step (-30s) must verify within +-30s clock tolerance');
+  });
+
+  it('enforces SUPER_ADMIN-only access on getMfaStatus & disableMfa and atomically clears MFA + audits disable', async () => {
+    const passwordPlain = 'SuperAdmin@2026!';
+    const passwordHash = await argon2.hash(passwordPlain);
+    const activeSecret = otplib.generateSecret();
+    const validTotp = otplib.generateSync({ secret: activeSecret });
+
+    let currentState: any = {
+      ...superAdminUser,
+      passwordHash,
+      mfaEnabled: true,
+      mfaSecret: activeSecret,
+      mfaPendingSecret: 'PENDING',
+      backupCodes: ['hash1', 'hash2'],
+    };
+    const audits: any[] = [];
+
+    const { service } = createAuthService({
+      user: {
+        findUnique: async ({ where }: any) =>
+          where.id === userId ? { ...baseUser, passwordHash } : currentState,
+        update: async (args: any) => {
+          currentState = { ...currentState, ...args.data };
+          return currentState;
+        },
+      },
+      auditLog: {
+        create: async ({ data }: any) => {
+          audits.push(data);
+          return { id: 'audit-mfa-disable' };
+        },
+      },
+    });
+
+    // Non-SuperAdmin rejected with 403
+    await assert.rejects(
+      async () => service.getMfaStatus(userId),
+      (err: any) => err instanceof ForbiddenException,
+    );
+    await assert.rejects(
+      async () => service.disableMfa(userId, passwordPlain, validTotp),
+      (err: any) => err instanceof ForbiddenException,
+    );
+
+    const statusBefore = await service.getMfaStatus(superAdminId);
+    assert.deepStrictEqual(statusBefore, { mfaEnabled: true, backupCodesRemaining: 2 });
+
+    // Wrong password rejected
+    await assert.rejects(
+      async () => service.disableMfa(superAdminId, 'WrongPass@123!', validTotp),
+      (err: any) => err instanceof UnauthorizedException,
+    );
+
+    // Wrong code rejected
+    await assert.rejects(
+      async () => service.disableMfa(superAdminId, passwordPlain, '000000'),
+      (err: any) => err instanceof UnauthorizedException,
+    );
+
+    // Valid password + valid TOTP disables MFA cleanly
+    const disabled = await service.disableMfa(superAdminId, passwordPlain, validTotp, {
+      ip: '127.0.0.1',
+      userAgent: 'TestAgent',
+    });
+    assert.strictEqual(disabled.success, true);
+    assert.strictEqual(currentState.mfaEnabled, false);
+    assert.strictEqual(currentState.mfaSecret, null);
+    assert.strictEqual(currentState.mfaPendingSecret, null);
+    assert.deepStrictEqual(currentState.backupCodes, []);
+    assert.strictEqual(audits.length, 1);
+    assert.ok(audits[0].newData.includes('MFA_DISABLED'));
+
+    const statusAfter = await service.getMfaStatus(superAdminId);
+    assert.deepStrictEqual(statusAfter, { mfaEnabled: false, backupCodesRemaining: 0 });
   });
 });

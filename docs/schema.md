@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-01
+> Last verified against codebase: 2026-12-02
 > Update this file when: any Prisma migration runs, a column is added/changed/removed, or a new enum value is introduced.
 
 # NKC IMS — Database Schema Reference
@@ -79,6 +79,20 @@
 ### `role_permissions` (join table)
 - PK: `(role_id, permission_id)` — both FK with Cascade delete
 
+### `academic_sessions` (`@@map("academic_sessions")`)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK → `branches` | RLS branch-isolated |
+| `name` | VarChar(50) | Academic session label (e.g. `2026-27`); unique per branch |
+| `start_date` | Date | |
+| `end_date` | Date | Strictly after `start_date` |
+| `is_current` | Boolean | Default false — transactionally unique per branch |
+| `is_active` | Boolean | Default true |
+| `created_at`, `updated_at` | Timestamptz | |
+- **Unique:** `(branch_id, name)`
+- **Indexes:** `(branch_id, is_current)`, `(branch_id, is_active)`
+
 ### `users`
 | Column | Type | Notes |
 |---|---|---|
@@ -88,11 +102,12 @@
 | `role_id` | UUID FK → `roles` | |
 | `branch_id` | UUID FK → `branches` | |
 | `is_active` | Boolean | Default true |
+| `mfa_enabled` | Boolean | Default false — `SUPER_ADMIN` only |
 | `mfa_secret` | Text? | Active TOTP secret |
 | `mfa_pending_secret` | Text? | Unconfirmed secret (pre-verification) |
 | `reset_token_hash` | Text? | ⚠️ **UNUSED** — tokens stored in Redis, not here |
 | `reset_token_expires` | Timestamptz? | ⚠️ **UNUSED** — see above |
-| `last_login_at` | Timestamptz? | ⚠️ **NEVER POPULATED** — column exists but auth code never writes it |
+| `last_login_at` | Timestamptz? | Populated atomically on login / `verifyMfa` |
 | `created_at`, `updated_at` | Timestamptz | |
 - **Indexes:** `(branch_id, created_at)`, `(branch_id, is_active)`
 
@@ -106,6 +121,8 @@
 | `gender` | Gender enum | |
 | `blood_group` | BloodGroup? | |
 | `branch_id` | UUID FK → `branches` | |
+| `course_id` | UUID FK → `courses`? | Nullable on legacy rows; required on new admissions (`SET NULL`) |
+| `session_id` | UUID FK → `academic_sessions`? | Nullable on legacy rows; required on new admissions (`SET NULL`) |
 | `status` | StudentStatus | Default `ENROLLED` |
 | `photo_url` | Text? | |
 | `address` | Text? | |
@@ -118,7 +135,7 @@
 | `payment_type` | PaymentType | Default `LUMP_SUM` |
 | `created_at`, `updated_at` | Timestamptz | |
 | `deleted_at` | Timestamptz? | **Soft delete** — always filter `deletedAt: null` |
-- **Indexes:** `(branch_id, created_at)`, `(branch_id, status)`
+- **Indexes:** `(branch_id, created_at)`, `(branch_id, status)`, `(branch_id, deleted_at, created_at)`, `(branch_id, status, admission_date)`, `(branch_id, session_id)`, `(branch_id, course_id)`
 
 ### `documents`
 | Column | Type | Notes |
@@ -160,10 +177,12 @@
 |---|---|---|
 | `id` | UUID PK | |
 | `course_id` | UUID FK → `courses` | |
+| `session_id` | UUID FK → `academic_sessions`? | Nullable on legacy rows; required on new batches (`SET NULL`) |
 | `branch_id` | UUID FK → `branches` | |
 | `name` | VarChar | Standard names: `7th` `8th` `9th` `10th` `11th` `12th` `NEET` `JEE` |
 | `capacity` | Int | Default 60 |
 | `start_date`, `end_date` | Date | |
+- **Indexes:** `(branch_id, session_id)`
 
 ### `enrollments`
 | Column | Type | Notes |
@@ -171,11 +190,12 @@
 | `id` | UUID PK | |
 | `student_id` | UUID FK → `students` | |
 | `batch_id` | UUID FK → `batches` | |
+| `session_id` | UUID FK → `academic_sessions`? | Tracks enrollment academic session (`SET NULL`) |
 | `status` | EnrollmentStatus | Default `ACTIVE` |
 | `created_at` | Timestamptz | |
 | `deleted_at` | Timestamptz? | **Soft delete** |
 - **Unique:** `(student_id, batch_id)` — one enrolment per student-batch pair
-- **Index:** `(batch_id, status)`
+- **Indexes:** `(batch_id, status)`, `(student_id, status, deleted_at)`, `(batch_id, status, deleted_at)`, `(student_id, session_id)`, `(batch_id, session_id)`
 
 ### `attendance_records`
 | Column | Type | Notes |
@@ -188,7 +208,7 @@
 | `status` | AttendanceStatus | |
 | `remarks` | Text? | |
 - **Unique:** `(student_id, date, batch_id)`
-- **Indexes:** `(batch_id, date)`, `(branch_id, date)`
+- **Indexes:** `(batch_id, date)`, `(branch_id, date)`, `(branch_id, batch_id, date)`, `(branch_id, date, status)`
 
 ### `exams`
 | Column | Type | Notes |
@@ -196,11 +216,13 @@
 | `id` | UUID PK | |
 | `branch_id` | UUID FK | |
 | `batch_id` | UUID FK | |
+| `session_id` | UUID FK → `academic_sessions`? | Defaults to batch `session_id` on create (`SET NULL`) |
 | `name` | VarChar | |
 | `exam_date` | Date | |
 | `total_marks` | Int | |
 | `status` | ExamStatus | Default `SCHEDULED` |
 | `invigilator_id` | UUID FK → `teacher_profiles`? | Nullable |
+- **Indexes:** `(branch_id, status, exam_date)`, `(branch_id, session_id)`
 
 ### `exam_subjects`
 | Column | Type | Notes |
@@ -235,11 +257,13 @@
 |---|---|---|
 | `id` | UUID PK | |
 | `student_id` | UUID FK | |
+| `session_id` | UUID FK → `academic_sessions`? | Nullable (`SET NULL`) |
 | `amount` | Decimal | |
 | `status` | FeeStatus | |
 | `due_date` | Date | |
 | `paid_date` | Date? | |
 | `deleted_at` | Timestamptz? | Soft delete |
+- **Indexes:** `(status, paid_date)`, `(status, amount)`, `(session_id)`
 - Used in dashboard KPI revenue query (`status = PAID AND paid_date >= start of month`). Not the primary fee tracking model (that is `fee_installments`).
 
 ### `fee_structures`
@@ -247,9 +271,11 @@
 |---|---|---|
 | `id` | UUID PK | |
 | `branch_id` | UUID FK | |
+| `session_id` | UUID FK → `academic_sessions`? | Required on new fee structures (`SET NULL`) |
 | `name` | VarChar | |
 | `total_amount` | Int | **Paise/cents** |
 | `is_archived` | Boolean | Default false — filter `isArchived: false` in queries |
+- **Indexes:** `(branch_id, session_id)`
 
 ### `fee_installments`
 | Column | Type | Notes |
@@ -340,12 +366,15 @@
 | `id` | UUID PK | |
 | `branch_id` | UUID FK | |
 | `assigned_counselor_id` | UUID FK → `users`? | Nullable |
+| `course_id` | UUID FK → `courses`? | Nullable on legacy rows; required on new leads (`SET NULL`) |
+| `session_id` | UUID FK → `academic_sessions`? | Nullable on legacy rows; required on new leads (`SET NULL`) |
 | `name` | VarChar | |
 | `phone` | VarChar | |
 | `email` | VarChar? | |
 | `source` | VarChar(50)? | e.g. `WALK_IN`, `REFERRAL`, `ONLINE` |
 | `status` | LeadStatus | Default `NEW` |
 | `created_at`, `updated_at` | Timestamptz | |
+- **Indexes:** `(branch_id, created_at)`, `(branch_id, updated_at)`, `(branch_id, status, updated_at)`, `(branch_id, session_id)`, `(branch_id, course_id)`
 
 ### `lead_follow_ups`
 | Column | Type | Notes |
@@ -493,6 +522,7 @@ Each view has a **UNIQUE index** required for `REFRESH MATERIALIZED VIEW CONCURR
 | `prisma/migrations/202409031932_enable_rls/` | Legacy PascalCase RLS migration (superseded) |
 | `prisma/migrations/20261020_enable_snake_case_rls/` | Corrective PostgreSQL RLS policies on 31 snake_case tables with multi-parent anti-stitching and fail-closed NULLIF casting |
 | `prisma/migrations/20261201160800_add_composite_indexes/` | Additive branch-scoped and query-covering composite indexes across `students`, `enrollments`, `attendance_records`, `exams`, `fee_invoices`, `fee_installments`, `payment_transactions`, `leads`, `notices`, `notifications`, `timetable_sessions`, and `audit_logs` |
+| `prisma/migrations/20261202121500_add_academic_sessions_and_mfa_enabled/` | Added `academic_sessions` table with PostgreSQL FORCE RLS (`tenant_isolation` + `nkc_app` grants), default `'2026-27'` current session backfill per branch, `users.mfa_enabled` (backfilled for active SuperAdmins), and nullable `course_id`/`session_id` FKs + indexes on `students`, `batches`, `enrollments`, `exams`, `fee_invoices`, `leads`, and `fee_structures` |
 | `prisma/migrations/materialized_views.sql` | **Manual SQL** — not a Prisma migration; must be run separately |
 
 ---
@@ -503,5 +533,3 @@ Each view has a **UNIQUE index** required for `REFRESH MATERIALIZED VIEW CONCURR
 |---|---|---|
 | `reset_token_hash` | `users` | Never written — reset tokens live in Redis |
 | `reset_token_expires` | `users` | Never written — see above |
-| `last_login_at` | `users` | Never written — `generateTokens()` doesn't update it |
-| `hostel_fee`, `mess_fee` | `branches` | Stored but not automatically added to fee installments |

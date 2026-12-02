@@ -17,15 +17,22 @@ describe('IdCardService — Student ID Card Generation & Query Scoping', () => {
     bloodGroup: 'B_POSITIVE',
     emergencyContact: '+919876543210',
     deletedAt: null,
+    course: { id: 'course-1', name: 'Class 10 Foundation' },
+    session: { id: 'session-1', name: '2026-27' },
     enrollments: [
       {
-        batch: { name: 'Class 10th - Morning' },
+        session: { id: 'session-1', name: '2026-27' },
+        batch: {
+          name: 'Class 10th - Morning',
+          course: { id: 'course-1', name: 'Class 10 Foundation' },
+          session: { id: 'session-1', name: '2026-27' },
+        },
         status: 'ACTIVE',
       },
     ],
   };
 
-  it('queries prisma.student.findFirst with id, branchId, and deletedAt: null', async () => {
+  it('queries prisma.student.findFirst with id, branchId, course, session, and deletedAt: null', async () => {
     let capturedQuery: any;
     const mockPrisma: any = {
       student: {
@@ -44,6 +51,28 @@ describe('IdCardService — Student ID Card Generation & Query Scoping', () => {
       branchId,
       deletedAt: null,
     });
+    assert.ok(capturedQuery.include?.course);
+    assert.ok(capturedQuery.include?.session);
+    assert(Buffer.isBuffer(pdfBuffer));
+    assert(pdfBuffer.length > 0);
+  });
+
+  it('bulkGenerateIdCards queries active non-deleted students with course and session relations', async () => {
+    let capturedWhere: any;
+    const mockPrisma: any = {
+      student: {
+        findMany: async ({ where }: any) => {
+          capturedWhere = where;
+          return [mockStudentRecord];
+        },
+      },
+    };
+
+    const service = new IdCardService(mockPrisma);
+    const pdfBuffer = await service.bulkGenerateIdCards(branchId, 'batch-1');
+
+    assert.strictEqual(capturedWhere.branchId, branchId);
+    assert.strictEqual(capturedWhere.deletedAt, null);
     assert(Buffer.isBuffer(pdfBuffer));
     assert(pdfBuffer.length > 0);
   });

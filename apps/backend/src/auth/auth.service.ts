@@ -15,6 +15,7 @@ import * as qrcode from 'qrcode';
 import { randomUUID, randomBytes, createHash } from 'crypto';
 
 import { PrismaService } from '../prisma/prisma.service';
+import { AuditAction } from '@prisma/client';
 import { checkPwnedPassword } from '../utils/pwned-password.util';
 import { EnvVars } from '../config/env.schema';
 import { JwtPayload } from './interfaces/jwt-payload.interface';
@@ -24,6 +25,12 @@ import { EmailService } from '../modules/email/email.service';
 
 const SUPER_ADMIN_ONLY_MFA_MESSAGE =
   'Two-factor authentication is only available for Super Admin accounts.';
+
+const TOTP_ISSUER = 'NKC IMS';
+const TOTP_ALGORITHM = 'sha1' as const;
+const TOTP_DIGITS = 6 as const;
+const TOTP_PERIOD = 30 as const;
+const TOTP_EPOCH_TOLERANCE = 30 as const;
 
 @Injectable()
 export class AuthService {
@@ -42,6 +49,25 @@ export class AuthService {
     if (!user) return false;
     const roleName = typeof user.role === 'string' ? user.role : user.role?.name;
     return roleName === 'SUPER_ADMIN';
+  }
+
+  private verifyTotpCode(secret: string, normalizedToken: string): boolean {
+    if (!/^\d{6}$/.test(normalizedToken)) {
+      return false;
+    }
+    try {
+      const verifyResult: any = otplib.verifySync({
+        token: normalizedToken,
+        secret,
+        algorithm: TOTP_ALGORITHM,
+        digits: TOTP_DIGITS,
+        period: TOTP_PERIOD,
+        epochTolerance: TOTP_EPOCH_TOLERANCE,
+      });
+      return typeof verifyResult === 'boolean' ? verifyResult : verifyResult?.valid === true;
+    } catch {
+      return false;
+    }
   }
 
   // 15 mins lockout
@@ -181,7 +207,7 @@ export class AuthService {
       ).catch(e => this.logger.error('Failed to send background alert', e));
     }
 
-    const hasMfaConfigured = Boolean(user.mfaSecret) && user.mfaEnabled !== false;
+    const hasMfaConfigured = user.mfaEnabled === true && Boolean(user.mfaSecret);
     if (this.isSuperAdmin(user) && hasMfaConfigured) {
       const mfaChallengeToken = randomBytes(32).toString('hex');
       await this.redisClient.set(`mfa_challenge:${mfaChallengeToken}`, user.id, 'EX', 300);
@@ -196,6 +222,24 @@ export class AuthService {
     return this.generateTokens(user);
   }
 
+  async getMfaStatus(userId: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { role: true },
+    });
+    if (!user || !user.isActive) {
+      throw new UnauthorizedException('Access Denied');
+    }
+    if (!this.isSuperAdmin(user)) {
+      throw new ForbiddenException(SUPER_ADMIN_ONLY_MFA_MESSAGE);
+    }
+
+    return {
+      mfaEnabled: Boolean(user.mfaEnabled && user.mfaSecret),
+      backupCodesRemaining: Array.isArray(user.backupCodes) ? user.backupCodes.length : 0,
+    };
+  }
+
   async setupMfa(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -206,23 +250,30 @@ export class AuthService {
       throw new ForbiddenException(SUPER_ADMIN_ONLY_MFA_MESSAGE);
     }
 
-    const plainBackupCodes = Array.from({ length: 10 }, () => randomBytes(4).toString('hex').toUpperCase());
-    const hashedBackupCodes = await Promise.all(plainBackupCodes.map(code => argon2.hash(code)));
-
     const secret = otplib.generateSecret();
-    const otpauthUrl = otplib.generateURI({ label: user.email, issuer: 'NKC IMS', secret });
-    const qrCodeDataUrl = await qrcode.toDataURL(otpauthUrl);
+    const encodedIssuer = encodeURIComponent(TOTP_ISSUER);
+    const encodedAccount = encodeURIComponent(user.email);
+    const otpauthUrl = `otpauth://totp/${encodedIssuer}:${encodedAccount}?secret=${secret}&issuer=${encodedIssuer}&algorithm=SHA1&digits=${TOTP_DIGITS}&period=${TOTP_PERIOD}`;
 
-    // Save the secret and backup codes to pending status.
+    const qrCodeDataUrl = await qrcode.toDataURL(otpauthUrl, {
+      errorCorrectionLevel: 'M',
+      margin: 2,
+      width: 256,
+      color: {
+        dark: '#000000',
+        light: '#ffffff',
+      },
+    });
+
+    // Store ONLY mfaPendingSecret; never overwrite mfaEnabled, mfaSecret, or backupCodes until confirmed
     await this.prisma.user.update({
       where: { id: userId },
       data: {
         mfaPendingSecret: secret,
-        backupCodes: hashedBackupCodes
       },
     });
 
-    return { secret, qrCodeDataUrl, backupCodes: plainBackupCodes };
+    return { qrCodeDataUrl, manualEntryKey: secret, otpauthUrl };
   }
 
   private async checkMfaRateLimit(userId: string): Promise<void> {
@@ -263,31 +314,32 @@ export class AuthService {
     }
 
     const normalizedToken = token.trim();
-    let isValid = false;
-    if (/^\d{6}$/.test(normalizedToken)) {
-      try {
-        const verifyResult: any = otplib.verifySync({ token: normalizedToken, secret: user.mfaPendingSecret });
-        isValid = typeof verifyResult === 'boolean' ? verifyResult : verifyResult?.valid === true;
-      } catch {
-        isValid = false;
-      }
-    }
+    const isValid = this.verifyTotpCode(user.mfaPendingSecret, normalizedToken);
     if (!isValid) {
       throw new UnauthorizedException('Invalid MFA token');
     }
 
     await this.checkAndConsumeTotpReplay(user.id, normalizedToken);
 
+    const plainBackupCodes = Array.from({ length: 10 }, () =>
+      randomBytes(4).toString('hex').toUpperCase(),
+    );
+    const hashedBackupCodes = await Promise.all(
+      plainBackupCodes.map((code) => argon2.hash(code)),
+    );
+
     await this.prisma.user.update({
       where: { id: userId },
       data: {
+        mfaEnabled: true,
         mfaSecret: user.mfaPendingSecret,
         mfaPendingSecret: null,
+        backupCodes: hashedBackupCodes,
       },
     });
 
     await this.redisClient.del(`mfa_attempts:${userId}`);
-    return { success: true };
+    return { success: true, backupCodes: plainBackupCodes };
   }
 
   async verifyMfa(mfaChallengeToken: string, token: string) {
@@ -313,11 +365,13 @@ export class AuthService {
     // Check per-user rate limit (max 5 attempts per 15 minutes)
     await this.checkMfaRateLimit(userId);
 
-    if (!user.mfaSecret) {
+    if (!user.mfaEnabled || !user.mfaSecret) {
+      await this.redisClient.del(`mfa_challenge:${mfaChallengeToken}`);
       throw new BadRequestException('MFA not set up for this user');
     }
 
     const normalizedToken = token.trim();
+    const upperBackupCandidate = normalizedToken.toUpperCase();
     const isBackupCandidate = normalizedToken.length === 8 && Array.isArray(user.backupCodes) && user.backupCodes.length > 0;
 
     if (isBackupCandidate) {
@@ -340,7 +394,11 @@ export class AuthService {
         let matchedHashIndex = -1;
         if (lockedUser.backupCodes && lockedUser.backupCodes.length > 0) {
           for (let i = 0; i < lockedUser.backupCodes.length; i++) {
-            if (await argon2.verify(lockedUser.backupCodes[i], normalizedToken)) {
+            if (
+              (await argon2.verify(lockedUser.backupCodes[i], normalizedToken)) ||
+              (upperBackupCandidate !== normalizedToken &&
+                (await argon2.verify(lockedUser.backupCodes[i], upperBackupCandidate)))
+            ) {
               matchedHashIndex = i;
               break;
             }
@@ -360,15 +418,7 @@ export class AuthService {
         });
       });
     } else {
-      let isValid = false;
-      if (/^\d{6}$/.test(normalizedToken)) {
-        try {
-          const verifyResult: any = otplib.verifySync({ token: normalizedToken, secret: user.mfaSecret });
-          isValid = typeof verifyResult === 'boolean' ? verifyResult : verifyResult?.valid === true;
-        } catch {
-          isValid = false;
-        }
-      }
+      const isValid = this.verifyTotpCode(user.mfaSecret, normalizedToken);
       if (!isValid) {
         throw new UnauthorizedException('Invalid MFA token');
       }
@@ -388,6 +438,95 @@ export class AuthService {
     ]);
 
     return this.generateTokens(user);
+  }
+
+  async disableMfa(
+    userId: string,
+    password: string,
+    token: string,
+    auditContext?: { ip?: string; userAgent?: string },
+  ) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { role: true },
+    });
+
+    if (!user || !user.isActive) {
+      throw new UnauthorizedException('Access Denied');
+    }
+
+    if (!this.isSuperAdmin(user)) {
+      throw new ForbiddenException(SUPER_ADMIN_ONLY_MFA_MESSAGE);
+    }
+
+    if (!user.mfaEnabled || !user.mfaSecret) {
+      throw new BadRequestException('Two-factor authentication is not currently enabled.');
+    }
+
+    const passwordValid =
+      Boolean(user.passwordHash) && (await argon2.verify(user.passwordHash, password));
+    if (!passwordValid) {
+      throw new UnauthorizedException('Invalid password');
+    }
+
+    await this.checkMfaRateLimit(userId);
+
+    const normalizedToken = token.trim();
+    const upperBackupCandidate = normalizedToken.toUpperCase();
+    let verified = false;
+
+    if (this.verifyTotpCode(user.mfaSecret, normalizedToken)) {
+      await this.checkAndConsumeTotpReplay(user.id, normalizedToken);
+      verified = true;
+    } else if (
+      normalizedToken.length === 8 &&
+      Array.isArray(user.backupCodes) &&
+      user.backupCodes.length > 0
+    ) {
+      for (const hash of user.backupCodes) {
+        if (
+          (await argon2.verify(hash, normalizedToken)) ||
+          (upperBackupCandidate !== normalizedToken &&
+            (await argon2.verify(hash, upperBackupCandidate)))
+        ) {
+          verified = true;
+          break;
+        }
+      }
+    }
+
+    if (!verified) {
+      throw new UnauthorizedException('Invalid authenticator or backup code');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: userId },
+        data: {
+          mfaEnabled: false,
+          mfaSecret: null,
+          mfaPendingSecret: null,
+          backupCodes: [],
+        },
+      });
+
+      if ((tx as any).auditLog && typeof (tx as any).auditLog.create === 'function') {
+        await (tx as any).auditLog.create({
+          data: {
+            userId,
+            action: AuditAction.UPDATE,
+            entity: 'User',
+            entityId: userId,
+            newData: JSON.stringify({ event: 'MFA_DISABLED' }),
+            ipAddress: auditContext?.ip || null,
+            userAgent: auditContext?.userAgent || null,
+          },
+        });
+      }
+    });
+
+    await this.redisClient.del(`mfa_attempts:${userId}`);
+    return { success: true };
   }
 
   async generateTokens(user: any) {

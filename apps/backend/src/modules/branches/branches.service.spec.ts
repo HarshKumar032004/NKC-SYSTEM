@@ -87,15 +87,33 @@ describe('BranchesService — Redis Caching & Invalidation', () => {
     assert.strictEqual(res[0].id, branchAId);
   });
 
-  it('invalidates cached branch lists on create, update, and remove', async () => {
+  it('invalidates cached branch lists on create, update, and remove and provisions default session', async () => {
     const deletedKeys: string[] = [];
+    const createdSessions: any[] = [];
+    const branchOps = {
+      findUnique: async ({ where }: any) =>
+        where.code ? null : { id: branchAId, code: 'MAIN' },
+      create: async ({ data }: any) => ({ id: branchAId, ...data }),
+      update: async ({ data }: any) => ({ id: branchAId, ...data }),
+    };
     const mockPrisma = {
-      branch: {
-        findUnique: async ({ where }: any) =>
-          where.code ? null : { id: branchAId, code: 'MAIN' },
-        create: async ({ data }: any) => ({ id: branchAId, ...data }),
-        update: async ({ data }: any) => ({ id: branchAId, ...data }),
+      branch: branchOps,
+      academicSession: {
+        create: async ({ data }: any) => {
+          createdSessions.push(data);
+          return { id: 'sess-1', ...data };
+        },
       },
+      $transaction: async (cb: any) =>
+        cb({
+          branch: branchOps,
+          academicSession: {
+            create: async ({ data }: any) => {
+              createdSessions.push(data);
+              return { id: 'sess-1', ...data };
+            },
+          },
+        }),
     } as any;
 
     const mockRedis = {
@@ -115,6 +133,10 @@ describe('BranchesService — Redis Caching & Invalidation', () => {
       isActive: true,
     } as any);
     assert.strictEqual(deletedKeys.length, 2);
+    assert.strictEqual(createdSessions.length, 1);
+    assert.strictEqual(createdSessions[0].name, '2026-27');
+    assert.strictEqual(createdSessions[0].isCurrent, true);
+    assert.strictEqual(createdSessions[0].branchId, branchAId);
 
     await service.update(branchAId, { name: 'Updated Campus' } as any);
     assert.strictEqual(deletedKeys.length, 4);

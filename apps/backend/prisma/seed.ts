@@ -247,6 +247,7 @@ async function seedUsers(
       where: { email: u.email },
       update: {
         mfaSecret: (u as any).mfaSecret || null,
+        mfaEnabled: Boolean((u as any).mfaSecret),
       },
       create: {
         email: u.email,
@@ -255,6 +256,7 @@ async function seedUsers(
         branchId,
         isActive: true,
         mfaSecret: (u as any).mfaSecret || null,
+        mfaEnabled: Boolean((u as any).mfaSecret),
       },
     });
     created[u.roleName] = user.id;
@@ -263,9 +265,29 @@ async function seedUsers(
   return created;
 }
 
+// ─── Seed Default Academic Session ───────────────────────────────────────────
+
+async function seedAcademicSession(branchId: string) {
+  console.log('  → Seeding default academic session...');
+  const session = await prisma.academicSession.upsert({
+    where: { branchId_name: { branchId, name: '2026-27' } },
+    update: { isCurrent: true, isActive: true },
+    create: {
+      branchId,
+      name: '2026-27',
+      startDate: new Date('2026-04-01'),
+      endDate: new Date('2027-03-31'),
+      isCurrent: true,
+      isActive: true,
+    },
+  });
+  console.log(`     ✓ Academic Session: ${session.name} (current: ${session.isCurrent})`);
+  return session;
+}
+
 // ─── Seed Sample Course + Batch ───────────────────────────────────────────────
 
-async function seedCourseAndBatch(branchId: string) {
+async function seedCourseAndBatch(branchId: string, sessionId: string) {
   console.log('  → Seeding courses & batches...');
 
   const courseList = [
@@ -301,10 +323,11 @@ async function seedCourseAndBatch(branchId: string) {
   // Create one batch for the first course just to satisfy relationships
   const batch = await prisma.batch.upsert({
     where: { id: 'a0000000-0000-4000-a000-000000000001' },
-    update: {},
+    update: { sessionId },
     create: {
       id: 'a0000000-0000-4000-a000-000000000001',
       courseId: courses[0].id,
+      sessionId,
       branchId,
       name: `${courses[0].code}-2025-A`,
       capacity: 60,
@@ -335,12 +358,12 @@ async function seedRoom(branchId: string) {
 
 // ─── Seed Sample Student ──────────────────────────────────────────────────────
 
-async function seedStudent(branchId: string) {
+async function seedStudent(branchId: string, courseId: string, sessionId: string) {
   console.log('  → Seeding sample student profile...');
 
   const student = await prisma.student.upsert({
     where: { enrollmentNumber: 'NKC-2025-0001' },
-    update: {},
+    update: { courseId, sessionId },
     create: {
       enrollmentNumber: 'NKC-2025-0001',
       firstName: 'Aarav',
@@ -349,6 +372,8 @@ async function seedStudent(branchId: string) {
       gender: 'MALE',
       bloodGroup: 'B_POS',
       branchId,
+      courseId,
+      sessionId,
       status: 'ENROLLED',
       address: '45 Shivaji Nagar, Pune, MH 411005',
     },
@@ -382,10 +407,11 @@ async function main() {
   const permIds = await seedPermissions();
   await seedRolePermissions(roleIds, permIds);
   const branch = await seedBranch();
+  const session = await seedAcademicSession(branch.id);
   await seedUsers(branch.id, roleIds);
-  await seedCourseAndBatch(branch.id);
+  const { courses } = await seedCourseAndBatch(branch.id, session.id);
   await seedRoom(branch.id);
-  await seedStudent(branch.id);
+  await seedStudent(branch.id, courses[0].id, session.id);
 
   console.log('\n✅ Seed complete.\n');
   console.log('  Default credentials:');

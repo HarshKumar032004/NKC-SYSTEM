@@ -1,4 +1,4 @@
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
@@ -12,10 +12,12 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { EmptyToUndefined, TrimString } from '../../../common/dto/trim.decorator';
 
 export class CreateExamSubjectDto {
+  @TrimString()
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty({ message: 'Subject name cannot be empty or whitespace' })
   @MaxLength(100)
   name!: string;
 
@@ -31,19 +33,25 @@ export class CreateExamSubjectDto {
 }
 
 export class CreateExamDto {
+  @TrimString()
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty({ message: 'Exam name cannot be empty or whitespace' })
   @MaxLength(150)
   name!: string;
 
   @IsUUID()
   batchId!: string;
 
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid Academic Session (sessionId) format' })
+  sessionId?: string;
+
   @IsDateString()
   examDate!: string;
 
   @IsOptional()
-  @Transform(({ value }) => (value === '' ? undefined : value))
+  @EmptyToUndefined()
   @IsUUID()
   invigilatorId?: string;
 
@@ -64,6 +72,7 @@ export class MarkEntryDto {
   marksObtained!: number;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsString()
   @MaxLength(500)
   remarks?: string;

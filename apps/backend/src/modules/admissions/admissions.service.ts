@@ -1,5 +1,5 @@
 import { PrismaService } from '../../prisma/prisma.service';
-import { ConvertLeadDto } from './dto/admissions.dto';
+import { ConvertLeadDto, CreateLeadDto, UpdateLeadDto } from './dto/admissions.dto';
 import { LeadStatus, User, AuditAction } from '@prisma/client';
 import { LeadStateMachine } from './lead-state-machine';
 
@@ -15,25 +15,63 @@ export class AdmissionsService {
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
+  private async validateCourseAndSession(
+    branchId: string,
+    courseId?: string,
+    sessionId?: string,
+  ): Promise<void> {
+    const [course, session] = await Promise.all([
+      courseId
+        ? this.prisma.course.findFirst({
+            where: { id: courseId, branchId },
+            select: { id: true },
+          })
+        : Promise.resolve({ id: 'skip' }),
+      sessionId
+        ? this.prisma.academicSession.findFirst({
+            where: { id: sessionId, branchId },
+            select: { id: true },
+          })
+        : Promise.resolve({ id: 'skip' }),
+    ]);
 
+    if (courseId && !course) {
+      throw new NotFoundException('Selected course does not exist in this branch');
+    }
+    if (sessionId && !session) {
+      throw new NotFoundException('Selected academic session does not exist in this branch');
+    }
+  }
 
-  async createLead(branchId: string, data: { name: string; phone: string; email?: string; source?: string }) {
-    // Basic least-loaded auto assignment with lean select (never fetch passwordHash/secrets)
-    const counselors = await this.prisma.user.findMany({
-      where: { branchId, role: { name: 'COUNSELOR' }, isActive: true },
-      select: { id: true },
-      orderBy: { assignedLeads: { _count: 'asc' } },
-      take: 1,
-    });
+  async createLead(branchId: string, data: CreateLeadDto) {
+    // Run least-loaded counselor lookup and cross-branch FK checks in parallel
+    const [counselors] = await Promise.all([
+      this.prisma.user.findMany({
+        where: { branchId, role: { name: 'COUNSELOR' }, isActive: true },
+        select: { id: true },
+        orderBy: { assignedLeads: { _count: 'asc' } },
+        take: 1,
+      }),
+      this.validateCourseAndSession(branchId, data.courseId, data.sessionId),
+    ]);
 
     const assignedCounselorId = counselors.length > 0 ? counselors[0].id : null;
 
     const createdLead = await this.prisma.lead.create({
       data: {
-        ...data,
+        name: data.name,
+        phone: data.phone,
+        email: data.email ?? null,
+        source: data.source ?? null,
+        courseId: data.courseId,
+        sessionId: data.sessionId,
         branchId,
         assignedCounselorId,
         status: LeadStatus.NEW,
+      },
+      include: {
+        course: { select: { id: true, name: true } },
+        session: { select: { id: true, name: true, isCurrent: true } },
       },
     });
 
@@ -46,11 +84,22 @@ export class AdmissionsService {
     return createdLead;
   }
 
-  async getLeads(branchId: string, filters?: { search?: string, status?: LeadStatus }) {
+  async getLeads(
+    branchId: string,
+    filters?: { search?: string; status?: LeadStatus; sessionId?: string; courseId?: string },
+  ) {
     const where: any = { branchId };
-    
+
     if (filters?.status) {
       where.status = filters.status;
+    }
+
+    if (filters?.sessionId) {
+      where.sessionId = filters.sessionId;
+    }
+
+    if (filters?.courseId) {
+      where.courseId = filters.courseId;
     }
 
     if (filters?.search) {
@@ -71,9 +120,13 @@ export class AdmissionsService {
         email: true,
         source: true,
         status: true,
+        courseId: true,
+        sessionId: true,
         assignedCounselorId: true,
         createdAt: true,
         updatedAt: true,
+        course: { select: { id: true, name: true } },
+        session: { select: { id: true, name: true, isCurrent: true } },
         assignedCounselor: { select: { id: true, email: true } },
         followUps: {
           select: {
@@ -89,6 +142,36 @@ export class AdmissionsService {
       },
       orderBy: { updatedAt: 'desc' },
       take: 100,
+    });
+  }
+
+  async updateLead(id: string, branchId: string, dto: UpdateLeadDto) {
+    const [existing] = await Promise.all([
+      this.prisma.lead.findFirst({
+        where: { id, branchId },
+        select: { id: true },
+      }),
+      this.validateCourseAndSession(branchId, dto.courseId, dto.sessionId),
+    ]);
+
+    if (!existing) {
+      throw new NotFoundException('Lead not found');
+    }
+
+    return this.prisma.lead.update({
+      where: { id },
+      data: {
+        ...(dto.name !== undefined ? { name: dto.name } : {}),
+        ...(dto.phone !== undefined ? { phone: dto.phone } : {}),
+        ...(dto.email !== undefined ? { email: dto.email } : {}),
+        ...(dto.source !== undefined ? { source: dto.source } : {}),
+        ...(dto.courseId !== undefined ? { courseId: dto.courseId } : {}),
+        ...(dto.sessionId !== undefined ? { sessionId: dto.sessionId } : {}),
+      },
+      include: {
+        course: { select: { id: true, name: true } },
+        session: { select: { id: true, name: true, isCurrent: true } },
+      },
     });
   }
 
@@ -171,6 +254,10 @@ export class AdmissionsService {
     
     LeadStateMachine.validateTransition(lead.status, LeadStatus.CONVERTED);
 
+    const effectiveCourseId = dto.courseId ?? lead.courseId ?? undefined;
+    const effectiveSessionId = dto.sessionId ?? lead.sessionId ?? undefined;
+    await this.validateCourseAndSession(effectiveBranchId, effectiveCourseId, effectiveSessionId);
+
     let retries = 3;
     while (retries > 0) {
       try {
@@ -205,6 +292,8 @@ export class AdmissionsService {
               dob: new Date(dto.dob),
               gender: dto.gender,
               branchId: effectiveBranchId,
+              courseId: effectiveCourseId ?? null,
+              sessionId: effectiveSessionId ?? null,
               guardians: {
                 create: {
                   name: dto.parentName,

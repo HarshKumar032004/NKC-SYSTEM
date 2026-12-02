@@ -7,12 +7,6 @@ import { PoliciesGuard } from '../../casl/policies.guard';
 import { CheckPolicies } from '../../casl/check-policies.decorator';
 import { Action } from '../../casl/action.enum';
 import {
-  CreateStudentDto,
-  StudentFilterQueryDto,
-  CreateStudentSchema,
-  StudentFilterQuerySchema,
-  UpdateStudentDto,
-  UpdateStudentSchema,
   TransferBatchDto,
   TransferBatchSchema,
   UpdateStudentStatusDto,
@@ -21,6 +15,12 @@ import {
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { UsePipes } from '@nestjs/common';
 import {
+  BackendCreateStudentDto,
+  BackendCreateStudentSchema,
+  BackendStudentFilterQueryDto,
+  BackendStudentFilterQuerySchema,
+  BackendUpdateStudentDto,
+  BackendUpdateStudentSchema,
   ConfirmDocumentUploadDto,
   PhotoUploadIntentDto,
   UploadIntentDto,
@@ -33,8 +33,8 @@ export class StudentsController {
 
   @Post()
   @CheckPolicies((ability) => ability.can(Action.Create, 'Student'))
-  @UsePipes(new ZodValidationPipe(CreateStudentSchema))
-  create(@Body() createStudentDto: CreateStudentDto, @Req() req: any, @ActiveBranch() branchId: string) {
+  @UsePipes(new ZodValidationPipe(BackendCreateStudentSchema))
+  create(@Body() createStudentDto: BackendCreateStudentDto, @Req() req: any, @ActiveBranch() branchId: string) {
     const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
     return this.studentsService.createStudent(createStudentDto, branchId, req.user, auditContext);
   }
@@ -42,8 +42,8 @@ export class StudentsController {
   @Get()
   @AllowGlobalBranchAccess()
   @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
-  @UsePipes(new ZodValidationPipe(StudentFilterQuerySchema))
-  findAll(@Query() query: StudentFilterQueryDto, @ActiveBranch({ requiredForSuperAdmin: false }) branchId: string) {
+  @UsePipes(new ZodValidationPipe(BackendStudentFilterQuerySchema))
+  findAll(@Query() query: BackendStudentFilterQueryDto, @ActiveBranch({ requiredForSuperAdmin: false }) branchId: string) {
     return this.studentsService.findAll(query, branchId);
   }
 
@@ -55,8 +55,8 @@ export class StudentsController {
 
   @Patch(':id')
   @CheckPolicies((ability) => ability.can(Action.Update, 'Student'))
-  @UsePipes(new ZodValidationPipe(UpdateStudentSchema))
-  update(@Param('id', new ParseUUIDPipe()) id: string, @Body() updateStudentDto: UpdateStudentDto, @Req() req: any, @ActiveBranch() branchId: string) {
+  @UsePipes(new ZodValidationPipe(BackendUpdateStudentSchema))
+  update(@Param('id', new ParseUUIDPipe()) id: string, @Body() updateStudentDto: BackendUpdateStudentDto, @Req() req: any, @ActiveBranch() branchId: string) {
     const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
     return this.studentsService.update(id, updateStudentDto, branchId, req.user, auditContext);
   }

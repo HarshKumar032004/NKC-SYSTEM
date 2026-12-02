@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-01
+> Last verified against codebase: 2026-12-02
 > Update this file when: a new page is added, an endpoint is added/changed, or a business rule changes.
 
 # NKC IMS — Frontend & Backend Reference
@@ -45,13 +45,14 @@ Standard email-submission / token-consumption pages. Call `POST /auth/forgot-pas
 ### `(dashboard)/layout.tsx` & `layout-client.tsx` — Sidebar Shell
 
 **Branch switcher:** `GET /branches` via React Query (`staleTime: 5m`); sets first branch if `activeBranchId` is null. Changing branch calls `setBranchId()` → React Query clears and refetches branch-scoped queries. Includes `<RouteProgress />` top transition indicator and App Router `loading.tsx` route skeletons across dashboard sections.  
-**Sidebar nav groups:** Overview (Dashboard, Reports) / Academics (Admissions, Students, Attendance, Exams, Batches) / Finance (Fees) / Operations (Timetable, Rooms, Inventory, Branches) / Human Resources (Staff, HR, Maintenance) / System (Settings).  
+**Sidebar nav groups:** Overview (Dashboard, Reports) / Academics (Admissions, Students, Attendance, Exams, Batches, Academic Sessions) / Finance (Fees) / Operations (Timetable, Rooms, Inventory, Branches) / Human Resources (Staff, HR, Maintenance) / System (Settings).  
 **Logout:** `POST /auth/logout` → clear Zustand → `window.location.href = '/login'`.
 
 ### `/settings`
 
 **File:** `app/(dashboard)/settings/page.tsx`  
-**Purpose:** Account & Security Settings — password updates, workspace appearance, notification preferences link, and Two-Factor Authentication (2FA) setup (`SUPER_ADMIN` only; hidden for non-`SUPER_ADMIN` roles).
+**Purpose:** Account & Security Settings — password updates, workspace appearance, notification preferences link, and **Google Authenticator (TOTP) Two-Factor Authentication** (`SUPER_ADMIN` only; hidden for non-`SUPER_ADMIN` roles).  
+**2FA Flow:** Queries `GET /auth/mfa/status` (`{ mfaEnabled, backupCodesRemaining }`); disabled/rotate flow calls `POST /auth/mfa/setup` (renders crisp `#FFFFFF`-padded QR code + collapsible manual secret) → `POST /auth/mfa/confirm-setup` (verifies 6-digit TOTP and displays 10 recovery codes with Copy All & `.txt` download); enabled state displays remaining backup code count and opens a confirmation modal calling `POST /auth/mfa/disable` (requires current password + 6-digit TOTP or 8-char backup code).
 
 ### `/settings/notifications`
 
@@ -66,29 +67,37 @@ Standard email-submission / token-consumption pages. Call `POST /auth/forgot-pas
 
 ---
 
+### `/sessions` — Academic Sessions
+
+**Files:** `app/(dashboard)/sessions/page.tsx`, `app/(dashboard)/sessions/loading.tsx`, `lib/hooks/use-academic-sessions.ts`  
+**Data:** `GET /operations/sessions` via shared `useAcademicSessions()` hook (`staleTime: 5m`).  
+**Actions:** View total/active/current session KPIs, Create (`POST /operations/sessions`), Edit (`PATCH /operations/sessions/:id`), toggle active/current (`setAsCurrent`), and Delete (`DELETE /operations/sessions/:id`, surfacing `409` reference protection errors).
+
+---
+
 ### `/admissions`
 
-**File:** `app/(dashboard)/admissions/page.tsx` (~21 KB)  
-**Data:** `GET /admissions/leads?search=&status=`  
-**Actions:** Create lead (POST), update status (PATCH — enforced server-side, with 0 ms React Query optimistic UI + snapshot rollback across Kanban drag-and-drop and List view), log follow-up (POST), convert to student (POST).  
+**Files:** `app/(dashboard)/admissions/page.tsx`, `app/(dashboard)/admissions/loading.tsx`  
+**Data:** `GET /admissions/leads` with search, stage pills (`ALL`, `NEW`, `CONTACTED`, `FOLLOW_UP`, `CONVERTED`, `LOST`), `sessionId`, `courseId`, and `source` filters.  
+**Actions:** Simple responsive lead manager (KPI strip + stage filter pills + desktop table + mobile cards) with Create/Edit lead modals (`POST`/`PATCH`), inline backend-enforced status `<Select>` (`PATCH /admissions/leads/:id/status`), follow-up logging (`POST /admissions/leads/:id/follow-up`), and Convert to Student routing (`/students/new?leadId=...&courseId=...&sessionId=...`).  
 **Sub-route:** `/admissions/performance` — lead source/funnel analytics.
 
 ### `/students`
 
-**Data:** `GET /students` with cursor pagination + filters (search, status, batchId, isHosteler, feeStatus).  
+**Data:** `GET /students` with cursor pagination + URL-backed filters (`search`, `status`, `batchId`, `courseId`, `sessionId`, `isHosteler`, `feeStatus`).  
 **Actions:** Click row → `/students/[id]`; "Add Student" → `/students/new`.
-**Phase 5.3 status:** Stages 1–4 are implemented. The typed list architecture now uses URL-backed `search`, `status`, `batchId`, `isHosteler`, and `feeStatus` filters with debounced search, browser navigation support, invalid-value normalization, active-branch batch validation, a desktop/tablet table, and a semantic mobile list that uses the verified list response fields. Pagination remains a later implementation stage.
+**Phase 5.3 status:** Stages 1–4 are implemented. The typed list architecture now uses URL-backed `search`, `status`, `batchId`, `courseId`, `sessionId`, `isHosteler`, and `feeStatus` filters with debounced search, browser navigation support, invalid-value normalization, active-branch batch validation, a desktop/tablet table, and a semantic mobile list that uses the verified list response fields. Pagination remains a later implementation stage.
 **States:** A successful empty response keeps the existing "No results." state; request failures use the shared retryable error state.
 **Pagination:** The `GET /students` endpoint supports cursor pagination using deterministic sorting (`createdAt` DESC, `id` ASC) and returns a `{ data, meta: { hasMore, nextCursor } }` wrapper. The frontend correctly consumes this wrapper but does not yet render infinite scroll UX (Phase 7.3).
 
 ### `/students/new`
 
-Multi-step form → `POST /students` with personal info + guardians + batchId + feeStructureIds + discountPercent + paymentType.
+5-step zero-skip validated admission wizard (`Personal`, `Guardians`, `Enrollment & Session`, `Fee Setup`, `Review`) → `POST /students` with strict Course (`courseId`) & Academic Session (`sessionId`, defaulted to current session), batch filtering by selected course & session, fee structures filtered by selected session, and full per-step Zod `trigger()` gating.
 
 ### `/students/[id]`
 
-**Data:** `GET /students/:id` (includes guardians, enrollments, documents, exam results, last 20 audit logs).  
-**Actions:** Edit scalar fields and guardians (PATCH `/students/:id`); Transfer Batch modal (`POST /students/:id/transfer-batch`); Change Status modal (`PATCH /students/:id/status`); upload docs to secure R2 via intent/confirm flow; link to `/fees/[studentId]`.
+**Data:** `GET /students/:id` (includes guardians, course, session, enrollments, documents, exam results, last 20 audit logs).  
+**Actions:** Edit scalar fields, Course, Academic Session, and guardians (PATCH `/students/:id`); Transfer Batch modal (`POST /students/:id/transfer-batch`); Change Status modal (`PATCH /students/:id/status`); upload docs to secure R2 via intent/confirm flow; link to `/fees/[studentId]`.
 **Errors:** Malformed IDs are rejected as `400` by the route validation and valid but missing students return `404`; the profile renders separate controlled messages for each.
 **Decimal display:** The frontend formats the Prisma `discountPercent` Decimal representation with the shared lossless decimal formatter before rendering or editing it.
 **Lifecycle & Transfer UI:** Action buttons in the header open modals for Transfer Batch and Change Status with live validation, status badge display in `EnrollmentsTab` (including `TRANSFERRED`), and prompt updates.
@@ -102,12 +111,12 @@ Select batch → date → mark PRESENT/ABSENT/LATE/EXCUSED per student.
 
 ### `/exams`
 
-List, create, bulk mark, view rankings, download report card PDF.  
+List (filterable by status & `?sessionId=`), schedule exam (`batchId` + synced `sessionId` + strict subject validation), bulk mark, view rankings, download report card PDF.  
 **Endpoints used:** `GET /exams`, `POST /exams`, `POST /exams/:id/marks`, `GET /exams/:id/rankings`, `GET /exams/:id/report-card/:studentId`.
 
 ### `/fees` + `/fees/[studentId]`
 
-Branch-wide ledger. Per-student: installment history + payment action.  
+Branch-wide ledger & templates filterable by Academic Session (`?sessionId=`); Create Fee Structure validates Course + Academic Session (`{ name, totalAmount, sessionId }`). Per-student: Course/Session hero badges, installment history + payment action.  
 **Payment must include `Idempotency-Key` header** (UUID) — enforced by controller.
 
 ### `/timetable`
@@ -129,11 +138,11 @@ Adjust + mark paid: `PUT /hr/payroll/:id { bonus, deductions, status }`.
 
 ### `/operations/inventory`
 
-Inventory (books/uniforms/merch) CRUD, stock IN, material issue to students, room management, batch management, ID card PDF downloads.
+Inventory (books/uniforms/merch) CRUD, stock IN, material issue to students, room management, batch management (`courseId` + `sessionId` + `?sessionId=` filter), ID card PDF downloads with live Course & Academic Session pass preview.
 
 ### `/branches`, `/staff`, `/maintenance`, `/reports`, `/rooms`, `/batches`
 
-Standard CRUD / analytics pages. See Section 2 for API details.
+Standard CRUD / analytics pages (`batches` includes Course & Academic Session filtering/modals). See Section 2 for API details.
 
 ---
 
@@ -157,7 +166,7 @@ Standard CRUD / analytics pages. See Section 2 for API details.
 4. `argon2.verify(hash, password)` — fail → increment both counters, throw 401; success → DEL both counters
 5. Device fingerprint: `device:<userId>` Redis key — if IP+UA changed → `alertsService.sendSecurityAlert()` async
 6. SUPER_ADMIN: additional security alert email on every login
-7. If `user.role.name === 'SUPER_ADMIN'` AND `user.mfaSecret` set → generate random `mfaChallengeToken`, store `mfa_challenge:<token> → userId` in Redis (TTL 300s), return `{ mfa_required: true, mfaChallengeToken }` (no tokens issued; `last_login_at` remains unchanged). All non-`SUPER_ADMIN` roles bypass MFA on login and receive tokens directly. Otherwise, atomically update `users.last_login_at = now()`.
+7. If `user.role.name === 'SUPER_ADMIN'` AND `user.mfaEnabled === true` AND `user.mfaSecret` set → generate random `mfaChallengeToken`, store `mfa_challenge:<token> → userId` in Redis (TTL 300s), return `{ mfa_required: true, mfaChallengeToken }` (no tokens issued; `last_login_at` remains unchanged). All non-`SUPER_ADMIN` roles (or SuperAdmins with `mfaEnabled === false`) bypass MFA on login and receive tokens directly. Otherwise, atomically update `users.last_login_at = now()`.
 8. `generateTokens()` → mint `accessToken` + `refreshToken` (both with `jti`), set HttpOnly cookies (`accessToken` 15m, `refreshToken` 7d, `maxAge` in seconds, sameSite: lax, secure in prod)  
    **Response:** `{ user: { id, email, role, branchId } }` OR `{ mfa_required: true, mfaChallengeToken }`
    **DB:** `users`, `roles`
@@ -181,19 +190,27 @@ Standard CRUD / analytics pages. See Section 2 for API details.
 Safely parse/verify `refreshToken` cookie, DEL `refresh_token:<userId>:<jti>`, revoke current `accessToken` via `revoked_access:<jti>` (TTL 900s), and always clear `refreshToken` + `accessToken` cookies.  
 **Response:** `{ success: true }`
 
+### Auth — `GET /auth/mfa/status` _(JwtAuthGuard, SUPER_ADMIN only)_
+
+Enforces `user.role === 'SUPER_ADMIN'` (`403 Forbidden` otherwise). Returns `{ mfaEnabled: boolean, backupCodesRemaining: number }`.
+
 ### Auth — `POST /auth/mfa/setup` _(JwtAuthGuard, SUPER_ADMIN only)_
 
-Enforces `user.role === 'SUPER_ADMIN'` (non-SuperAdmin receives `403 Forbidden`). Generate TOTP secret (otplib) → save to `user.mfaPendingSecret` → return `{ secret, qrCodeDataUrl, backupCodes }`.
+Enforces `user.role === 'SUPER_ADMIN'` (non-SuperAdmin receives `403 Forbidden`). Generates RFC 6238 SHA1 Base32 secret (`digits=6, period=30`), canonical URI `otpauth://totp/NKC%20IMS:<email>?secret=<BASE32>&issuer=NKC%20IMS&algorithm=SHA1&digits=6&period=30`, and high-contrast PNG QR code (`qrCodeDataUrl`). Saves ONLY `user.mfaPendingSecret` (never enables MFA or overwrites active secret/backup codes until confirmed) → returns `{ qrCodeDataUrl, manualEntryKey, otpauthUrl }`.
 
 ### Auth — `POST /auth/mfa/confirm-setup` _(JwtAuthGuard, SUPER_ADMIN only)_
 
 **Rate:** 5 req/min per IP (prod). Enforces `user.role === 'SUPER_ADMIN'` (non-SuperAdmin receives `403 Forbidden`). Redis counter `mfa_attempts:<userId>` — max 5 in 15 min → security alert.  
-Verify 6-digit TOTP against `user.mfaPendingSecret` with 90s replay guard (`mfa_used_totp:<userId>:<token>`), promote to `mfaSecret`, and clear `mfaPendingSecret`.
+Verifies 6-digit TOTP against `user.mfaPendingSecret` (`epochTolerance: 30` / ±1 step) with 90s replay guard (`mfa_used_totp:<userId>:<token>`), generates and hashes 10 recovery backup codes, promotes `mfaPendingSecret` to `mfaSecret`, sets `mfaEnabled: true`, clears `mfaPendingSecret`, and returns `{ success: true, backupCodes }`.
+
+### Auth — `POST /auth/mfa/disable` _(JwtAuthGuard, SUPER_ADMIN only)_
+
+**Rate:** 5 req/min per IP (prod). Enforces `user.role === 'SUPER_ADMIN'` (`403 Forbidden` otherwise). Request: `{ password, token }` (current password + current 6-digit TOTP or backup code). Atomically clears `mfaEnabled = false`, `mfaSecret = null`, `mfaPendingSecret = null`, `backupCodes = []`, writes an `AuditLog` entry (`MFA_DISABLED`), and returns `{ success: true }`.
 
 ### Auth — `POST /auth/mfa/verify` _(SUPER_ADMIN only)_
 
 **Rate:** 5 req/min per IP (prod). Enforces `user.role.name === 'SUPER_ADMIN'` (non-SuperAdmin receives `403 Forbidden`). Redis counter `mfa_attempts:<userId>` — max 5 in 15 min → security alert.  
-Resolve `userId` from `mfa_challenge:<mfaChallengeToken>`, verify `user.isActive`, verify TOTP against `mfaSecret` (with 90s replay guard `mfa_used_totp`) or consume backup code inside a `SELECT ... FOR UPDATE` transaction, consume challenge token, atomically update `users.last_login_at = now()`, set HttpOnly cookies, and return `{ success: true, user }`.
+Resolve `userId` from `mfa_challenge:<mfaChallengeToken>`, verify `user.isActive` and `user.mfaEnabled`, verify TOTP against `mfaSecret` (`epochTolerance: 30`, with 90s replay guard `mfa_used_totp`) or consume backup code inside a `SELECT ... FOR UPDATE` transaction, consume challenge token, atomically update `users.last_login_at = now()`, set HttpOnly cookies, and return `{ success: true, user }`.
 
 ### Auth — `POST /auth/forgot-password`
 
@@ -214,14 +231,14 @@ Verify current password. HIBP check. Update hash and revoke all user sessions (`
 ### Students — `POST /students`
 
 **Permission:** `Create` on `Student`  
-**Request:** `CreateStudentDto` — firstName, lastName, dob, gender, bloodGroup?, branchId? (SUPER_ADMIN only), photoUrl?, address?, email?, phone?, aadharNumber?, admissionDate?, previousSchool?, isHosteler, discountPercent, paymentType (LUMP_SUM|INSTALLMENT), batchId, feeStructureIds[], leadId?, guardians[]  
+**Request:** `BackendCreateStudentDto` — trimmed `firstName`, `lastName`, `dob`, `gender`, `bloodGroup?`, `branchId?` (SUPER_ADMIN only), `courseId` (required UUID), `sessionId` (required UUID), `photoUrl?`, `address?`, `email?`, `phone?`, `aadharNumber?`, `admissionDate?`, `previousSchool?`, `isHosteler`, `discountPercent`, `paymentType (LUMP_SUM|INSTALLMENT)`, `batchId`, `feeStructureIds[]`, `leadId?`, `guardians[]`  
 **Logic:**
 
 1. Branch isolation: non-SUPER_ADMIN forces `branchId = user.branchId`
 2. Redis atomic incr `seq:student:<branchId>` → enrollment number `NKC-<branchPrefix4>-<year>-<seq4>`
-3. Fetch and validate batch; fetch branch
+3. Validate `batch`, `course`, `academicSession`, and `branch` exist within `activeBranchId` concurrently (`404 NotFoundException` if course/session belong to another branch)
 4. DB transaction (15s timeout):
-   - Create Student + nested Guardian.createMany + Enrollment (status: ACTIVE)
+   - Create Student (`courseId`, `sessionId`) + nested Guardian.createMany + Enrollment (`sessionId`, status: ACTIVE)
    - For each feeStructureId: `discountedAmount = max(0, totalAmount - floor(totalAmount × discountPercent / 100))`
      - LUMP_SUM → 1 installment, due +15 days
      - INSTALLMENT → 2 installments: `floor(discounted/2)` due +1 month; `discounted - floor(discounted/2)` due +4 months
@@ -237,13 +254,13 @@ Verify current password. HIBP check. Update hash and revoke all user sessions (`
 ### Students — `GET /students`
 
 **Permission:** `Read` on `Student`  
-**Query params:** `search` (firstName/lastName/enrollmentNumber), `status`, `batchId`, `isHosteler`, `feeStatus` (OVERDUE|PENDING|PAID), `cursor`, `take` (default 100)  
-Always scoped to `branchId`; always `deletedAt: null`.
+**Query params:** `search` (firstName/lastName/enrollmentNumber), `status`, `batchId`, `courseId`, `sessionId`, `isHosteler`, `feeStatus` (OVERDUE|PENDING|PAID), `cursor`, `take` (default 100)  
+Always scoped to `branchId`; always `deletedAt: null`. Includes `course` and `session` summaries.
 **Response:** `{ data: Student[], meta: { hasMore: boolean, nextCursor: string | null } }`
 
 ### Students — `GET /students/:id`
 
-Includes guardians, enrollments+batch+course, documents, examResults+exam+subject, last 20 audit logs for entity.
+Includes `course`, `session`, guardians, enrollments+batch+course+session, documents, examResults+exam+subject, last 20 audit logs for entity.
 
 ### Students — `PATCH /students/:id`
 
@@ -297,11 +314,16 @@ Query: `?status`. Returns enrollment list with student name/photo — used by th
 ### Admissions — `POST /admissions/leads`
 
 **Permission:** `Create` on `Lead`  
-**Request:** `{ name, phone, email?, source?, status? }`
+**Request:** `{ name, phone, email?, source?, courseId, sessionId }` (both `courseId` and `sessionId` required and verified against active branch; trimmed strings & phone format enforced).
 
 ### Admissions — `GET /admissions/leads`
 
-**Query:** `?search`, `?status`. Branch-scoped. Includes `assignedCounselor` and `followUps`.
+**Query:** `?search`, `?status`, `?sessionId`, `?courseId`. Branch-scoped. Includes `course`, `session`, `assignedCounselor`, and `followUps`.
+
+### Admissions — `PATCH /admissions/leads/:id`
+
+**Permission:** `Update` on `Lead`  
+**Request:** Partial update `{ name?, phone?, email?, source?, courseId?, sessionId? }`, verifying cross-branch ownership of `courseId`/`sessionId`.
 
 ### Admissions — `PATCH /admissions/leads/:id/status`
 
@@ -326,21 +348,21 @@ Invalid transition → `BadRequestException 400`.
 
 ### Admissions — `POST /admissions/leads/:id/convert`
 
-Reads lead data → creates Student (partial auto-population) → sets lead status `CONVERTED` → audit log.
+Reads lead data → creates Student (forwarding/validating `courseId` and `sessionId` onto Student) → sets lead status `CONVERTED` → audit log.
 
 ---
 
 ### Fees — `GET /fees/structures` + `POST /fees/structures`
 
-Get/create non-archived fee structures for branch.
+Get/create non-archived fee structures for branch. `GET` supports `?sessionId=`; `POST` requires `sessionId` (validated in active branch) and trimmed `name`.
 
 ### Fees — `GET /fees`
 
-Branch fee ledger: students + their installments. Limit 100, ordered by `createdAt desc`.
+Branch fee ledger: students (with `course` and `session`) + their installments. Supports `?sessionId=`. Limit 100, ordered by `createdAt desc`.
 
 ### Fees — `GET /fees/student/:studentId`
 
-Student ledger with `feeInstallments` (+ feeStructure) and `paymentTransactions` (+ receipt).
+Student ledger with `course`, `session`, `feeInstallments` (+ feeStructure), and `paymentTransactions` (+ receipt).
 
 ### Fees — `POST /fees/student/:studentId/installments/:installmentId/pay`
 
@@ -398,12 +420,12 @@ Returns timetable sessions for the requesting user (teacher's daily schedule for
 ### Exams — `POST /exams`
 
 **Permission:** `Create` on `Exam`  
-**Request:** `{ name, batchId, examDate, totalMarks, invigilatorId?, subjects: [{ name, maxMarks, passingMarks }] }`  
-Creates Exam + nested ExamSubject records. Status defaults to `SCHEDULED`.
+**Request:** `{ name, batchId, sessionId?, examDate, totalMarks, invigilatorId?, subjects: [{ name, maxMarks, passingMarks }] }`  
+Verifies `batch` belongs to `branchId`; defaults `sessionId` to `batch.sessionId` if omitted (`400 BadRequest` if neither exists; `404 NotFound` if session belongs to another branch). Creates Exam + nested ExamSubject records with Status `SCHEDULED`.
 
 ### Exams — `GET /exams`, `GET /exams/:examId`
 
-List or get single exam with subjects + results.
+List or get single exam with `batch`, `subjects`, and `session`. `GET /exams` supports `?sessionId=` filter.
 
 ### Exams — `POST /exams/:examId/marks` — Bulk Mark Entry
 
@@ -498,13 +520,20 @@ No policy check. SUPER_ADMIN: all branches. Others: only their own branch. Cache
 
 ### Branches — `POST`, `GET /:id`, `PATCH /:id`, `DELETE /:id`
 
-Standard CRUD. Creation/mutation requires `Manage` on `Branch`.
+Standard CRUD with strict trimmed string validation. Creation/mutation requires `Manage` on `Branch`; `POST /branches` transactionally auto-provisions the default `'2026-27'` (`isCurrent: true`) `AcademicSession` for the new branch.
 
 ---
 
-### Operations — `GET /operations/batches`
+### Operations — Academic Sessions (`/operations/sessions`)
 
-Requires active branch (`@ActiveBranch()`). Returns batches for the active branch sorted in standard order (`7th`–`12th`, `NEET`, `JEE`). Auto-initialization is available via `POST /operations/batches/init`. Auto-creates missing standard batches for the branch and a default "General" course if none exists.
+- `GET /operations/sessions` — Lists branch academic sessions (`?activeOnly=true` optional filter), ordered by current, startDate desc.
+- `POST /operations/sessions` — Creates a session `{ name, startDate, endDate, isCurrent?, isActive? }`; enforces unique `(branchId, name)` and `startDate < endDate`. Marking `isCurrent: true` transactionally clears `isCurrent` on other sessions in the branch.
+- `PATCH /operations/sessions/:id` — Updates dates/name/flags with transactional `isCurrent` switching.
+- `DELETE /operations/sessions/:id` — Deletes unused session; refuses with `409 Conflict` if referenced by students, batches, enrollments, exams, leads, fee structures, or fee invoices.
+
+### Operations — `GET /operations/batches`, `POST /operations/batches`, `PUT /operations/batches/:id`
+
+Requires active branch (`@ActiveBranch()`). `GET` supports `?sessionId=` filter and returns `session` summaries, sorted in standard order (`7th`–`12th`, `NEET`, `JEE`). `POST /operations/batches` requires both `courseId` and `sessionId` belonging to the active branch (`startDate < endDate`). Auto-initialization via `POST /operations/batches/init` attaches missing standard batches to the branch's current `AcademicSession` and default `"General"` course.
 
 ### Operations — Rooms
 
@@ -522,8 +551,8 @@ Requires active branch (`@ActiveBranch()`). Returns batches for the active branc
 
 ### Operations — ID Cards
 
-`GET /operations/id-cards/student/:studentId` — PDFKit single card → streamed as `application/pdf`.  
-`GET /operations/id-cards/batch/:batchId` — PDFKit multi-page PDF for all batch students → streamed.
+`GET /operations/id-cards/student/:studentId` — PDFKit single card (includes Course, Batch, and Academic Session) → streamed as `application/pdf`.  
+`GET /operations/id-cards/batch/:batchId` — PDFKit multi-page PDF for active non-deleted batch students (includes Course, Batch, and Academic Session) → streamed.
 
 ---
 
@@ -578,7 +607,7 @@ Standard user management. Create forces `branchId = req.user.branchId`. Toggle a
 
 ### Reports — `POST /reports/export`
 
-Queues a BullMQ `data-export` job. Requests are validated via `ZodValidationPipe(TriggerExportSchema)` to enforce `type` is one of `students`, `leads`, or `feeInvoices`. The handler enqueues jobs with validated `type`, authoritative active `branchId` (from request context), and `userId`. The background `DataExportProcessor` validates `branchId` (UUID format), executes within `tenantAls.run({ branchId, bypassRls: false })` across all paginated batch queries, streams rows to S3, and ensures stream cleanup and error notification on failure. All BullMQ queues (`data-export`, `attendance-alerts`, `fee-reminders`, `report-generation`) are configured with standardized default job options: `attempts: 3`, exponential backoff (`delay: 1000`), completed pruning (`count: 1000, age: 86400`), and 7-day failed-job retention (`removeOnFail: { count: 5000, age: 604800 }`). Connection settings enforce `maxRetriesPerRequest: null`. Notification processors (`fee-reminders`, `attendance-alerts`) execute within `tenantAls.run({ branchId, bypassRls: false })`, verify delivery before marking `DELIVERED`, and dedup already-delivered recipients on retry to avoid duplicate external messages.
+Queues a BullMQ `data-export` job. Requests are validated via `ZodValidationPipe(TriggerExportSchema)` to enforce `type` is one of `students`, `leads`, or `feeInvoices`. The background `DataExportProcessor` validates `branchId` (UUID format), executes within `tenantAls.run({ branchId, bypassRls: false })` across all paginated batch queries (including resolved `course` and `academicSession` columns across `students`, `leads`, and `feeInvoices` CSV rows), streams CSV rows to S3 with formula-injection sanitization, and ensures stream cleanup and error notification on failure. All BullMQ queues (`data-export`, `attendance-alerts`, `fee-reminders`, `report-generation`) are configured with standardized default job options: `attempts: 3`, exponential backoff (`delay: 1000`), completed pruning (`count: 1000, age: 86400`), and 7-day failed-job retention (`removeOnFail: { count: 5000, age: 604800 }`). Connection settings enforce `maxRetriesPerRequest: null`. Notification processors (`fee-reminders`, `attendance-alerts`) execute within `tenantAls.run({ branchId, bypassRls: false })`, verify delivery before marking `DELIVERED`, and dedup already-delivered recipients on retry to avoid duplicate external messages.
 
 ---
 

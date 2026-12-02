@@ -5,14 +5,17 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUUID,
   MaxLength,
   Min,
 } from 'class-validator';
 import { PaymentMethod } from '@prisma/client';
+import { EmptyToUndefined, TrimString } from '../../../common/dto/trim.decorator';
 
 export class CreateFeeStructureDto {
+  @TrimString()
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty({ message: 'Fee structure name cannot be empty or whitespace' })
   @MaxLength(150)
   name!: string;
 
@@ -20,6 +23,9 @@ export class CreateFeeStructureDto {
   @IsInt()
   @Min(1)
   totalAmount!: number;
+
+  @IsUUID('4', { message: 'Valid Academic Session (sessionId) is required' })
+  sessionId!: string;
 }
 
 export class ProcessPaymentDto {
@@ -32,6 +38,7 @@ export class ProcessPaymentDto {
   paymentMethod!: PaymentMethod;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsString()
   @MaxLength(100)
   referenceNumber?: string;

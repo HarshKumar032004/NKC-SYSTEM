@@ -284,5 +284,53 @@ describe('DataExportProcessor (Tenant Isolation & Safety)', () => {
       deletedAt: null,
     });
     assert.ok(capturedFeeSelect?.invoiceNo);
+    assert.ok(capturedFeeSelect?.session);
+    assert.ok(capturedFeeSelect?.student);
+  });
+
+  it('includes Course and Academic Session columns cleanly in student/lead/feeInvoice CSV outputs', async () => {
+    let uploadedCsv = '';
+    const mockPrisma: any = {
+      student: {
+        findMany: async (query: any) =>
+          query?.cursor
+            ? []
+            : [
+                {
+                  id: 's1',
+                  enrollmentNumber: 'NKC-001',
+                  firstName: 'Aarav',
+                  lastName: 'Sharma',
+                  course: { name: 'JEE Main' },
+                  session: { name: '2026-27' },
+                },
+              ],
+      },
+    };
+
+    const mockS3Client: any = {
+      send: async (cmd: any) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of cmd.input.Body) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        }
+        uploadedCsv = Buffer.concat(chunks).toString('utf8');
+        return { ETag: 'ok' };
+      },
+    };
+
+    const processor = new DataExportProcessor(
+      mockPrisma,
+      { emitInAppNotification: () => {} } as any,
+      mockS3Client,
+      { get: () => 'test-bucket' } as any,
+    );
+
+    await processor.process(
+      createMockJob('job-csv-columns', { branchId: branchA, userId, type: 'students' }),
+    );
+
+    assert.ok(uploadedCsv.includes('course,academicSession'), 'CSV header must include course and academicSession');
+    assert.ok(uploadedCsv.includes('JEE Main,2026-27'), 'CSV body must include course and session values');
   });
 });

@@ -1,4 +1,4 @@
-import { Controller, Post, Get, Body, Param, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { ExamsService } from './exams.service';
 import { CreateExamDto, BulkMarksDto } from './dto/exams.dto';
@@ -6,6 +6,8 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
 import { CheckPolicies } from '../../casl/check-policies.decorator';
 import { Action } from '../../casl/action.enum';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Controller('exams')
 @UseGuards(JwtAuthGuard, PoliciesGuard)
@@ -20,13 +22,20 @@ export class ExamsController {
 
   @Get()
   @CheckPolicies((ability) => ability.can(Action.Read, 'Exam'))
-  listExams(@ActiveBranch() branchId: string) {
-    return this.examsService.listExams(branchId);
+  listExams(
+    @ActiveBranch() branchId: string,
+    @Query('sessionId') sessionId?: string,
+  ) {
+    const trimmedSessionId = sessionId?.trim();
+    if (trimmedSessionId && !UUID_REGEX.test(trimmedSessionId)) {
+      throw new BadRequestException('Invalid sessionId filter format; expected UUID');
+    }
+    return this.examsService.listExams(branchId, trimmedSessionId || undefined);
   }
 
   @Get(':examId')
   @CheckPolicies((ability) => ability.can(Action.Read, 'Exam'))
-  getExam(@Param('examId') examId: string, @ActiveBranch() branchId: string) {
+  getExam(@Param('examId', new ParseUUIDPipe()) examId: string, @ActiveBranch() branchId: string) {
     return this.examsService.getExam(branchId, examId);
   }
 

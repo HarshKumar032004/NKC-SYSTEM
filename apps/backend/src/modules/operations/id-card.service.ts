@@ -45,30 +45,49 @@ export class IdCardService {
 
     // Student Info
     doc.fillColor('#000000');
-    doc.fontSize(14).font('Helvetica-Bold').text(`${student.firstName} ${student.lastName}`, x, y + 200, {
+    doc.fontSize(13).font('Helvetica-Bold').text(`${student.firstName} ${student.lastName}`, x, y + 195, {
       width: cardWidth,
       align: 'center',
     });
 
-    doc.fontSize(10).font('Helvetica').text(`ID: ${student.enrollmentNumber}`, x, y + 225, {
+    doc.fontSize(9.5).font('Helvetica').text(`ID: ${student.enrollmentNumber}`, x, y + 215, {
+      width: cardWidth,
+      align: 'center',
+    });
+
+    const courseName =
+      student.course?.name ||
+      student.enrollments?.[0]?.batch?.course?.name ||
+      'N/A';
+    doc.text(`Course: ${courseName}`, x, y + 231, {
       width: cardWidth,
       align: 'center',
     });
 
     const batchName = student.enrollments?.[0]?.batch?.name || 'N/A';
-    doc.text(`Batch: ${batchName}`, x, y + 245, {
+    doc.text(`Batch: ${batchName}`, x, y + 247, {
+      width: cardWidth,
+      align: 'center',
+    });
+
+    const sessionName =
+      student.session?.name ||
+      student.enrollments?.[0]?.session?.name ||
+      student.enrollments?.[0]?.batch?.session?.name ||
+      'N/A';
+    doc.text(`Session: ${sessionName}`, x, y + 263, {
       width: cardWidth,
       align: 'center',
     });
 
     const dobString = student.dob ? new Date(student.dob).toLocaleDateString() : 'N/A';
-    doc.text(`DOB: ${dobString}`, x, y + 265, {
+    doc.text(`DOB: ${dobString}`, x, y + 279, {
       width: cardWidth,
       align: 'center',
     });
-    
+
     if (student.bloodGroup) {
-      doc.text(`Blood Group: ${student.bloodGroup}`, x, y + 285, {
+      doc.text(`Blood Group: ${student.bloodGroup}`, x, y + 295, {
         width: cardWidth,
         align: 'center',
       });
@@ -90,8 +109,18 @@ export class IdCardService {
     const student = await this.prisma.student.findFirst({
       where: { id: studentId, branchId, deletedAt: null },
       include: {
+        course: { select: { id: true, name: true } },
+        session: { select: { id: true, name: true } },
         enrollments: {
-          include: { batch: true },
+          include: {
+            session: { select: { id: true, name: true } },
+            batch: {
+              include: {
+                course: { select: { id: true, name: true } },
+                session: { select: { id: true, name: true } },
+              },
+            },
+          },
           where: { status: 'ACTIVE' },
           take: 1
         }
@@ -133,13 +162,24 @@ export class IdCardService {
     const students = await this.prisma.student.findMany({
       where: {
         branchId,
+        deletedAt: null,
         enrollments: {
           some: { batchId, status: 'ACTIVE' }
         }
       },
       include: {
+        course: { select: { id: true, name: true } },
+        session: { select: { id: true, name: true } },
         enrollments: {
-          include: { batch: true },
+          include: {
+            session: { select: { id: true, name: true } },
+            batch: {
+              include: {
+                course: { select: { id: true, name: true } },
+                session: { select: { id: true, name: true } },
+              },
+            },
+          },
           where: { batchId, status: 'ACTIVE' },
           take: 1
         }

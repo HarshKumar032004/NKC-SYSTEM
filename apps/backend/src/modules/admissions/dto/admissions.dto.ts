@@ -1,27 +1,88 @@
-import { IsString, IsOptional, IsEmail, IsEnum, MaxLength, IsPhoneNumber, IsNotEmpty } from 'class-validator';
+import {
+  IsDate,
+  IsEmail,
+  IsEnum,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  MaxLength,
+} from 'class-validator';
+import { Type } from 'class-transformer';
 import { LeadStatus, Gender } from '@prisma/client';
+import { EmptyToUndefined, TrimString } from '../../../common/dto/trim.decorator';
+
+const PHONE_REGEX = /^[0-9+\-()\s]{7,20}$/;
 
 export class CreateLeadDto {
+  @TrimString()
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty({ message: 'Lead name cannot be empty or whitespace' })
   @MaxLength(100)
   name!: string;
 
+  @TrimString()
   @IsString()
-  @IsNotEmpty()
-  @MaxLength(15)
-  // Optionally use @IsPhoneNumber() if a specific locale is guaranteed, else IsString + Regex is safer
+  @IsNotEmpty({ message: 'Phone number is required' })
+  @Matches(PHONE_REGEX, { message: 'Phone number must be 7-20 digits or valid phone characters' })
+  @MaxLength(20)
   phone!: string;
 
   @IsOptional()
-  @IsEmail()
+  @EmptyToUndefined()
+  @IsEmail({}, { message: 'Please provide a valid email address' })
   @MaxLength(100)
   email?: string;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsString()
   @MaxLength(50)
   source?: string;
+
+  @IsUUID('4', { message: 'Valid Course (courseId) is required' })
+  courseId!: string;
+
+  @IsUUID('4', { message: 'Valid Academic Session (sessionId) is required' })
+  sessionId!: string;
+}
+
+export class UpdateLeadDto {
+  @IsOptional()
+  @TrimString()
+  @IsString()
+  @IsNotEmpty({ message: 'Lead name cannot be empty or whitespace' })
+  @MaxLength(100)
+  name?: string;
+
+  @IsOptional()
+  @TrimString()
+  @IsString()
+  @IsNotEmpty({ message: 'Phone number cannot be empty or whitespace' })
+  @Matches(PHONE_REGEX, { message: 'Phone number must be 7-20 digits or valid phone characters' })
+  @MaxLength(20)
+  phone?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsEmail({}, { message: 'Please provide a valid email address' })
+  @MaxLength(100)
+  email?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsString()
+  @MaxLength(50)
+  source?: string;
+
+  @IsOptional()
+  @IsUUID('4', { message: 'Invalid Course (courseId) format' })
+  courseId?: string;
+
+  @IsOptional()
+  @IsUUID('4', { message: 'Invalid Academic Session (sessionId) format' })
+  sessionId?: string;
 }
 
 export class UpdateLeadStatusDto {
@@ -30,48 +91,67 @@ export class UpdateLeadStatusDto {
 }
 
 export class LogFollowUpDto {
+  @TrimString()
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty({ message: 'Contact method cannot be empty or whitespace' })
   contactMethod!: string;
 
+  @TrimString()
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty({ message: 'Follow-up notes cannot be empty or whitespace' })
   @MaxLength(500)
   notes!: string;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsString()
   outcome?: string;
 
   @IsOptional()
+  @Type(() => Date)
+  @IsDate()
   nextFollowUpDate?: Date;
 }
 
 export class ConvertLeadDto {
+  @TrimString()
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty({ message: 'Date of birth is required' })
   dob!: string;
 
   @IsEnum(Gender)
   gender!: Gender;
 
+  @TrimString()
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty({ message: 'Parent name cannot be empty or whitespace' })
   @MaxLength(100)
   parentName!: string;
 
+  @TrimString()
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty({ message: 'Parent relationship cannot be empty or whitespace' })
   @MaxLength(50)
   parentRelationship!: string;
 
   @IsOptional()
-  @IsEmail()
+  @EmptyToUndefined()
+  @IsEmail({}, { message: 'Please provide a valid parent email address' })
   @MaxLength(100)
   parentEmail?: string;
 
+  @TrimString()
   @IsString()
-  @IsNotEmpty()
-  @MaxLength(15)
+  @IsNotEmpty({ message: 'Parent phone number is required' })
+  @Matches(PHONE_REGEX, { message: 'Parent phone must be 7-20 digits or valid phone characters' })
+  @MaxLength(20)
   parentPhone!: string;
+
+  @IsOptional()
+  @IsUUID('4', { message: 'Invalid Course (courseId) format' })
+  courseId?: string;
+
+  @IsOptional()
+  @IsUUID('4', { message: 'Invalid Academic Session (sessionId) format' })
+  sessionId?: string;
 }

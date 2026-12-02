@@ -1,4 +1,16 @@
-import { Controller, Get, Post, Body, Patch, Param, UseGuards, Req, UsePipes, ValidationPipe, Query } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { AdmissionsService } from './admissions.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -6,11 +18,18 @@ import { PoliciesGuard } from '../../casl/policies.guard';
 import { CheckPolicies } from '../../casl/check-policies.decorator';
 import { Action } from '../../casl/action.enum';
 import { LeadStatus } from '@prisma/client';
-import { CreateLeadDto, UpdateLeadStatusDto, LogFollowUpDto, ConvertLeadDto } from './dto/admissions.dto';
+import {
+  ConvertLeadDto,
+  CreateLeadDto,
+  LogFollowUpDto,
+  UpdateLeadDto,
+  UpdateLeadStatusDto,
+} from './dto/admissions.dto';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Controller('admissions/leads')
 @UseGuards(JwtAuthGuard, PoliciesGuard)
-@UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
 export class AdmissionsController {
   constructor(private readonly admissionsService: AdmissionsService) {}
 
@@ -23,20 +42,46 @@ export class AdmissionsController {
   @Get()
   @CheckPolicies((ability) => ability.can(Action.Read, 'Lead'))
   getLeads(
-    @Query('search') search: string,
-    @Query('status') status: LeadStatus,
-    @ActiveBranch() branchId: string
+    @Query('search') search: string | undefined,
+    @Query('status') status: LeadStatus | undefined,
+    @Query('sessionId') sessionId: string | undefined,
+    @Query('courseId') courseId: string | undefined,
+    @ActiveBranch() branchId: string,
   ) {
-    return this.admissionsService.getLeads(branchId, { search, status });
+    const trimmedSessionId = sessionId?.trim();
+    const trimmedCourseId = courseId?.trim();
+    if (trimmedSessionId && !UUID_REGEX.test(trimmedSessionId)) {
+      throw new BadRequestException('Invalid sessionId filter format; expected UUID');
+    }
+    if (trimmedCourseId && !UUID_REGEX.test(trimmedCourseId)) {
+      throw new BadRequestException('Invalid courseId filter format; expected UUID');
+    }
+
+    return this.admissionsService.getLeads(branchId, {
+      search: search?.trim() || undefined,
+      status,
+      sessionId: trimmedSessionId || undefined,
+      courseId: trimmedCourseId || undefined,
+    });
+  }
+
+  @Patch(':id')
+  @CheckPolicies((ability) => ability.can(Action.Update, 'Lead'))
+  updateLead(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: UpdateLeadDto,
+    @ActiveBranch() branchId: string,
+  ) {
+    return this.admissionsService.updateLead(id, branchId, body);
   }
 
   @Patch(':id/status')
   @CheckPolicies((ability) => ability.can(Action.Update, 'Lead'))
   updateStatus(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: UpdateLeadStatusDto,
     @Req() req: any,
-    @ActiveBranch() branchId: string
+    @ActiveBranch() branchId: string,
   ) {
     return this.admissionsService.updateLeadStatus(id, body.status, req.user, branchId);
   }
@@ -44,10 +89,10 @@ export class AdmissionsController {
   @Post(':id/follow-up')
   @CheckPolicies((ability) => ability.can(Action.Update, 'Lead'))
   logFollowUp(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: LogFollowUpDto,
     @Req() req: any,
-    @ActiveBranch() branchId: string
+    @ActiveBranch() branchId: string,
   ) {
     return this.admissionsService.logFollowUp(id, body, req.user, branchId);
   }
@@ -55,10 +100,10 @@ export class AdmissionsController {
   @Post(':id/convert')
   @CheckPolicies((ability) => ability.can(Action.Update, 'Lead'))
   convertLead(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: ConvertLeadDto,
     @Req() req: any,
-    @ActiveBranch() branchId: string
+    @ActiveBranch() branchId: string,
   ) {
     const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
     return this.admissionsService.convertLeadToStudent(id, body, req.user, auditContext, branchId);

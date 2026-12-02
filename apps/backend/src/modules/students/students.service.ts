@@ -5,14 +5,20 @@ import { Queue } from 'bullmq';
 import { PrismaService } from '../../prisma/prisma.service';
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { CreateStudentDto, UpdateStudentDto, StudentFilterQueryDto, TransferBatchDto, UpdateStudentStatusDto } from '@nkc/shared-types';
+import { TransferBatchDto, UpdateStudentStatusDto } from '@nkc/shared-types';
 import { User, AuditAction, PaymentType, Prisma } from '@prisma/client';
 import { STORAGE_CLIENT } from '../storage/storage.module';
 import { Redis } from 'ioredis';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { maskPii } from '../../utils/mask-pii.util';
 import * as crypto from 'crypto';
-import { ALLOWED_UPLOAD_MIMES, MAX_UPLOAD_SIZE_BYTES } from './dto/students.dto';
+import {
+  ALLOWED_UPLOAD_MIMES,
+  BackendCreateStudentDto,
+  BackendStudentFilterQueryDto,
+  BackendUpdateStudentDto,
+  MAX_UPLOAD_SIZE_BYTES,
+} from './dto/students.dto';
 
 /**
  * Clamps date addition across month boundaries so that days exceeding the target month's
@@ -105,8 +111,8 @@ export class StudentsService {
     });
   }
 
-  async createStudent(dto: CreateStudentDto, activeBranchId: string, user: User, auditContext?: { ip?: string; userAgent?: string }) {
-    // 1. Resolve enrollment sequence, batch validity, and branch existence concurrently
+  async createStudent(dto: BackendCreateStudentDto, activeBranchId: string, user: User, auditContext?: { ip?: string; userAgent?: string }) {
+    // 1. Resolve enrollment sequence, batch, course, session, and branch validity concurrently
     const seqKey = `seq:student:${activeBranchId}`;
     const resolveSequence = async () => {
       let seq = await this.redis.incr(seqKey);
@@ -118,10 +124,18 @@ export class StudentsService {
       return seq;
     };
 
-    const [seqNumber, batch, branch] = await Promise.all([
+    const [seqNumber, batch, course, academicSession, branch] = await Promise.all([
       resolveSequence(),
       this.prisma.batch.findFirst({
         where: { id: dto.batchId, branchId: activeBranchId },
+        select: { id: true, sessionId: true },
+      }),
+      this.prisma.course.findFirst({
+        where: { id: dto.courseId, branchId: activeBranchId },
+        select: { id: true },
+      }),
+      this.prisma.academicSession.findFirst({
+        where: { id: dto.sessionId, branchId: activeBranchId },
         select: { id: true },
       }),
       this.prisma.branch.findUnique({
@@ -131,9 +145,11 @@ export class StudentsService {
     ]);
 
     if (!batch) throw new BadRequestException('Invalid batch ID');
+    if (!course) throw new NotFoundException('Selected course does not exist in this branch');
+    if (!academicSession) throw new NotFoundException('Selected academic session does not exist in this branch');
     if (!branch) throw new BadRequestException('Branch not found');
 
-    const enrollmentNumber = `NKC-${user.branchId.substring(0, 4)}-${new Date().getFullYear()}-${seqNumber.toString().padStart(4, '0')}`;
+    const enrollmentNumber = `NKC-${activeBranchId.substring(0, 4)}-${new Date().getFullYear()}-${seqNumber.toString().padStart(4, '0')}`;
 
 
 
@@ -147,6 +163,8 @@ export class StudentsService {
           gender: dto.gender,
           bloodGroup: dto.bloodGroup,
           branchId: activeBranchId, // Enforced tenant isolation
+          courseId: dto.courseId,
+          sessionId: dto.sessionId,
           photoUrl: dto.photoUrl || null,
           address: dto.address || null,
           email: dto.email || null,
@@ -170,11 +188,17 @@ export class StudentsService {
           enrollments: {
             create: {
               batchId: dto.batchId,
+              sessionId: dto.sessionId,
               status: 'ACTIVE',
             },
           },
         },
-        include: { guardians: true, enrollments: true },
+        include: {
+          guardians: true,
+          enrollments: true,
+          course: { select: { id: true, name: true, code: true } },
+          session: { select: { id: true, name: true, isCurrent: true } },
+        },
       });
 
       // Create Fee Installments based on selected fee structures
@@ -224,7 +248,7 @@ export class StudentsService {
       }
 
       if (dto.isHosteler) {
-        await this.ensureBoardingInstallments(tx, student.id, activeBranchId, dto.paymentType);
+        await this.ensureBoardingInstallments(tx, student.id, activeBranchId, dto.paymentType, dto.sessionId);
       }
 
       if (dto.leadId) {
@@ -259,7 +283,7 @@ export class StudentsService {
     return createdStudent;
   }
 
-  async findAll(query: StudentFilterQueryDto, activeBranchId: string) {
+  async findAll(query: BackendStudentFilterQueryDto, activeBranchId: string) {
     const where: any = {
       branchId: activeBranchId,
       deletedAt: null,
@@ -267,6 +291,14 @@ export class StudentsService {
 
     if (query.status) {
       where.status = query.status;
+    }
+
+    if (query.sessionId) {
+      where.sessionId = query.sessionId;
+    }
+
+    if (query.courseId) {
+      where.courseId = query.courseId;
     }
 
     if (query.search) {
@@ -313,13 +345,18 @@ export class StudentsService {
         enrollmentNumber: true,
         phone: true,
         status: true,
+        courseId: true,
+        sessionId: true,
         createdAt: true,
-        enrollments: { 
-          select: { 
-            id: true, 
+        course: { select: { id: true, name: true, code: true } },
+        session: { select: { id: true, name: true, isCurrent: true } },
+        enrollments: {
+          select: {
+            id: true,
             status: true,
-            batch: { select: { id: true, name: true } } 
-          } 
+            sessionId: true,
+            batch: { select: { id: true, name: true } },
+          },
         },
       },
     });
@@ -342,6 +379,8 @@ export class StudentsService {
       this.prisma.student.findFirst({
         where: { id, branchId: activeBranchId, deletedAt: null },
         include: {
+          course: { select: { id: true, name: true, code: true } },
+          session: { select: { id: true, name: true, isCurrent: true } },
           guardians: {
             select: {
               id: true,
@@ -355,6 +394,7 @@ export class StudentsService {
               batch: {
                 include: {
                   course: true,
+                  session: { select: { id: true, name: true, isCurrent: true } },
                 },
               },
             },
@@ -423,14 +463,34 @@ export class StudentsService {
     return shapedStudent;
   }
 
-  async update(id: string, dto: UpdateStudentDto, activeBranchId: string, user: User, auditContext?: { ip?: string; userAgent?: string }) {
-    const student = await this.prisma.student.findFirst({
-      where: { id, branchId: activeBranchId, deletedAt: null },
-      include: { guardians: true },
-    });
+  async update(id: string, dto: BackendUpdateStudentDto, activeBranchId: string, user: User, auditContext?: { ip?: string; userAgent?: string }) {
+    const [student, course, academicSession] = await Promise.all([
+      this.prisma.student.findFirst({
+        where: { id, branchId: activeBranchId, deletedAt: null },
+        include: { guardians: true },
+      }),
+      dto.courseId
+        ? this.prisma.course.findFirst({
+            where: { id: dto.courseId, branchId: activeBranchId },
+            select: { id: true },
+          })
+        : Promise.resolve({ id: 'skip' }),
+      dto.sessionId
+        ? this.prisma.academicSession.findFirst({
+            where: { id: dto.sessionId, branchId: activeBranchId },
+            select: { id: true },
+          })
+        : Promise.resolve({ id: 'skip' }),
+    ]);
 
     if (!student) {
       throw new NotFoundException(`Student not found in your branch`);
+    }
+    if (dto.courseId && !course) {
+      throw new NotFoundException('Selected course does not exist in this branch');
+    }
+    if (dto.sessionId && !academicSession) {
+      throw new NotFoundException('Selected academic session does not exist in this branch');
     }
 
     return await this.prisma.$transaction(async (tx) => {
@@ -441,6 +501,8 @@ export class StudentsService {
       delete dataToUpdate.enrollments;
       delete dataToUpdate.batchId;
       delete dataToUpdate.skills;
+      delete dataToUpdate.feeStructureIds;
+      delete dataToUpdate.leadId;
       
       if (incomingGuardians && Array.isArray(incomingGuardians)) {
         if (incomingGuardians.length === 0) {
@@ -515,14 +577,20 @@ export class StudentsService {
           tx,
           id,
           activeBranchId,
-          (dataToUpdate.paymentType || student.paymentType) as PaymentType
+          (dataToUpdate.paymentType || student.paymentType) as PaymentType,
+          dataToUpdate.sessionId ?? student.sessionId ?? undefined,
         );
       }
 
       const updatedStudent = await tx.student.update({
         where: { id },
         data: dataToUpdate,
-        include: { guardians: true, enrollments: true },
+        include: {
+          guardians: true,
+          enrollments: true,
+          course: { select: { id: true, name: true, code: true } },
+          session: { select: { id: true, name: true, isCurrent: true } },
+        },
       });
 
       await this.logAudit(tx, user.id, AuditAction.UPDATE, student.id, student, updatedStudent, auditContext);
@@ -545,7 +613,7 @@ export class StudentsService {
       }),
       this.prisma.batch.findUnique({
         where: { id: dto.targetBatchId },
-        select: { id: true, branchId: true, isActive: true },
+        select: { id: true, branchId: true, isActive: true, sessionId: true },
       }),
       this.prisma.enrollment.findUnique({
         where: {
@@ -588,6 +656,8 @@ export class StudentsService {
       throw new BadRequestException('Student has already completed this batch. Re-enrollment into a completed batch is not allowed.');
     }
 
+    const effectiveSessionId = targetBatch.sessionId ?? student.sessionId ?? null;
+
     return await this.prisma.$transaction(async (tx) => {
       // 1. Deactivate old active enrollment
       if (currentActiveEnrollment) {
@@ -607,6 +677,7 @@ export class StudentsService {
           data: {
             status: 'ACTIVE',
             deletedAt: null,
+            ...(existingTargetEnrollment.sessionId ? {} : { sessionId: effectiveSessionId }),
           },
         });
       } else {
@@ -615,6 +686,7 @@ export class StudentsService {
           data: {
             studentId,
             batchId: dto.targetBatchId,
+            sessionId: effectiveSessionId,
             status: 'ACTIVE',
             enrolledAt: new Date(),
           },
@@ -942,7 +1014,8 @@ export class StudentsService {
     tx: Prisma.TransactionClient,
     studentId: string,
     branchId: string,
-    paymentType: PaymentType
+    paymentType: PaymentType,
+    sessionId?: string,
   ): Promise<void> {
     // 1. Transaction-scoped PostgreSQL advisory lock serializes generation for this student
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${branchId}), hashtext(${`boarding_fees:${studentId}`}))::text`;
@@ -983,6 +1056,7 @@ export class StudentsService {
             name: comp.name,
             totalAmount: comp.amountPaise,
             isArchived: false,
+            ...(sessionId ? { sessionId } : {}),
           },
         });
       }

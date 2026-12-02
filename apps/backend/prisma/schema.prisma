@@ -194,6 +194,7 @@ model Branch {
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
   users                 User[]
+  academicSessions      AcademicSession[]
   students              Student[]
   courses               Course[]
   batches               Batch[]
@@ -216,6 +217,34 @@ model Branch {
   maintenanceExpenses   MaintenanceExpense[]
 
   @@map("branches")
+}
+
+// ─── Academic Session ─────────────────────────────────────────────────────────
+
+model AcademicSession {
+  id        String   @id @default(uuid()) @db.Uuid
+  branchId  String   @map("branch_id") @db.Uuid
+  name      String   @db.VarChar(50)
+  startDate DateTime @map("start_date") @db.Date
+  endDate   DateTime @map("end_date") @db.Date
+  isCurrent Boolean  @default(false) @map("is_current")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  branch        Branch         @relation(fields: [branchId], references: [id])
+  leads         Lead[]
+  batches       Batch[]
+  students      Student[]
+  enrollments   Enrollment[]
+  feeStructures FeeStructure[]
+  feeInvoices   FeeInvoice[]
+  exams         Exam[]
+
+  @@unique([branchId, name])
+  @@index([branchId, isCurrent])
+  @@index([branchId, isActive])
+  @@map("academic_sessions")
 }
 
 // ─── Role & Permission (RBAC) ─────────────────────────────────────────────────
@@ -266,6 +295,7 @@ model User {
   roleId       String    @map("role_id") @db.Uuid
   branchId     String    @map("branch_id") @db.Uuid
   isActive          Boolean   @default(true) @map("is_active")
+  mfaEnabled        Boolean   @default(false) @map("mfa_enabled")
   mfaSecret         String?   @map("mfa_secret") @db.Text
   mfaPendingSecret  String?   @map("mfa_pending_secret") @db.Text
   backupCodes       String[]  @map("backup_codes")
@@ -301,6 +331,8 @@ model Student {
   gender           Gender
   bloodGroup       BloodGroup?   @map("blood_group")
   branchId         String        @map("branch_id") @db.Uuid
+  courseId         String?       @map("course_id") @db.Uuid
+  sessionId        String?       @map("session_id") @db.Uuid
   status           StudentStatus @default(ENROLLED)
   photoUrl         String?       @map("photo_url") @db.Text
   address          String?       @db.Text
@@ -317,6 +349,8 @@ model Student {
   deletedAt        DateTime?     @map("deleted_at") @db.Timestamptz // soft delete
 
   branch              Branch               @relation(fields: [branchId], references: [id])
+  course              Course?              @relation(fields: [courseId], references: [id])
+  session             AcademicSession?     @relation(fields: [sessionId], references: [id])
   guardians           Guardian[]
   enrollments         Enrollment[]
   feeInvoices         FeeInvoice[]
@@ -331,6 +365,8 @@ model Student {
   @@index([branchId, status])
   @@index([branchId, deletedAt, createdAt])
   @@index([branchId, status, admissionDate])
+  @@index([branchId, sessionId])
+  @@index([branchId, courseId])
   @@map("students")
 }
 
@@ -385,8 +421,10 @@ model Course {
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
-  branch  Branch  @relation(fields: [branchId], references: [id])
-  batches Batch[]
+  branch   Branch    @relation(fields: [branchId], references: [id])
+  batches  Batch[]
+  leads    Lead[]
+  students Student[]
 
   @@unique([branchId, code])
   @@index([branchId, createdAt])
@@ -398,6 +436,7 @@ model Course {
 model Batch {
   id        String   @id @default(uuid()) @db.Uuid
   courseId  String   @map("course_id") @db.Uuid
+  sessionId String?  @map("session_id") @db.Uuid
   branchId  String   @map("branch_id") @db.Uuid
   name      String   @db.VarChar(100)
   capacity  Int      @default(60)
@@ -408,6 +447,7 @@ model Batch {
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
   course            Course             @relation(fields: [courseId], references: [id])
+  session           AcademicSession?   @relation(fields: [sessionId], references: [id])
   branch            Branch             @relation(fields: [branchId], references: [id])
   enrollments       Enrollment[]
   timetableSessions TimetableSession[]
@@ -416,6 +456,7 @@ model Batch {
 
   @@index([branchId, createdAt])
   @@index([branchId, isActive])
+  @@index([branchId, sessionId])
   @@map("batches")
 }
 
@@ -425,17 +466,21 @@ model Enrollment {
   id         String           @id @default(uuid()) @db.Uuid
   studentId  String           @map("student_id") @db.Uuid
   batchId    String           @map("batch_id") @db.Uuid
+  sessionId  String?          @map("session_id") @db.Uuid
   enrolledAt DateTime         @default(now()) @map("enrolled_at") @db.Timestamptz
   status     EnrollmentStatus @default(ACTIVE)
   deletedAt  DateTime?        @map("deleted_at") @db.Timestamptz // soft delete
 
-  student Student @relation(fields: [studentId], references: [id])
-  batch   Batch   @relation(fields: [batchId], references: [id])
+  student Student          @relation(fields: [studentId], references: [id])
+  batch   Batch            @relation(fields: [batchId], references: [id])
+  session AcademicSession? @relation(fields: [sessionId], references: [id])
 
   @@unique([studentId, batchId])
   @@index([batchId, status])
   @@index([studentId, status, deletedAt])
   @@index([batchId, status, deletedAt])
+  @@index([studentId, sessionId])
+  @@index([batchId, sessionId])
   @@map("enrollments")
 }
 
@@ -470,6 +515,7 @@ model Exam {
   id            String     @id @default(uuid()) @db.Uuid
   name          String     @db.VarChar(150)
   batchId       String     @map("batch_id") @db.Uuid
+  sessionId     String?    @map("session_id") @db.Uuid
   branchId      String     @map("branch_id") @db.Uuid
   examDate      DateTime   @map("exam_date") @db.Date
   totalMarks    Int        @map("total_marks") // sum of all subject maxMarks
@@ -478,15 +524,17 @@ model Exam {
   createdAt     DateTime   @default(now()) @map("created_at") @db.Timestamptz
   updatedAt     DateTime   @updatedAt @map("updated_at") @db.Timestamptz
 
-  batch       Batch           @relation(fields: [batchId], references: [id])
-  branch      Branch          @relation(fields: [branchId], references: [id])
-  invigilator TeacherProfile? @relation("ExamInvigilator", fields: [invigilatorId], references: [id])
+  batch       Batch            @relation(fields: [batchId], references: [id])
+  session     AcademicSession? @relation(fields: [sessionId], references: [id])
+  branch      Branch           @relation(fields: [branchId], references: [id])
+  invigilator TeacherProfile?  @relation("ExamInvigilator", fields: [invigilatorId], references: [id])
   subjects    ExamSubject[]
   results     ExamResult[]
 
   @@index([batchId, status])
   @@index([branchId, examDate])
   @@index([branchId, status, examDate])
+  @@index([branchId, sessionId])
   @@map("exams")
 }
 
@@ -542,6 +590,7 @@ model GradeScale {
 model FeeInvoice {
   id          String    @id @default(uuid()) @db.Uuid
   studentId   String    @map("student_id") @db.Uuid
+  sessionId   String?   @map("session_id") @db.Uuid
   invoiceNo   String    @unique @map("invoice_no") @db.VarChar(50)
   amount      Decimal   @db.Decimal(10, 2)
   status      FeeStatus @default(PENDING)
@@ -553,12 +602,14 @@ model FeeInvoice {
   updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz
   deletedAt   DateTime? @map("deleted_at") @db.Timestamptz // soft delete
 
-  student Student @relation(fields: [studentId], references: [id])
+  student Student          @relation(fields: [studentId], references: [id])
+  session AcademicSession? @relation(fields: [sessionId], references: [id])
 
   @@index([studentId, createdAt])
   @@index([studentId, status])
   @@index([status, paidDate])
   @@index([status, amount])
+  @@index([sessionId])
   @@map("fee_invoices")
 }
 
@@ -610,6 +661,8 @@ model AuditLog {
 model Lead {
   id                  String     @id @default(uuid()) @db.Uuid
   branchId            String     @map("branch_id") @db.Uuid
+  courseId            String?    @map("course_id") @db.Uuid
+  sessionId           String?    @map("session_id") @db.Uuid
   name                String     @db.VarChar(150)
   phone               String     @db.VarChar(20)
   email               String?    @db.VarChar(255)
@@ -619,14 +672,18 @@ model Lead {
   createdAt           DateTime   @default(now()) @map("created_at") @db.Timestamptz
   updatedAt           DateTime   @updatedAt @map("updated_at") @db.Timestamptz
 
-  branch            Branch         @relation(fields: [branchId], references: [id])
-  assignedCounselor User?          @relation("LeadCounselor", fields: [assignedCounselorId], references: [id])
+  branch            Branch           @relation(fields: [branchId], references: [id])
+  course            Course?          @relation(fields: [courseId], references: [id])
+  session           AcademicSession? @relation(fields: [sessionId], references: [id])
+  assignedCounselor User?            @relation("LeadCounselor", fields: [assignedCounselorId], references: [id])
   followUps         LeadFollowUp[]
 
   @@index([branchId, status])
   @@index([branchId, createdAt])
   @@index([branchId, updatedAt])
   @@index([branchId, status, updatedAt])
+  @@index([branchId, sessionId])
+  @@index([branchId, courseId])
   @@index([assignedCounselorId])
   @@map("leads")
 }
@@ -658,14 +715,17 @@ model FeeStructure {
   name        String   @db.VarChar(150)
   totalAmount Int      @map("total_amount") // stored in cents/paise
   branchId    String   @map("branch_id") @db.Uuid
+  sessionId   String?  @map("session_id") @db.Uuid
   isArchived  Boolean  @default(false) @map("is_archived")
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
   branch       Branch           @relation(fields: [branchId], references: [id])
+  session      AcademicSession? @relation(fields: [sessionId], references: [id])
   installments FeeInstallment[]
 
   @@index([branchId, isArchived])
+  @@index([branchId, sessionId])
   @@map("fee_structures")
 }
 

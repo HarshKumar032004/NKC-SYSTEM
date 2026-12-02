@@ -1,4 +1,21 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Req, Res, UseGuards, Query, ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  ForbiddenException,
+  Get,
+  NotFoundException,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Put,
+  Query,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { AllowGlobalBranchAccess } from '../../common/decorators/allow-global-branch-access.decorator';
@@ -6,20 +23,23 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { JwtPayload } from '../../auth/interfaces/jwt-payload.interface';
 import { InventoryService } from './inventory.service';
 import { IdCardService } from './id-card.service';
+import { AcademicSessionsService } from './academic-sessions.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
 import { CheckPolicies } from '../../casl/check-policies.decorator';
 import { Action } from '../../casl/action.enum';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
-  UpdateCourseDto,
-  CreateBatchDto,
-  UpdateBatchDto,
-  CreateRoomDto,
-  UpdateRoomDto,
   AddInventoryItemDto,
   AddStockDto,
+  CreateAcademicSessionDto,
+  CreateBatchDto,
+  CreateRoomDto,
   IssueMaterialDto,
+  UpdateAcademicSessionDto,
+  UpdateBatchDto,
+  UpdateCourseDto,
+  UpdateRoomDto,
 } from './dto/operations.dto';
 
 @Controller('operations')
@@ -27,8 +47,73 @@ export class OperationsController {
   constructor(
     private readonly inventoryService: InventoryService,
     private readonly idCardService: IdCardService,
-    private readonly prisma: PrismaService
+    private readonly academicSessionsService: AcademicSessionsService,
+    private readonly prisma: PrismaService,
   ) {}
+
+  // --- Academic Sessions Endpoints --- //
+
+  @Get('sessions')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'AcademicSession') ||
+      ability.can(Action.Read, 'Batch') ||
+      ability.can(Action.Read, 'Student') ||
+      ability.can(Action.Read, 'FeeInvoice'),
+  )
+  async getSessions(
+    @ActiveBranch() branchId: string,
+    @Query('activeOnly') activeOnly?: string,
+  ) {
+    return this.academicSessionsService.findAll(branchId, activeOnly === 'true');
+  }
+
+  @Post('sessions')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Manage, 'AcademicSession') ||
+      ability.can(Action.Manage, 'Branch') ||
+      ability.can(Action.Create, 'Batch'),
+  )
+  async createSession(
+    @ActiveBranch() branchId: string,
+    @Body() data: CreateAcademicSessionDto,
+  ) {
+    return this.academicSessionsService.create(branchId, data);
+  }
+
+  @Patch('sessions/:id')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Manage, 'AcademicSession') ||
+      ability.can(Action.Manage, 'Branch') ||
+      ability.can(Action.Update, 'Batch'),
+  )
+  async updateSession(
+    @ActiveBranch() branchId: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() data: UpdateAcademicSessionDto,
+  ) {
+    return this.academicSessionsService.update(branchId, id, data);
+  }
+
+  @Delete('sessions/:id')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Manage, 'AcademicSession') ||
+      ability.can(Action.Manage, 'Branch') ||
+      ability.can(Action.Delete, 'Batch'),
+  )
+  async deleteSession(
+    @ActiveBranch() branchId: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.academicSessionsService.remove(branchId, id);
+  }
 
   // --- Generic Lookups --- //
 
@@ -78,11 +163,39 @@ export class OperationsController {
   @Get('batches')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
   @CheckPolicies((ability) => ability.can(Action.Read, 'Batch'))
-  async getBatches(@ActiveBranch() branchId: string) {
+  async getBatches(
+    @ActiveBranch() branchId: string,
+    @Query('sessionId') sessionId?: string,
+  ) {
+    const trimmedSessionId = sessionId?.trim();
+    if (
+      trimmedSessionId &&
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        trimmedSessionId,
+      )
+    ) {
+      throw new BadRequestException('Invalid sessionId format; expected UUID');
+    }
+
     const allBatches = await this.prisma.batch.findMany({
-      where: { branchId },
-      select: { id: true, name: true, capacity: true, branchId: true, courseId: true, startDate: true, endDate: true },
-      take: 100
+      where: {
+        branchId,
+        ...(trimmedSessionId ? { sessionId: trimmedSessionId } : {}),
+      },
+      select: {
+        id: true,
+        name: true,
+        capacity: true,
+        branchId: true,
+        courseId: true,
+        sessionId: true,
+        startDate: true,
+        endDate: true,
+        session: {
+          select: { id: true, name: true, isCurrent: true, isActive: true },
+        },
+      },
+      take: 100,
     });
 
     // Sort according to standard order
@@ -107,10 +220,28 @@ export class OperationsController {
     const missing = standardBatches.filter(b => !existingNames.includes(b));
     
     if (missing.length > 0) {
-      let course = await this.prisma.course.findFirst({ where: { branchId } });
+      let [course, session] = await Promise.all([
+        this.prisma.course.findFirst({ where: { branchId } }),
+        this.prisma.academicSession.findFirst({
+          where: { branchId },
+          orderBy: [{ isCurrent: 'desc' }, { startDate: 'desc' }],
+        }),
+      ]);
       if (!course) {
         course = await this.prisma.course.create({ 
           data: { name: 'General', code: 'GEN-' + branchId.substring(0,4), branchId, semester: 1 } 
+        });
+      }
+      if (!session) {
+        session = await this.prisma.academicSession.create({
+          data: {
+            branchId,
+            name: '2026-27',
+            startDate: new Date('2026-04-01T00:00:00.000Z'),
+            endDate: new Date('2027-03-31T00:00:00.000Z'),
+            isCurrent: true,
+            isActive: true,
+          },
         });
       }
       await this.prisma.batch.createMany({
@@ -118,6 +249,7 @@ export class OperationsController {
           name,
           branchId,
           courseId: course.id,
+          sessionId: session.id,
           startDate: new Date(),
           endDate: new Date(new Date().setFullYear(new Date().getFullYear() + 1))
         }))
@@ -128,14 +260,33 @@ export class OperationsController {
 
   @Post('batches')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
-  @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Manage, 'Branch') || ability.can(Action.Create, 'Batch'),
+  )
   async createBatch(@ActiveBranch() branchId: string, @Body() data: CreateBatchDto) {
-    const course = await this.prisma.course.findFirst({
-      where: { id: data.courseId, branchId },
-      select: { id: true },
-    });
+    const startDate = new Date(data.startDate);
+    const endDate = new Date(data.endDate);
+    if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()) || startDate >= endDate) {
+      throw new BadRequestException('Batch endDate must be after startDate');
+    }
+
+    const [course, session] = await Promise.all([
+      this.prisma.course.findFirst({
+        where: { id: data.courseId, branchId },
+        select: { id: true },
+      }),
+      this.prisma.academicSession.findFirst({
+        where: { id: data.sessionId, branchId },
+        select: { id: true },
+      }),
+    ]);
+
     if (!course) {
       throw new NotFoundException('Course not found in this branch');
+    }
+    if (!session) {
+      throw new NotFoundException('Academic session not found in this branch');
     }
 
     return this.prisma.batch.create({
@@ -143,27 +294,72 @@ export class OperationsController {
         name: data.name,
         capacity: data.capacity,
         courseId: data.courseId,
+        sessionId: data.sessionId,
         branchId,
-        startDate: new Date(data.startDate),
-        endDate: new Date(data.endDate)
-      }
+        startDate,
+        endDate,
+      },
+      include: {
+        session: {
+          select: { id: true, name: true, isCurrent: true, isActive: true },
+        },
+      },
     });
   }
 
   @Put('batches/:id')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
-  @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
-  async updateBatch(@ActiveBranch() branchId: string, @Param('id') id: string, @Body() data: UpdateBatchDto) {
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Manage, 'Branch') || ability.can(Action.Update, 'Batch'),
+  )
+  async updateBatch(@ActiveBranch() branchId: string, @Param('id', new ParseUUIDPipe()) id: string, @Body() data: UpdateBatchDto) {
     const existing = await this.prisma.batch.findFirst({ where: { id, branchId } });
     if (!existing) {
       throw new NotFoundException('Batch not found');
     }
-    const updateData: any = { ...data };
-    if (data.startDate) updateData.startDate = new Date(data.startDate);
-    if (data.endDate) updateData.endDate = new Date(data.endDate);
+
+    const startDate = data.startDate ? new Date(data.startDate) : existing.startDate;
+    const endDate = data.endDate ? new Date(data.endDate) : existing.endDate;
+    if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()) || startDate >= endDate) {
+      throw new BadRequestException('Batch endDate must be after startDate');
+    }
+
+    if (data.courseId) {
+      const course = await this.prisma.course.findFirst({
+        where: { id: data.courseId, branchId },
+        select: { id: true },
+      });
+      if (!course) {
+        throw new NotFoundException('Course not found in this branch');
+      }
+    }
+
+    if (data.sessionId) {
+      const session = await this.prisma.academicSession.findFirst({
+        where: { id: data.sessionId, branchId },
+        select: { id: true },
+      });
+      if (!session) {
+        throw new NotFoundException('Academic session not found in this branch');
+      }
+    }
+
     return this.prisma.batch.update({
       where: { id },
-      data: updateData
+      data: {
+        ...(data.name !== undefined ? { name: data.name } : {}),
+        ...(data.capacity !== undefined ? { capacity: data.capacity } : {}),
+        ...(data.courseId !== undefined ? { courseId: data.courseId } : {}),
+        ...(data.sessionId !== undefined ? { sessionId: data.sessionId } : {}),
+        ...(data.startDate !== undefined ? { startDate } : {}),
+        ...(data.endDate !== undefined ? { endDate } : {}),
+      },
+      include: {
+        session: {
+          select: { id: true, name: true, isCurrent: true, isActive: true },
+        },
+      },
     });
   }
 

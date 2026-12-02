@@ -4,8 +4,10 @@ import * as argon2 from 'argon2';
 import { IsEmail, IsOptional, IsString, IsStrongPassword, IsUUID } from 'class-validator';
 import { checkPwnedPassword } from '../../utils/pwned-password.util';
 import { JwtPayload } from '../../auth/interfaces/jwt-payload.interface';
+import { TrimString } from '../../common/dto/trim.decorator';
 
 export class CreateUserDto {
+  @TrimString()
   @IsEmail()
   email!: string;
 

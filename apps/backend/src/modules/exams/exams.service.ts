@@ -158,11 +158,25 @@ export class ExamsService {
 
   async generateReportCardPdf(branchId: string, examId: string, studentId: string) {
     const student = await this.prisma.student.findFirst({
-      where: { id: studentId, branchId, deletedAt: null }
+      where: { id: studentId, branchId, deletedAt: null },
+      include: {
+        course: { select: { id: true, name: true } },
+        session: { select: { id: true, name: true } },
+      },
     });
     const exam = await this.prisma.exam.findFirst({
       where: { id: examId, branchId },
-      include: { subjects: true }
+      include: {
+        subjects: true,
+        session: { select: { id: true, name: true } },
+        batch: {
+          select: {
+            id: true,
+            name: true,
+            session: { select: { id: true, name: true } },
+          },
+        },
+      },
     });
 
     if (!student || !exam) throw new NotFoundException('Data not found');
@@ -259,10 +273,23 @@ export class ExamsService {
 
       try {
         // Draw PDF
+        const sessionName =
+          (exam as any).session?.name ||
+          (exam as any).batch?.session?.name ||
+          (student as any).session?.name ||
+          null;
+        const courseName = (student as any).course?.name || null;
+
         doc.fontSize(20).text('Report Card', { align: 'center' });
         doc.moveDown();
         doc.fontSize(14).text(`Name: ${student.firstName} ${student.lastName}`);
         doc.text(`Enrollment No: ${student.enrollmentNumber}`);
+        if (courseName) {
+          doc.text(`Course: ${courseName}`);
+        }
+        if (sessionName) {
+          doc.text(`Academic Session: ${sessionName}`);
+        }
         doc.text(`Exam: ${exam.name} (${exam.examDate.toISOString().split('T')[0]})`);
         doc.moveDown();
 
@@ -289,18 +316,43 @@ export class ExamsService {
 
   // Basic CRUD for frontend
   async createExam(branchId: string, payload: CreateExamDto) {
-    const { name, batchId, examDate, subjects, invigilatorId } = payload;
+    const { name, batchId, sessionId, examDate, subjects, invigilatorId } = payload;
     for (const s of subjects) {
       if (s.passingMarks > s.maxMarks) {
         throw new BadRequestException(`Passing marks for subject "${s.name}" cannot exceed max marks (${s.maxMarks}).`);
       }
     }
+
+    const batch = await this.prisma.batch.findFirst({
+      where: { id: batchId, branchId },
+      select: { id: true, sessionId: true },
+    });
+    if (!batch) {
+      throw new NotFoundException('Selected batch does not exist in this branch');
+    }
+
+    const effectiveSessionId = sessionId || batch.sessionId;
+    if (!effectiveSessionId) {
+      throw new BadRequestException(
+        'Academic Session (sessionId) is required because the selected batch has no linked session.',
+      );
+    }
+
+    const session = await this.prisma.academicSession.findFirst({
+      where: { id: effectiveSessionId, branchId },
+      select: { id: true },
+    });
+    if (!session) {
+      throw new NotFoundException('Selected academic session does not exist in this branch');
+    }
+
     const totalMarks = subjects.reduce((sum, s) => sum + s.maxMarks, 0);
 
     return this.prisma.exam.create({
       data: {
         name,
         batchId,
+        sessionId: effectiveSessionId,
         branchId,
         invigilatorId: invigilatorId || null,
         examDate: new Date(examDate),
@@ -314,14 +366,24 @@ export class ExamsService {
           }))
         }
       },
-      include: { subjects: true }
+      include: {
+        subjects: true,
+        session: { select: { id: true, name: true, isCurrent: true } },
+      },
     });
   }
 
-  async listExams(branchId: string) {
+  async listExams(branchId: string, sessionId?: string) {
     return this.prisma.exam.findMany({
-      where: { branchId },
-      include: { batch: true, subjects: true },
+      where: {
+        branchId,
+        ...(sessionId ? { sessionId } : {}),
+      },
+      include: {
+        batch: true,
+        subjects: true,
+        session: { select: { id: true, name: true, isCurrent: true } },
+      },
       orderBy: { examDate: 'desc' },
       take: 100
     });
@@ -330,7 +392,11 @@ export class ExamsService {
   async getExam(branchId: string, examId: string) {
     const exam = await this.prisma.exam.findFirst({
       where: { id: examId, branchId },
-      include: { batch: true, subjects: true }
+      include: {
+        batch: true,
+        subjects: true,
+        session: { select: { id: true, name: true, isCurrent: true } },
+      },
     });
     if (!exam) throw new NotFoundException('Exam not found');
     return exam;

@@ -8,44 +8,56 @@ import {
   IsOptional,
   IsString,
   IsStrongPassword,
+  Matches,
   Max,
   MaxLength,
   Min,
   ValidateIf,
 } from 'class-validator';
 import { PayrollStatus } from '@prisma/client';
+import { EmptyToUndefined, TrimString } from '../../../common/dto/trim.decorator';
+
+const PHONE_REGEX = /^[0-9+\-()\s]{7,20}$/;
 
 export class CreateTeacherDto {
+  @TrimString()
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty({ message: 'Teacher name cannot be empty or whitespace' })
   @MaxLength(150)
   name!: string;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsString()
+  @Matches(PHONE_REGEX, { message: 'Phone must be 7-20 valid phone characters' })
   @MaxLength(20)
   phone?: string;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsString()
   @MaxLength(500)
   address?: string;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsString()
   @MaxLength(150)
   specialization?: string;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsString()
   @MaxLength(255)
   qualification?: string;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsString()
   joiningDate?: string;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsString()
   joinDate?: string;
 
@@ -66,6 +78,7 @@ export class CreateTeacherDto {
   createAccount?: boolean;
 
   @ValidateIf((o) => o.createAccount === true)
+  @EmptyToUndefined()
   @IsEmail()
   @MaxLength(255)
   email?: string;
@@ -91,22 +104,27 @@ export class CreateTeacherDto {
 
 export class UpdateTeacherDto {
   @IsOptional()
+  @TrimString()
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty({ message: 'Teacher name cannot be empty or whitespace' })
   @MaxLength(150)
   name?: string;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsString()
+  @Matches(PHONE_REGEX, { message: 'Phone must be 7-20 valid phone characters' })
   @MaxLength(20)
   phone?: string;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsString()
   @MaxLength(500)
   address?: string;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsString()
   @MaxLength(150)
   specialization?: string;

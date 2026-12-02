@@ -4,6 +4,7 @@ import {
   Post,
   Body,
   Param,
+  Query,
   UseGuards,
   Req,
   Headers,
@@ -22,6 +23,7 @@ import { REDIS_CLIENT } from '../../redis/redis.module';
 import { Redis } from 'ioredis';
 import { CreateFeeStructureDto, ProcessPaymentDto } from './dto/fees.dto';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UUID_V4_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 @Controller('fees')
@@ -34,8 +36,15 @@ export class FeesController {
 
   @Get('structures')
   @CheckPolicies((ability) => ability.can(Action.Read, 'FeeStructure'))
-  getFeeStructures(@ActiveBranch() branchId: string) {
-    return this.feesService.getFeeStructures(branchId);
+  getFeeStructures(
+    @ActiveBranch() branchId: string,
+    @Query('sessionId') sessionId?: string,
+  ) {
+    const trimmedSessionId = sessionId?.trim();
+    if (trimmedSessionId && !UUID_REGEX.test(trimmedSessionId)) {
+      throw new BadRequestException('Invalid sessionId filter format; expected UUID');
+    }
+    return this.feesService.getFeeStructures(branchId, trimmedSessionId || undefined);
   }
 
   @Post('structures')
@@ -46,8 +55,15 @@ export class FeesController {
 
   @Get()
   @CheckPolicies((ability) => ability.can(Action.Read, 'FeeInstallment'))
-  getLedger(@ActiveBranch() branchId: string) {
-    return this.feesService.getFeeLedger(branchId);
+  getLedger(
+    @ActiveBranch() branchId: string,
+    @Query('sessionId') sessionId?: string,
+  ) {
+    const trimmedSessionId = sessionId?.trim();
+    if (trimmedSessionId && !UUID_REGEX.test(trimmedSessionId)) {
+      throw new BadRequestException('Invalid sessionId filter format; expected UUID');
+    }
+    return this.feesService.getFeeLedger(branchId, trimmedSessionId || undefined);
   }
 
   @Get('student/:studentId')

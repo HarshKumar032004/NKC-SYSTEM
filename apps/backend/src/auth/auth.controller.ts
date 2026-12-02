@@ -1,5 +1,6 @@
 import {
   Controller,
+  Get,
   Post,
   Body,
   Req,
@@ -13,11 +14,13 @@ import { AuthService } from './auth.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { AllowGlobalBranchAccess } from '../common/decorators/allow-global-branch-access.decorator';
 import type { JwtPayload } from './interfaces/jwt-payload.interface';
 import {
   LoginDto,
   VerifyMfaDto,
   ConfirmMfaSetupDto,
+  DisableMfaDto,
   ForgotPasswordDto,
   ResetPasswordDto,
   ChangePasswordDto,
@@ -27,6 +30,7 @@ const ACCESS_COOKIE_MAX_AGE_SEC = 15 * 60;
 const REFRESH_COOKIE_MAX_AGE_SEC = 7 * 24 * 60 * 60;
 
 @Controller('auth')
+@AllowGlobalBranchAccess()
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
@@ -149,6 +153,13 @@ export class AuthController {
   }
 
   @UseGuards(JwtAuthGuard)
+  @Get('mfa/status')
+  async getMfaStatus(@CurrentUser() user: JwtPayload) {
+    this.assertSuperAdmin(user);
+    return this.authService.getMfaStatus(user.sub);
+  }
+
+  @UseGuards(JwtAuthGuard)
   @Post('mfa/setup')
   async setupMfa(@CurrentUser() user: JwtPayload) {
     this.assertSuperAdmin(user);
@@ -164,6 +175,22 @@ export class AuthController {
   ) {
     this.assertSuperAdmin(user);
     return this.authService.confirmMfaSetup(user.sub, body.token);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: process.env.NODE_ENV === 'production' ? 5 : 100, ttl: 60000 } })
+  @Post('mfa/disable')
+  async disableMfa(
+    @CurrentUser() user: JwtPayload,
+    @Body() body: DisableMfaDto,
+    @Req() req: FastifyRequest,
+  ) {
+    this.assertSuperAdmin(user);
+    const auditContext = {
+      ip: req.ip || '127.0.0.1',
+      userAgent: req.headers['user-agent'],
+    };
+    return this.authService.disableMfa(user.sub, body.password, body.token, auditContext);
   }
 
   @Throttle({ default: { limit: process.env.NODE_ENV === 'production' ? 5 : 100, ttl: 60000 } })

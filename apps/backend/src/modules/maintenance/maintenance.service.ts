@@ -3,10 +3,12 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { ExpenseCategory, ExpenseStatus, PaymentMethod, User } from '@prisma/client';
 import { IsEnum, IsInt, IsNotEmpty, IsOptional, IsString, IsUUID, Min } from 'class-validator';
 import { Type } from 'class-transformer';
+import { EmptyToUndefined, TrimString } from '../../common/dto/trim.decorator';
 
 export class CreateExpenseDto {
+  @TrimString()
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty({ message: 'Expense title cannot be empty or whitespace' })
   title!: string;
 
   @IsEnum(ExpenseCategory)
@@ -21,6 +23,7 @@ export class CreateExpenseDto {
   paymentMode!: PaymentMethod;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsString()
   explanation?: string;
 

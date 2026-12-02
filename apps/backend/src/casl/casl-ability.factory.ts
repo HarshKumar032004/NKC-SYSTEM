@@ -15,6 +15,7 @@ type AppSubjects = 'all' | Subjects<{
   Permission: Prisma.PermissionDelegate;
   RolePermission: Prisma.RolePermissionDelegate;
   Branch: Prisma.BranchDelegate;
+  AcademicSession: Prisma.AcademicSessionDelegate;
   Lead: Prisma.LeadDelegate;
   LeadFollowUp: Prisma.LeadFollowUpDelegate;
   Student: Prisma.StudentDelegate;
@@ -84,6 +85,8 @@ export class CaslAbilityFactory {
             'roles': 'Role',
             'permissions': 'Permission',
             'branches': 'Branch',
+            'academic_sessions': 'AcademicSession',
+            'sessions': 'AcademicSession',
             'leads': 'Lead',
             'students': 'Student',
             'guardians': 'Guardian',

@@ -29,33 +29,60 @@ export class FeesService {
     this.bucketName = this.configService.get('R2_BUCKET_NAME') || 'nkc-ims-vault';
   }
 
-  async getFeeStructures(branchId: string) {
+  async getFeeStructures(branchId: string, sessionId?: string) {
     return this.prisma.feeStructure.findMany({
-      where: { branchId, isArchived: false },
-      orderBy: { createdAt: 'desc' }
+      where: {
+        branchId,
+        isArchived: false,
+        ...(sessionId ? { sessionId } : {}),
+      },
+      include: {
+        session: { select: { id: true, name: true, isCurrent: true } },
+      },
+      orderBy: { createdAt: 'desc' },
     });
   }
 
   async createFeeStructure(branchId: string, data: CreateFeeStructureDto) {
+    const session = await this.prisma.academicSession.findFirst({
+      where: { id: data.sessionId, branchId },
+      select: { id: true },
+    });
+    if (!session) {
+      throw new NotFoundException('Academic session not found in this branch');
+    }
+
     return this.prisma.feeStructure.create({
       data: {
         name: data.name,
         totalAmount: data.totalAmount,
+        sessionId: data.sessionId,
         branchId,
-      }
+      },
+      include: {
+        session: { select: { id: true, name: true, isCurrent: true } },
+      },
     });
   }
 
-  async getFeeLedger(branchId: string) {
+  async getFeeLedger(branchId: string, sessionId?: string) {
     // Lean select: fetch only the fields required by the branch fee ledger
     return this.prisma.student.findMany({
-      where: { branchId, deletedAt: null },
+      where: {
+        branchId,
+        deletedAt: null,
+        ...(sessionId ? { sessionId } : {}),
+      },
       select: {
         id: true,
         firstName: true,
         lastName: true,
         enrollmentNumber: true,
         phone: true,
+        courseId: true,
+        sessionId: true,
+        course: { select: { id: true, name: true } },
+        session: { select: { id: true, name: true, isCurrent: true } },
         feeInstallments: {
           select: {
             id: true,
@@ -89,6 +116,10 @@ export class FeesService {
           discountPercent: true,
           paymentType: true,
           branchId: true,
+          courseId: true,
+          sessionId: true,
+          course: { select: { id: true, name: true } },
+          session: { select: { id: true, name: true, isCurrent: true } },
           createdAt: true,
         },
       }),

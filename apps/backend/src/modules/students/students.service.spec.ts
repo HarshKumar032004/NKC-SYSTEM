@@ -38,6 +38,12 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
         findFirst: async () => null,
         findUnique: async () => null,
       },
+      course: {
+        findFirst: async () => ({ id: 'course-1', branchId }),
+      },
+      academicSession: {
+        findFirst: async () => ({ id: 'session-1', branchId }),
+      },
       lead: {
         findFirst: async () => null,
         update: async () => null,
@@ -703,6 +709,8 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
       dob: new Date('2008-05-15'),
       gender: 'MALE',
       batchId: batchAId,
+      courseId: 'course-1',
+      sessionId: 'session-1',
       admissionDate: new Date('2026-06-01'),
       isHosteler: true,
       paymentType: 'LUMP_SUM',
@@ -1191,6 +1199,8 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
       dob: new Date('2008-05-15'),
       gender: 'MALE',
       batchId: batchAId,
+      courseId: 'course-1',
+      sessionId: 'session-1',
       admissionDate: new Date('2026-06-01'),
       isHosteler: true,
       paymentType: 'LUMP_SUM',
@@ -1391,6 +1401,54 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
       assert.ok(
         hostelInsts[1].dueDate.getTime() >= expectedMin2 && hostelInsts[1].dueDate.getTime() <= expectedMax2,
         'Boarding installment 2 due date must be generated via addMonthsClamped (+4 mos)'
+      );
+    });
+
+    it('rejects cross-branch or missing courseId / sessionId cleanly during createStudent and update', async () => {
+      const serviceMissingCourse = createService({
+        batch: { findFirst: async () => mockBatchData },
+        course: { findFirst: async () => null },
+        academicSession: { findFirst: async () => ({ id: 'session-1', branchId }) },
+        branch: { findUnique: async () => mockBranchData },
+      });
+
+      await assert.rejects(
+        async () => serviceMissingCourse.createStudent(baseCreateDto, branchId, mockUser),
+        (err: any) =>
+          err instanceof NotFoundException &&
+          err.message.includes('course does not exist in this branch'),
+      );
+
+      const serviceMissingSession = createService({
+        batch: { findFirst: async () => mockBatchData },
+        course: { findFirst: async () => ({ id: 'course-1', branchId }) },
+        academicSession: { findFirst: async () => null },
+        branch: { findUnique: async () => mockBranchData },
+      });
+
+      await assert.rejects(
+        async () => serviceMissingSession.createStudent(baseCreateDto, branchId, mockUser),
+        (err: any) =>
+          err instanceof NotFoundException &&
+          err.message.includes('academic session does not exist in this branch'),
+      );
+
+      const serviceUpdateCrossBranchSession = createService({
+        student: { findFirst: async () => ({ id: studentId, branchId, guardians: [] }) },
+        academicSession: { findFirst: async () => null },
+      });
+
+      await assert.rejects(
+        async () =>
+          serviceUpdateCrossBranchSession.update(
+            studentId,
+            { sessionId: 'ffffffff-ffff-ffff-ffff-ffffffffffff' },
+            branchId,
+            mockUser,
+          ),
+        (err: any) =>
+          err instanceof NotFoundException &&
+          err.message.includes('academic session does not exist in this branch'),
       );
     });
   });

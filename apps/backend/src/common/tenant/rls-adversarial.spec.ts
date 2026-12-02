@@ -448,4 +448,60 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
     const cleanStudentCount = await prismaService.student.count();
     assert.strictEqual(cleanStudentCount, 0, 'Clean pool after concurrent transactions must return 0');
   });
+
+  it('ADV-13: Enforces strict PostgreSQL RLS isolation on academic_sessions as nkc_app', async () => {
+    // 1. Verify RLS is enabled and FORCED on academic_sessions
+    const [tbl] = (await prisma.$queryRaw`
+      SELECT c.relrowsecurity, c.relforcerowsecurity
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relname = 'academic_sessions'
+    `) as any[];
+    assert.strictEqual(tbl?.relrowsecurity, true, 'academic_sessions must have RLS enabled');
+    assert.strictEqual(tbl?.relforcerowsecurity, true, 'academic_sessions must have FORCE ROW LEVEL SECURITY');
+
+    // 2. Fail-closed outside tenant context
+    const outsideSessions = await prismaService.academicSession.findMany();
+    assert.strictEqual(outsideSessions.length, 0, 'academic_sessions must fail-closed outside tenant context');
+
+    // 3. Branch isolation between MAIN_BRANCH_ID and NORTH_BRANCH_ID
+    const mainSessions = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv13-main' },
+      async () => prismaService.academicSession.findMany(),
+    );
+    assert.ok(mainSessions.length >= 1, 'Main branch must see its backfilled academic session(s)');
+    assert.ok(
+      mainSessions.every((s) => s.branchId === MAIN_BRANCH_ID),
+      'Main tenant must only read its own academic_sessions',
+    );
+
+    const northSessions = await tenantAls.run(
+      { branchId: NORTH_BRANCH_ID, bypassRls: false, requestId: 'req-adv13-north' },
+      async () => prismaService.academicSession.findMany(),
+    );
+    assert.ok(northSessions.length >= 1, 'North branch must see its backfilled academic session(s)');
+    assert.ok(
+      northSessions.every((s) => s.branchId === NORTH_BRANCH_ID),
+      'North tenant must only read its own academic_sessions',
+    );
+
+    // 4. Cross-branch insert prevention (WITH CHECK violation)
+    await assert.rejects(
+      async () =>
+        tenantAls.run(
+          { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv13-insert' },
+          async () =>
+            prismaService.academicSession.create({
+              data: {
+                branchId: NORTH_BRANCH_ID,
+                name: '2029-30-ILLEGAL',
+                startDate: new Date('2029-04-01T00:00:00.000Z'),
+                endDate: new Date('2030-03-31T00:00:00.000Z'),
+              },
+            }),
+        ),
+      /row-level security/i,
+      'Cross-branch INSERT into academic_sessions must fail WITH CHECK RLS policy',
+    );
+  });
 });

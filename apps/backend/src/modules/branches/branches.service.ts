@@ -51,22 +51,45 @@ export class BranchesService {
       throw new BadRequestException('Branch with this code already exists');
     }
 
-    const created = await this.prisma.branch.create({
-      data: {
-        name: createBranchDto.name,
-        code: createBranchDto.code,
-        address: createBranchDto.address,
-        contactPhone: createBranchDto.contactPhone,
-        email: createBranchDto.email,
-        city: createBranchDto.city,
-        state: createBranchDto.state,
-        zipCode: createBranchDto.zipCode,
-        managerName: createBranchDto.managerName,
-        hostelFee: createBranchDto.hostelFee,
-        messFee: createBranchDto.messFee,
-        isActive: createBranchDto.isActive,
-      },
-    });
+    const createBranchWithSession = async (tx: any) => {
+      const created = await tx.branch.create({
+        data: {
+          name: createBranchDto.name,
+          code: createBranchDto.code,
+          address: createBranchDto.address,
+          contactPhone: createBranchDto.contactPhone,
+          email: createBranchDto.email,
+          city: createBranchDto.city,
+          state: createBranchDto.state,
+          zipCode: createBranchDto.zipCode,
+          managerName: createBranchDto.managerName,
+          hostelFee: createBranchDto.hostelFee,
+          messFee: createBranchDto.messFee,
+          isActive: createBranchDto.isActive,
+        },
+      });
+
+      // Automatically provision the default current academic session for newly created branches
+      if (tx.academicSession && typeof tx.academicSession.create === 'function') {
+        await tx.academicSession.create({
+          data: {
+            branchId: created.id,
+            name: '2026-27',
+            startDate: new Date('2026-04-01T00:00:00.000Z'),
+            endDate: new Date('2027-03-31T00:00:00.000Z'),
+            isCurrent: true,
+            isActive: true,
+          },
+        });
+      }
+
+      return created;
+    };
+
+    const created =
+      typeof (this.prisma as any).$transaction === 'function'
+        ? await (this.prisma as any).$transaction((tx: any) => createBranchWithSession(tx))
+        : await createBranchWithSession(this.prisma);
 
     await this.invalidateBranchListCache();
     return created;
