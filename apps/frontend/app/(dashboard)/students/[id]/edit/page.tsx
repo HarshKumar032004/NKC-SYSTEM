@@ -7,8 +7,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { Controller, useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import type { z } from 'zod';
-import { UpdateStudentSchema } from '@nkc/shared-types';
+import { z } from 'zod';
+import { CreateStudentSchema } from '@nkc/shared-types';
 import {
   ArrowLeft,
   CreditCard,
@@ -22,6 +22,8 @@ import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
 import { formatDecimal } from '@/lib/formatters/decimal';
+import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
+import { useCourses } from '@/lib/hooks/use-courses';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import {
   Breadcrumb,
@@ -76,11 +78,80 @@ function EditStudentSkeleton() {
   );
 }
 
+const EditStudentFormSchema = CreateStudentSchema.omit({
+  batchId: true,
+  branchId: true,
+  feeStructureIds: true,
+  leadId: true,
+}).extend({
+  firstName: z
+    .string()
+    .trim()
+    .min(2, 'First name must be at least 2 non-whitespace characters')
+    .max(100),
+  lastName: z.string().trim().min(1, 'Last name is required').max(100),
+  dob: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.coerce.date({ message: 'Valid date of birth is required' }),
+  ),
+  email: z
+    .string()
+    .trim()
+    .refine((v) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Please enter a valid email address')
+    .optional(),
+  phone: z
+    .string()
+    .trim()
+    .refine(
+      (v) => !v || (/^[0-9+\-()\s]{10,20}$/.test(v) && v.replace(/\D/g, '').length >= 10),
+      'Phone must have at least 10 digits',
+    )
+    .optional(),
+  aadharNumber: z
+    .string()
+    .trim()
+    .refine((v) => !v || (v.length >= 12 && v.length <= 20), 'Aadhaar must be 12-20 characters')
+    .optional(),
+  address: z.string().trim().optional(),
+  previousSchool: z.string().trim().max(255).optional(),
+  courseId: z.string().uuid('Please select a course'),
+  sessionId: z.string().uuid('Please select an academic session'),
+  guardians: z
+    .array(
+      z.object({
+        id: z.string().uuid().optional(),
+        name: z.string().trim().min(2, 'Guardian name is required').max(150),
+        relationship: z.string().trim().min(2, 'Relationship is required').max(50),
+        phone: z
+          .string()
+          .trim()
+          .refine(
+            (v) => /^[0-9+\-()\s]{10,20}$/.test(v) && v.replace(/\D/g, '').length >= 10,
+            'Enter a valid 10+ digit guardian phone',
+          ),
+        email: z
+          .string()
+          .trim()
+          .refine((v) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Invalid guardian email')
+          .optional(),
+        occupation: z.string().trim().max(100).optional(),
+        isPrimary: z.boolean().default(false),
+      }),
+    )
+    .min(1, 'At least one guardian is required'),
+});
+
+type EditStudentInput = z.input<typeof EditStudentFormSchema>;
+type EditStudentOutput = z.infer<typeof EditStudentFormSchema>;
+
 export default function EditStudentPage() {
   const router = useRouter();
   const params = useParams();
   const id = params.id as string;
   const queryClient = useQueryClient();
+
+  const { allSessions } = useAcademicSessions();
+  const { courses } = useCourses();
 
   const [isLoading, setIsLoading] = useState(true);
   const [studentDisplayName, setStudentDisplayName] = useState('Student');
@@ -88,8 +159,9 @@ export default function EditStudentPage() {
   const [currentPhotoUrl, setCurrentPhotoUrl] = useState('');
   const [isUploading, setIsUploading] = useState(false);
 
-  const form = useForm<z.input<typeof UpdateStudentSchema>>({
-    resolver: zodResolver(UpdateStudentSchema),
+  const form = useForm<EditStudentInput, unknown, EditStudentOutput>({
+    resolver: zodResolver(EditStudentFormSchema),
+    mode: 'onBlur',
   });
 
   const { fields: guardianFields, append: appendGuardian, remove: removeGuardian } = useFieldArray({
@@ -119,6 +191,8 @@ export default function EditStudentPage() {
             ? (new Date(student.admissionDate).toISOString().split('T')[0] as unknown as Date)
             : undefined,
           previousSchool: student.previousSchool || '',
+          courseId: student.courseId || student.course?.id || '',
+          sessionId: student.sessionId || student.session?.id || '',
           isHosteler: student.isHosteler || false,
           discountPercent: formatDecimal(student.discountPercent),
           paymentType: student.paymentType || 'LUMP_SUM',
@@ -130,7 +204,7 @@ export default function EditStudentPage() {
               phone: g.phone,
               email: g.email || '',
               occupation: g.occupation || '',
-              isPrimary: g.isPrimary,
+              isPrimary: Boolean(g.isPrimary),
             })) || [],
         });
         setCurrentPhotoUrl(student.photoUrl || '');
@@ -143,7 +217,7 @@ export default function EditStudentPage() {
       });
   }, [id, form]);
 
-  const onSubmit = async (data: z.input<typeof UpdateStudentSchema>) => {
+  const onSubmit = async (data: EditStudentOutput) => {
     try {
       setIsUploading(true);
       let photoUrl = currentPhotoUrl;
@@ -170,7 +244,18 @@ export default function EditStudentPage() {
         photoUrl = fileKey;
       }
 
-      const payload: Record<string, unknown> = { ...data };
+      const payload: Record<string, unknown> = {
+        ...data,
+        firstName: data.firstName.trim(),
+        lastName: data.lastName.trim(),
+        courseId: data.courseId,
+        sessionId: data.sessionId,
+        email: data.email?.trim() || undefined,
+        phone: data.phone?.trim() || undefined,
+        aadharNumber: data.aadharNumber?.trim() || undefined,
+        address: data.address?.trim() || undefined,
+        previousSchool: data.previousSchool?.trim() || undefined,
+      };
       const dobVal = payload.dob;
       if (!dobVal || dobVal === '' || Number.isNaN(new Date(String(dobVal)).getTime())) {
         delete payload.dob;
@@ -179,13 +264,14 @@ export default function EditStudentPage() {
       if (!admVal || admVal === '' || Number.isNaN(new Date(String(admVal)).getTime())) {
         delete payload.admissionDate;
       }
-      if (!payload.phone || payload.phone === '') payload.phone = undefined;
-      if (!payload.aadharNumber || payload.aadharNumber === '') payload.aadharNumber = undefined;
 
       payload.photoUrl = photoUrl || undefined;
 
       await apiClient.patch(`/students/${id}`, payload);
-      await queryClient.invalidateQueries({ queryKey: ['student', id] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['student', id] }),
+        queryClient.invalidateQueries({ queryKey: ['students'] }),
+      ]);
       toast.success('Student details updated.');
       router.push(`/students/${id}`);
     } catch (error: unknown) {
@@ -236,7 +322,9 @@ export default function EditStudentPage() {
 
       <form
         id="edit-student-form"
-        onSubmit={form.handleSubmit(onSubmit)}
+        onSubmit={form.handleSubmit(onSubmit, () =>
+          toast.error('Please fix all highlighted required fields before saving.'),
+        )}
         className="space-y-6"
       >
         {/* ── SECTION 01: PERSONAL IDENTITY ── */}
@@ -258,7 +346,9 @@ export default function EditStudentPage() {
           <CardContent className="space-y-5 p-6">
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
               <div className="space-y-2">
-                <Label htmlFor="firstName">First Name</Label>
+                <Label htmlFor="firstName">
+                  First Name <span className="text-destructive">*</span>
+                </Label>
                 <Input id="firstName" {...form.register('firstName')} />
                 {form.formState.errors.firstName && (
                   <p role="alert" className="text-xs font-medium text-destructive">
@@ -267,7 +357,9 @@ export default function EditStudentPage() {
                 )}
               </div>
               <div className="space-y-2">
-                <Label htmlFor="lastName">Last Name</Label>
+                <Label htmlFor="lastName">
+                  Last Name <span className="text-destructive">*</span>
+                </Label>
                 <Input id="lastName" {...form.register('lastName')} />
                 {form.formState.errors.lastName && (
                   <p role="alert" className="text-xs font-medium text-destructive">
@@ -279,34 +371,54 @@ export default function EditStudentPage() {
 
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
               <div className="space-y-2">
-                <Label htmlFor="email">Email</Label>
+                <Label htmlFor="email">Email (optional)</Label>
                 <Input id="email" type="email" {...form.register('email')} />
+                {form.formState.errors.email && (
+                  <p role="alert" className="text-xs font-medium text-destructive">
+                    {form.formState.errors.email.message}
+                  </p>
+                )}
               </div>
               <div className="space-y-2">
-                <Label htmlFor="phone">Phone Number</Label>
+                <Label htmlFor="phone">Phone Number (optional)</Label>
                 <Input id="phone" {...form.register('phone')} />
+                {form.formState.errors.phone && (
+                  <p role="alert" className="text-xs font-medium text-destructive">
+                    {form.formState.errors.phone.message}
+                  </p>
+                )}
               </div>
             </div>
 
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-4">
               <div className="space-y-2">
-                <Label htmlFor="dob">Date of Birth</Label>
-                <Input
-                  type="date"
-                  id="dob"
-                  {...form.register('dob', { valueAsDate: true })}
-                />
+                <Label htmlFor="dob">
+                  Date of Birth <span className="text-destructive">*</span>
+                </Label>
+                <Input type="date" id="dob" {...form.register('dob')} />
+                {form.formState.errors.dob && (
+                  <p role="alert" className="text-xs font-medium text-destructive">
+                    {form.formState.errors.dob.message}
+                  </p>
+                )}
               </div>
               <div className="space-y-2">
-                <Label htmlFor="aadharNumber">Aadhaar Number</Label>
+                <Label htmlFor="aadharNumber">Aadhaar Number (optional)</Label>
                 <Input
                   id="aadharNumber"
                   className="numeric"
                   {...form.register('aadharNumber')}
                 />
+                {form.formState.errors.aadharNumber && (
+                  <p role="alert" className="text-xs font-medium text-destructive">
+                    {form.formState.errors.aadharNumber.message}
+                  </p>
+                )}
               </div>
               <div className="space-y-2">
-                <Label htmlFor="gender">Gender</Label>
+                <Label htmlFor="gender">
+                  Gender <span className="text-destructive">*</span>
+                </Label>
                 <Controller
                   control={form.control}
                   name="gender"
@@ -362,13 +474,72 @@ export default function EditStudentPage() {
               <div>
                 <CardTitle className="flex items-center gap-2 text-base">
                   <span className="numeric text-xs font-semibold text-primary">02</span>
-                  <span>Academic History &amp; Photo</span>
+                  <span>Academic Placement &amp; Photo</span>
                 </CardTitle>
-                <CardDescription>Admission date, residential address, and profile photograph.</CardDescription>
+                <CardDescription>Course, academic session, admission date, address, and photo.</CardDescription>
               </div>
             </div>
           </CardHeader>
           <CardContent className="space-y-5 p-6">
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="edit-courseId">
+                  Course <span className="text-destructive">*</span>
+                </Label>
+                <Controller
+                  control={form.control}
+                  name="courseId"
+                  render={({ field }) => (
+                    <Select onValueChange={field.onChange} value={field.value || ''}>
+                      <SelectTrigger id="edit-courseId">
+                        <SelectValue placeholder="Select course" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {courses.map((course) => (
+                          <SelectItem key={course.id} value={course.id}>
+                            {course.name} ({course.code})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                />
+                {form.formState.errors.courseId && (
+                  <p role="alert" className="text-xs font-medium text-destructive">
+                    {form.formState.errors.courseId.message}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="edit-sessionId">
+                  Academic Session <span className="text-destructive">*</span>
+                </Label>
+                <Controller
+                  control={form.control}
+                  name="sessionId"
+                  render={({ field }) => (
+                    <Select onValueChange={field.onChange} value={field.value || ''}>
+                      <SelectTrigger id="edit-sessionId">
+                        <SelectValue placeholder="Select academic session" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {allSessions.map((session) => (
+                          <SelectItem key={session.id} value={session.id}>
+                            {session.name} {session.isCurrent ? '(Current)' : ''}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                />
+                {form.formState.errors.sessionId && (
+                  <p role="alert" className="text-xs font-medium text-destructive">
+                    {form.formState.errors.sessionId.message}
+                  </p>
+                )}
+              </div>
+            </div>
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="admissionDate">Admission Date</Label>

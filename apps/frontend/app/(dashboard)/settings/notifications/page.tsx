@@ -19,6 +19,7 @@ import {
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -123,18 +124,6 @@ function normalizeActiveChannel(channel: string): ActiveNotificationChannel {
   return 'WHATSAPP';
 }
 
-function getApiErrorMessage(error: unknown, fallback: string): string {
-  const message = (error as { response?: { data?: { message?: string | string[] } } })?.response
-    ?.data?.message;
-  if (Array.isArray(message)) {
-    return message.join(', ');
-  }
-  if (typeof message === 'string' && message.trim()) {
-    return message;
-  }
-  return fallback;
-}
-
 function renderSamplePreviewText(raw: string): string {
   let out = raw;
   for (const [token, sample] of SAMPLE_VARIABLE_VALUES) {
@@ -165,9 +154,19 @@ export default function NotificationSettingsPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editForm, setEditForm] = useState<TemplateFormValues>(INITIAL_FORM_VALUES);
+  const [editErrors, setEditErrors] = useState<{
+    code?: string;
+    subject?: string;
+    bodyTemplate?: string;
+  }>({});
 
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [createForm, setCreateForm] = useState<TemplateFormValues>(INITIAL_FORM_VALUES);
+  const [createErrors, setCreateErrors] = useState<{
+    code?: string;
+    subject?: string;
+    bodyTemplate?: string;
+  }>({});
   const [templateToDelete, setTemplateToDelete] = useState<NotificationTemplate | null>(null);
 
   const selectedTemplate = templates.find((t) => t.id === selectedId) ?? templates[0] ?? null;
@@ -271,6 +270,7 @@ export default function NotificationSettingsPage() {
   });
 
   const startEditing = (template: NotificationTemplate) => {
+    setEditErrors({});
     setEditForm({
       code: template.code,
       channel: normalizeActiveChannel(template.channel),
@@ -281,22 +281,42 @@ export default function NotificationSettingsPage() {
     setIsEditing(true);
   };
 
+  const validateTemplateForm = (values: TemplateFormValues) => {
+    const errors: { code?: string; subject?: string; bodyTemplate?: string } = {};
+    if (values.code.trim().length < 2) {
+      errors.code = 'Event code must be at least 2 characters.';
+    }
+    if (values.channel === 'EMAIL' && values.subject.trim().length < 2) {
+      errors.subject = 'Email subject is required for email templates.';
+    }
+    if (values.bodyTemplate.trim().length < 3) {
+      errors.bodyTemplate = 'Message body must be at least 3 characters.';
+    }
+    return errors;
+  };
+
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!createForm.code.trim() || !createForm.bodyTemplate.trim()) {
-      toast.error('Template code and message body are required');
+    const errors = validateTemplateForm(createForm);
+    if (Object.keys(errors).length > 0) {
+      setCreateErrors(errors);
+      toast.error(Object.values(errors)[0] ?? 'Please check template fields.');
       return;
     }
+    setCreateErrors({});
     createMutation.mutate(createForm);
   };
 
   const handleEditSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTemplate) return;
-    if (!editForm.code.trim() || !editForm.bodyTemplate.trim()) {
-      toast.error('Template code and message body are required');
+    const errors = validateTemplateForm(editForm);
+    if (Object.keys(errors).length > 0) {
+      setEditErrors(errors);
+      toast.error(Object.values(errors)[0] ?? 'Please check template fields.');
       return;
     }
+    setEditErrors({});
     updateMutation.mutate({ id: selectedTemplate.id, values: editForm });
   };
 
@@ -516,23 +536,34 @@ export default function NotificationSettingsPage() {
                     <form onSubmit={handleEditSubmit} className="space-y-4">
                       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <div className="space-y-2">
-                          <Label htmlFor="edit-template-code">Event Code</Label>
+                          <Label htmlFor="edit-template-code">
+                            Event Code <span className="text-destructive">*</span>
+                          </Label>
                           <Input
                             id="edit-template-code"
                             className="numeric"
+                            aria-invalid={!!editErrors.code}
                             disabled={!isEditing || updateMutation.isPending}
                             value={isEditing ? editForm.code : selectedTemplate.code}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              setEditErrors((prev) => ({ ...prev, code: undefined }));
                               setEditForm((prev) => ({
                                 ...prev,
                                 code: e.target.value.toUpperCase().replace(/\s+/g, '_'),
-                              }))
-                            }
+                              }));
+                            }}
                             placeholder="FEE_DUE_REMINDER"
                           />
+                          {isEditing && editErrors.code && (
+                            <p className="text-xs font-medium text-destructive">
+                              {editErrors.code}
+                            </p>
+                          )}
                         </div>
                         <div className="space-y-2">
-                          <Label htmlFor="edit-template-channel">Delivery Channel</Label>
+                          <Label htmlFor="edit-template-channel">
+                            Delivery Channel <span className="text-destructive">*</span>
+                          </Label>
                           <Select
                             disabled={!isEditing || updateMutation.isPending}
                             value={
@@ -540,12 +571,13 @@ export default function NotificationSettingsPage() {
                                 ? editForm.channel
                                 : normalizeActiveChannel(selectedTemplate.channel)
                             }
-                            onValueChange={(value) =>
+                            onValueChange={(value) => {
+                              setEditErrors((prev) => ({ ...prev, subject: undefined }));
                               setEditForm((prev) => ({
                                 ...prev,
                                 channel: value as ActiveNotificationChannel,
-                              }))
-                            }
+                              }));
+                            }}
                           >
                             <SelectTrigger id="edit-template-channel">
                               <SelectValue />
@@ -563,32 +595,50 @@ export default function NotificationSettingsPage() {
 
                       {activeChannel === 'EMAIL' && (
                         <div className="space-y-2">
-                          <Label htmlFor="edit-template-subject">Email Subject</Label>
+                          <Label htmlFor="edit-template-subject">
+                            Email Subject <span className="text-destructive">*</span>
+                          </Label>
                           <Input
                             id="edit-template-subject"
+                            aria-invalid={!!editErrors.subject}
                             disabled={!isEditing || updateMutation.isPending}
                             value={isEditing ? editForm.subject : (selectedTemplate.subject ?? '')}
-                            onChange={(e) =>
-                              setEditForm((prev) => ({ ...prev, subject: e.target.value }))
-                            }
+                            onChange={(e) => {
+                              setEditErrors((prev) => ({ ...prev, subject: undefined }));
+                              setEditForm((prev) => ({ ...prev, subject: e.target.value }));
+                            }}
                             placeholder="e.g. Exam Results Available for {{student_name}}"
                           />
+                          {isEditing && editErrors.subject && (
+                            <p className="text-xs font-medium text-destructive">
+                              {editErrors.subject}
+                            </p>
+                          )}
                         </div>
                       )}
 
                       <div className="space-y-2">
-                        <Label htmlFor="edit-template-body">Message Body</Label>
+                        <Label htmlFor="edit-template-body">
+                          Message Body <span className="text-destructive">*</span>
+                        </Label>
                         <Textarea
                           id="edit-template-body"
                           className="min-h-[140px] font-mono text-sm"
+                          aria-invalid={!!editErrors.bodyTemplate}
                           disabled={!isEditing || updateMutation.isPending}
                           value={
                             isEditing ? editForm.bodyTemplate : selectedTemplate.bodyTemplate
                           }
-                          onChange={(e) =>
-                            setEditForm((prev) => ({ ...prev, bodyTemplate: e.target.value }))
-                          }
+                          onChange={(e) => {
+                            setEditErrors((prev) => ({ ...prev, bodyTemplate: undefined }));
+                            setEditForm((prev) => ({ ...prev, bodyTemplate: e.target.value }));
+                          }}
                         />
+                        {isEditing && editErrors.bodyTemplate && (
+                          <p className="text-xs font-medium text-destructive">
+                            {editErrors.bodyTemplate}
+                          </p>
+                        )}
                         <div className="pt-1 text-xs text-muted-foreground">
                           <span className="mb-1.5 flex items-center gap-1 font-medium text-foreground">
                             <Sparkles className="h-3 w-3 text-primary" aria-hidden="true" />
@@ -744,33 +794,43 @@ export default function NotificationSettingsPage() {
           <form onSubmit={handleCreateSubmit} className="space-y-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
-                <Label htmlFor="create-template-code">Event Code</Label>
+                <Label htmlFor="create-template-code">
+                  Event Code <span className="text-destructive">*</span>
+                </Label>
                 <Input
                   id="create-template-code"
                   required
+                  aria-invalid={!!createErrors.code}
                   className="numeric"
                   disabled={createMutation.isPending}
                   value={createForm.code}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setCreateErrors((prev) => ({ ...prev, code: undefined }));
                     setCreateForm((prev) => ({
                       ...prev,
                       code: e.target.value.toUpperCase().replace(/\s+/g, '_'),
-                    }))
-                  }
+                    }));
+                  }}
                   placeholder="FEE_DUE_REMINDER"
                 />
+                {createErrors.code && (
+                  <p className="text-xs font-medium text-destructive">{createErrors.code}</p>
+                )}
               </div>
               <div className="space-y-2">
-                <Label htmlFor="create-template-channel">Delivery Channel</Label>
+                <Label htmlFor="create-template-channel">
+                  Delivery Channel <span className="text-destructive">*</span>
+                </Label>
                 <Select
                   disabled={createMutation.isPending}
                   value={createForm.channel}
-                  onValueChange={(value) =>
+                  onValueChange={(value) => {
+                    setCreateErrors((prev) => ({ ...prev, subject: undefined }));
                     setCreateForm((prev) => ({
                       ...prev,
                       channel: value as ActiveNotificationChannel,
-                    }))
-                  }
+                    }));
+                  }}
                 >
                   <SelectTrigger id="create-template-channel">
                     <SelectValue />
@@ -788,32 +848,48 @@ export default function NotificationSettingsPage() {
 
             {createForm.channel === 'EMAIL' && (
               <div className="space-y-2">
-                <Label htmlFor="create-template-subject">Email Subject</Label>
+                <Label htmlFor="create-template-subject">
+                  Email Subject <span className="text-destructive">*</span>
+                </Label>
                 <Input
                   id="create-template-subject"
+                  aria-invalid={!!createErrors.subject}
                   disabled={createMutation.isPending}
                   value={createForm.subject}
-                  onChange={(e) =>
-                    setCreateForm((prev) => ({ ...prev, subject: e.target.value }))
-                  }
+                  onChange={(e) => {
+                    setCreateErrors((prev) => ({ ...prev, subject: undefined }));
+                    setCreateForm((prev) => ({ ...prev, subject: e.target.value }));
+                  }}
                   placeholder="Exam Results for {{exam_name}}"
                 />
+                {createErrors.subject && (
+                  <p className="text-xs font-medium text-destructive">{createErrors.subject}</p>
+                )}
               </div>
             )}
 
             <div className="space-y-2">
-              <Label htmlFor="create-template-body">Message Body</Label>
+              <Label htmlFor="create-template-body">
+                Message Body <span className="text-destructive">*</span>
+              </Label>
               <Textarea
                 id="create-template-body"
                 required
+                aria-invalid={!!createErrors.bodyTemplate}
                 className="min-h-[130px] font-mono text-sm"
                 disabled={createMutation.isPending}
                 value={createForm.bodyTemplate}
-                onChange={(e) =>
-                  setCreateForm((prev) => ({ ...prev, bodyTemplate: e.target.value }))
-                }
+                onChange={(e) => {
+                  setCreateErrors((prev) => ({ ...prev, bodyTemplate: undefined }));
+                  setCreateForm((prev) => ({ ...prev, bodyTemplate: e.target.value }));
+                }}
                 placeholder="Reminder: Fee installment of {{amount_due}} is due on {{due_date}} for {{student_name}}."
               />
+              {createErrors.bodyTemplate && (
+                <p className="text-xs font-medium text-destructive">
+                  {createErrors.bodyTemplate}
+                </p>
+              )}
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {AVAILABLE_VARIABLES.map((variable) => (
                   <button

@@ -2,10 +2,12 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowUpRight,
+  CalendarRange,
   Check,
   CheckCircle2,
   Clock,
@@ -17,10 +19,15 @@ import {
   Loader2,
   Plus,
 } from 'lucide-react';
+import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
+import { z } from 'zod';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
+import { useCourses } from '@/lib/hooks/use-courses';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge, StatusBadge } from '@/components/ui/badge';
@@ -37,9 +44,23 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
+import {
+  Form,
+  FormControl,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { PageHeader } from '@/components/ui/page-header';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { KpiCardSkeleton, TableSkeleton } from '@/components/ui/skeleton';
 import {
   Table,
@@ -65,6 +86,8 @@ interface FeeLedgerStudent {
   lastName: string;
   enrollmentNumber?: string | null;
   phone?: string | null;
+  course?: { id: string; name: string } | null;
+  session?: { id: string; name: string; isCurrent?: boolean } | null;
   feeInstallments: FeeInstallmentItem[];
 }
 
@@ -73,7 +96,24 @@ interface FeeStructureItem {
   name: string;
   totalAmount: number;
   isArchived: boolean;
+  sessionId?: string | null;
+  session?: { id: string; name: string; isCurrent?: boolean } | null;
 }
+
+const feeStructureSchema = z.object({
+  courseId: z.string().uuid('Course is required'),
+  sessionId: z.string().uuid('Academic session is required'),
+  name: z.string().trim().min(2, 'Template name must be at least 2 characters'),
+  totalAmount: z
+    .string()
+    .trim()
+    .refine((value) => {
+      const parsed = Number.parseFloat(value);
+      return Number.isFinite(parsed) && parsed > 0;
+    }, 'Enter a valid amount greater than ₹0'),
+});
+
+type FeeStructureFormValues = z.infer<typeof feeStructureSchema>;
 
 function summarizeStudentFees(student: FeeLedgerStudent) {
   let totalDue = 0;
@@ -137,9 +177,25 @@ export default function FeesGlobalLedgerPage() {
   const queryClient = useQueryClient();
 
   const [filters, setFilters] = useState<Record<string, string>>({});
+  const [sessionFilter, setSessionFilter] = useState<string>('ALL');
   const [isNewStructureOpen, setIsNewStructureOpen] = useState(false);
-  const [newStructureData, setNewStructureData] = useState({ name: '', totalAmount: '' });
   const [copiedStudentId, setCopiedStudentId] = useState<string | null>(null);
+  const [nameAutoSuggested, setNameAutoSuggested] = useState(true);
+
+  const { sessions, currentSession } = useAcademicSessions();
+  const { courses } = useCourses();
+
+  const structureForm = useForm<FeeStructureFormValues>({
+    resolver: zodResolver(feeStructureSchema),
+    defaultValues: {
+      courseId: '',
+      sessionId: '',
+      name: '',
+      totalAmount: '',
+    },
+  });
+
+  const watchedStructureAmount = structureForm.watch('totalAmount');
 
   const {
     data: students = [],
@@ -148,10 +204,13 @@ export default function FeesGlobalLedgerPage() {
     isError: ledgerError,
     refetch: refetchLedger,
   } = useQuery<FeeLedgerStudent[]>({
-    queryKey: ['fees-ledger', activeBranchId],
+    queryKey: ['fees-ledger', activeBranchId, sessionFilter],
     queryFn: async () => {
       const res = await apiClient.get<FeeLedgerStudent[]>('/fees', {
-        params: { branchId: activeBranchId },
+        params: {
+          branchId: activeBranchId,
+          ...(sessionFilter !== 'ALL' ? { sessionId: sessionFilter } : {}),
+        },
       });
       return res.data;
     },
@@ -165,10 +224,13 @@ export default function FeesGlobalLedgerPage() {
     isError: structuresError,
     refetch: refetchStructures,
   } = useQuery<FeeStructureItem[]>({
-    queryKey: ['fees-structures', activeBranchId],
+    queryKey: ['fees-structures', activeBranchId, sessionFilter],
     queryFn: async () => {
       const res = await apiClient.get<FeeStructureItem[]>('/fees/structures', {
-        params: { branchId: activeBranchId },
+        params: {
+          branchId: activeBranchId,
+          ...(sessionFilter !== 'ALL' ? { sessionId: sessionFilter } : {}),
+        },
       });
       return res.data;
     },
@@ -176,21 +238,41 @@ export default function FeesGlobalLedgerPage() {
   });
 
   const createStructureMutation = useMutation({
-    mutationFn: async (data: { name: string; totalAmount: number }) => {
+    mutationFn: async (data: { name: string; totalAmount: number; sessionId: string }) => {
       await apiClient.post('/fees/structures', data);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['fees-structures', activeBranchId] });
+      queryClient.invalidateQueries({ queryKey: ['fees-structures'] });
       setIsNewStructureOpen(false);
-      setNewStructureData({ name: '', totalAmount: '' });
-      toast.success('Fee structure created successfully');
+      structureForm.reset({
+        courseId: '',
+        sessionId: currentSession?.id ?? sessions[0]?.id ?? '',
+        name: '',
+        totalAmount: '',
+      });
+      setNameAutoSuggested(true);
+      toast.success('Fee structure created.');
     },
     onError: (err: unknown) => {
-      const msg = (err as { response?: { data?: { message?: string | string[] } } })?.response
-        ?.data?.message;
-      toast.error(Array.isArray(msg) ? msg.join(', ') : msg || 'Failed to create fee structure');
+      toast.error(getApiErrorMessage(err, 'Failed to create fee structure.'));
     },
   });
+
+  const handleOpenNewStructure = (open: boolean) => {
+    setIsNewStructureOpen(open);
+    if (open) {
+      structureForm.reset({
+        courseId: '',
+        sessionId:
+          sessionFilter !== 'ALL'
+            ? sessionFilter
+            : currentSession?.id ?? sessions[0]?.id ?? '',
+        name: '',
+        totalAmount: '',
+      });
+      setNameAutoSuggested(true);
+    }
+  };
 
   const handleCopyReminder = async (
     student: FeeLedgerStudent,
@@ -221,24 +303,20 @@ export default function FeesGlobalLedgerPage() {
     }
   };
 
-  const handleCreateStructure = (e: React.FormEvent) => {
-    e.preventDefault();
-    const numericRupees = Number.parseFloat(newStructureData.totalAmount);
-    if (!Number.isFinite(numericRupees) || numericRupees <= 0) {
-      toast.error('Enter a valid amount greater than ₹0.');
-      return;
-    }
+  const handleCreateStructure = (values: FeeStructureFormValues) => {
+    const numericRupees = Number.parseFloat(values.totalAmount);
     createStructureMutation.mutate({
-      name: newStructureData.name.trim(),
+      name: values.name.trim(),
       totalAmount: Math.round(numericRupees * 100),
+      sessionId: values.sessionId,
     });
   };
 
   const structurePreviewPaise = useMemo(() => {
-    const parsed = Number.parseFloat(newStructureData.totalAmount);
+    const parsed = Number.parseFloat(watchedStructureAmount || '');
     if (!Number.isFinite(parsed) || parsed <= 0) return 0;
     return Math.round(parsed * 100);
-  }, [newStructureData.totalAmount]);
+  }, [watchedStructureAmount]);
 
   const metrics = useMemo(() => {
     let totalBilled = 0;
@@ -319,12 +397,30 @@ export default function FeesGlobalLedgerPage() {
         title="Fees Command Center"
         description="Track branch receivables, collection efficiency, overdue reminders, and tuition fee templates."
       >
-        {isFetching && !loadingLedger && (
-          <Badge variant="secondary" className="gap-1.5">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            Syncing
-          </Badge>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Select value={sessionFilter} onValueChange={setSessionFilter}>
+            <SelectTrigger className="w-48 bg-card" aria-label="Filter fees by academic session">
+              <CalendarRange className="mr-1.5 h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+              <SelectValue placeholder="All Sessions" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">All Academic Sessions</SelectItem>
+              {sessions.map((s) => (
+                <SelectItem key={s.id} value={s.id}>
+                  <span className="numeric">{s.name}</span>
+                  {s.isCurrent ? ' (Current)' : ''}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          {isFetching && !loadingLedger && (
+            <Badge variant="secondary" className="gap-1.5">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              Syncing
+            </Badge>
+          )}
+        </div>
       </PageHeader>
 
       {loadingLedger ? (
@@ -517,6 +613,20 @@ export default function FeesGlobalLedgerPage() {
                                   <div className="numeric text-xs text-muted-foreground">
                                     {student.enrollmentNumber || 'No Enrol ID'}
                                   </div>
+                                  {(student.course?.name || student.session?.name) && (
+                                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                                      {student.course?.name && (
+                                        <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                                          {student.course.name}
+                                        </Badge>
+                                      )}
+                                      {student.session?.name && (
+                                        <Badge variant="secondary" className="numeric px-1.5 py-0 text-[10px]">
+                                          {student.session.name}
+                                        </Badge>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
                               </div>
                             </TableCell>
@@ -715,7 +825,7 @@ export default function FeesGlobalLedgerPage() {
                       </CardDescription>
                     </div>
 
-                    <Dialog open={isNewStructureOpen} onOpenChange={setIsNewStructureOpen}>
+                    <Dialog open={isNewStructureOpen} onOpenChange={handleOpenNewStructure}>
                       <DialogTrigger asChild>
                         <Button size="sm">
                           <Plus className="h-4 w-4" aria-hidden="true" />
@@ -726,91 +836,177 @@ export default function FeesGlobalLedgerPage() {
                         <DialogHeader>
                           <DialogTitle>Create Fee Structure</DialogTitle>
                           <DialogDescription>
-                            Define a reusable tuition fee template stored securely in integer paise.
+                            Link a course track and academic session to a standardized tuition fee template.
                           </DialogDescription>
                         </DialogHeader>
-                        <form onSubmit={handleCreateStructure} className="space-y-4 pt-2">
-                          <div className="space-y-2">
-                            <Label htmlFor="structure-name">Template Name</Label>
-                            <Input
-                              id="structure-name"
-                              required
-                              placeholder="e.g. Class 10 PCM, Target JEE"
-                              value={newStructureData.name}
-                              onChange={(e) =>
-                                setNewStructureData({
-                                  ...newStructureData,
-                                  name: e.target.value,
-                                })
-                              }
-                            />
-                          </div>
-                          <div className="space-y-2">
-                            <Label htmlFor="structure-amount">Total Amount (₹)</Label>
-                            <div className="relative">
-                              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
-                                ₹
-                              </span>
-                              <Input
-                                id="structure-amount"
-                                type="number"
-                                required
-                                min="1"
-                                step="0.01"
-                                placeholder="45000"
-                                className="numeric pl-7"
-                                value={newStructureData.totalAmount}
-                                onChange={(e) =>
-                                  setNewStructureData({
-                                    ...newStructureData,
-                                    totalAmount: e.target.value,
-                                  })
-                                }
+                        <Form {...structureForm}>
+                          <form
+                            onSubmit={structureForm.handleSubmit(handleCreateStructure)}
+                            className="space-y-4 pt-2"
+                          >
+                            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                              <FormField
+                                control={structureForm.control}
+                                name="courseId"
+                                render={({ field }) => (
+                                  <FormItem>
+                                    <FormLabel>
+                                      Course Track <span className="text-destructive">*</span>
+                                    </FormLabel>
+                                    <Select
+                                      value={field.value}
+                                      onValueChange={(value) => {
+                                        field.onChange(value);
+                                        const selectedCourse = courses.find((c) => c.id === value);
+                                        if (selectedCourse && nameAutoSuggested) {
+                                          structureForm.setValue(
+                                            'name',
+                                            `${selectedCourse.name} Tuition`,
+                                            { shouldValidate: true },
+                                          );
+                                        }
+                                      }}
+                                    >
+                                      <FormControl>
+                                        <SelectTrigger>
+                                          <SelectValue placeholder="Select course" />
+                                        </SelectTrigger>
+                                      </FormControl>
+                                      <SelectContent>
+                                        {courses.map((course) => (
+                                          <SelectItem key={course.id} value={course.id}>
+                                            {course.name}
+                                          </SelectItem>
+                                        ))}
+                                      </SelectContent>
+                                    </Select>
+                                    <FormMessage />
+                                  </FormItem>
+                                )}
+                              />
+
+                              <FormField
+                                control={structureForm.control}
+                                name="sessionId"
+                                render={({ field }) => (
+                                  <FormItem>
+                                    <FormLabel>
+                                      Academic Session <span className="text-destructive">*</span>
+                                    </FormLabel>
+                                    <Select value={field.value} onValueChange={field.onChange}>
+                                      <FormControl>
+                                        <SelectTrigger>
+                                          <SelectValue placeholder="Select session" />
+                                        </SelectTrigger>
+                                      </FormControl>
+                                      <SelectContent>
+                                        {sessions.map((s) => (
+                                          <SelectItem key={s.id} value={s.id}>
+                                            <span className="numeric">{s.name}</span>
+                                            {s.isCurrent ? ' (Current)' : ''}
+                                          </SelectItem>
+                                        ))}
+                                      </SelectContent>
+                                    </Select>
+                                    <FormMessage />
+                                  </FormItem>
+                                )}
                               />
                             </div>
-                          </div>
 
-                          {structurePreviewPaise > 0 && (
-                            <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs">
-                              <p className="font-medium text-foreground">Enrollment schedule preview</p>
-                              <div className="mt-1.5 flex items-center justify-between text-muted-foreground">
-                                <span>Lump Sum (1×)</span>
-                                <span className="numeric font-semibold text-foreground">
-                                  {formatCurrencyFromPaise(structurePreviewPaise)}
-                                </span>
-                              </div>
-                              <div className="mt-1 flex items-center justify-between text-muted-foreground">
-                                <span>2-Installment Plan (50% × 2)</span>
-                                <span className="numeric font-medium text-foreground">
-                                  {formatCurrencyFromPaise(Math.round(structurePreviewPaise / 2))} +{' '}
-                                  {formatCurrencyFromPaise(
-                                    structurePreviewPaise - Math.round(structurePreviewPaise / 2),
-                                  )}
-                                </span>
-                              </div>
-                            </div>
-                          )}
+                            <FormField
+                              control={structureForm.control}
+                              name="name"
+                              render={({ field }) => (
+                                <FormItem>
+                                  <FormLabel>
+                                    Template Name <span className="text-destructive">*</span>
+                                  </FormLabel>
+                                  <FormControl>
+                                    <Input
+                                      placeholder="e.g. Class 10 PCM, Target JEE"
+                                      {...field}
+                                      onChange={(e) => {
+                                        setNameAutoSuggested(e.target.value.trim() === '');
+                                        field.onChange(e);
+                                      }}
+                                    />
+                                  </FormControl>
+                                  <FormMessage />
+                                </FormItem>
+                              )}
+                            />
 
-                          <DialogFooter className="pt-2">
-                            <Button
-                              type="button"
-                              variant="outline"
-                              onClick={() => setIsNewStructureOpen(false)}
-                              disabled={createStructureMutation.isPending}
-                            >
-                              Cancel
-                            </Button>
-                            <Button type="submit" isLoading={createStructureMutation.isPending}>
-                              {createStructureMutation.isPending ? 'Creating…' : 'Create Structure'}
-                            </Button>
-                          </DialogFooter>
-                        </form>
+                            <FormField
+                              control={structureForm.control}
+                              name="totalAmount"
+                              render={({ field }) => (
+                                <FormItem>
+                                  <FormLabel>
+                                    Total Amount (₹) <span className="text-destructive">*</span>
+                                  </FormLabel>
+                                  <FormControl>
+                                    <div className="relative">
+                                      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
+                                        ₹
+                                      </span>
+                                      <Input
+                                        type="number"
+                                        min="1"
+                                        step="0.01"
+                                        placeholder="45000"
+                                        className="numeric pl-7"
+                                        {...field}
+                                      />
+                                    </div>
+                                  </FormControl>
+                                  <FormMessage />
+                                </FormItem>
+                              )}
+                            />
+
+                            {structurePreviewPaise > 0 && (
+                              <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs">
+                                <p className="font-medium text-foreground">Enrollment schedule preview</p>
+                                <div className="mt-1.5 flex items-center justify-between text-muted-foreground">
+                                  <span>Lump Sum (1×)</span>
+                                  <span className="numeric font-semibold text-foreground">
+                                    {formatCurrencyFromPaise(structurePreviewPaise)}
+                                  </span>
+                                </div>
+                                <div className="mt-1 flex items-center justify-between text-muted-foreground">
+                                  <span>2-Installment Plan (50% × 2)</span>
+                                  <span className="numeric font-medium text-foreground">
+                                    {formatCurrencyFromPaise(Math.round(structurePreviewPaise / 2))} +{' '}
+                                    {formatCurrencyFromPaise(
+                                      structurePreviewPaise - Math.round(structurePreviewPaise / 2),
+                                    )}
+                                  </span>
+                                </div>
+                              </div>
+                            )}
+
+                            <DialogFooter className="pt-2">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => handleOpenNewStructure(false)}
+                                disabled={createStructureMutation.isPending}
+                              >
+                                Cancel
+                              </Button>
+                              <Button type="submit" isLoading={createStructureMutation.isPending}>
+                                {createStructureMutation.isPending ? 'Creating…' : 'Create Structure'}
+                              </Button>
+                            </DialogFooter>
+                          </form>
+                        </Form>
                       </DialogContent>
                     </Dialog>
                   </CardHeader>
                   <CardContent className="p-0">
                     {loadingStructures ? (
-                      <TableSkeleton rows={4} columns={3} />
+                      <TableSkeleton rows={4} columns={4} />
                     ) : structuresError ? (
                       <EmptyState type="error" retry={refetchStructures} />
                     ) : feeStructures.length === 0 ? (
@@ -820,7 +1016,7 @@ export default function FeesGlobalLedgerPage() {
                         description="Create your first fee template to enable streamlined admissions."
                         action={{
                           label: 'New Structure',
-                          onClick: () => setIsNewStructureOpen(true),
+                          onClick: () => handleOpenNewStructure(true),
                         }}
                       />
                     ) : (
@@ -828,6 +1024,7 @@ export default function FeesGlobalLedgerPage() {
                         <TableHeader>
                           <TableRow>
                             <TableHead>Template Name</TableHead>
+                            <TableHead>Academic Session</TableHead>
                             <TableHead className="text-right">Total Amount</TableHead>
                             <TableHead>Status</TableHead>
                           </TableRow>
@@ -837,6 +1034,18 @@ export default function FeesGlobalLedgerPage() {
                             <TableRow key={struct.id}>
                               <TableCell className="font-medium text-foreground">
                                 {struct.name}
+                              </TableCell>
+                              <TableCell>
+                                {struct.session?.name ? (
+                                  <Badge
+                                    variant={struct.session.isCurrent ? 'default' : 'secondary'}
+                                    className="numeric"
+                                  >
+                                    {struct.session.name}
+                                  </Badge>
+                                ) : (
+                                  <span className="text-xs italic text-muted-foreground">Unscoped</span>
+                                )}
                               </TableCell>
                               <TableCell className="numeric text-right font-semibold text-foreground">
                                 {formatCurrencyFromPaise(struct.totalAmount)}

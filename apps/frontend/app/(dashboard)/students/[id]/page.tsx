@@ -156,6 +156,10 @@ interface StudentProfile {
   isHosteler: boolean;
   discountPercent: unknown;
   paymentType: string;
+  courseId?: string | null;
+  sessionId?: string | null;
+  course?: { id: string; name: string; code?: string } | null;
+  session?: { id: string; name: string; isCurrent?: boolean } | null;
   guardians: StudentGuardian[];
   enrollments: StudentEnrollment[];
   documents: StudentDocument[];
@@ -403,14 +407,35 @@ function StudentSummary({
             <div className="flex flex-wrap items-center gap-2">
               <StatusBadge status={student.status} />
               <Badge variant="outline">{formatEnumLabel(student.gender)}</Badge>
+              {student.course?.name && <Badge variant="info">{student.course.name}</Badge>}
+              {student.session?.name && (
+                <Badge variant="outline" className="numeric">
+                  Session {student.session.name}
+                </Badge>
+              )}
               {student.isHosteler && <Badge variant="info">Hosteler</Badge>}
             </div>
 
-            <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-3">
+            <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-5">
               <DetailItem label="Enrollment number">
                 <span className="numeric font-semibold text-foreground">
                   {student.enrollmentNumber}
                 </span>
+              </DetailItem>
+              <DetailItem label="Course">
+                {student.course?.name ||
+                  activeEnrollment?.batch?.course?.name || (
+                    <span className="text-muted-foreground">Not assigned</span>
+                  )}
+              </DetailItem>
+              <DetailItem label="Academic session">
+                {student.session?.name ? (
+                  <span className="numeric font-medium text-foreground">
+                    {student.session.name}
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground">Not assigned</span>
+                )}
               </DetailItem>
               <DetailItem label="Active batch">
                 {activeBatch ? (
@@ -556,6 +581,16 @@ function OverviewTab({ student }: { student: StudentProfile }) {
           </CardHeader>
           <CardContent>
             <dl className="grid gap-y-5">
+              <DetailItem label="Course">
+                {student.course?.name ||
+                  activeEnrollment?.batch?.course?.name ||
+                  'Not assigned'}
+              </DetailItem>
+              <DetailItem label="Academic session">
+                <span className="numeric">
+                  {student.session?.name || 'Not assigned'}
+                </span>
+              </DetailItem>
               <DetailItem label="Active enrollment status">
                 {activeEnrollment ? (
                   <StatusBadge status={activeEnrollment.status} />

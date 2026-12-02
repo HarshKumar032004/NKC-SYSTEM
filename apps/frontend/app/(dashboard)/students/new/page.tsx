@@ -1,11 +1,11 @@
 'use client';
 
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Controller, useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import type { z } from 'zod';
+import { z } from 'zod';
 import { CreateStudentSchema } from '@nkc/shared-types';
 import {
   ArrowLeft,
@@ -26,6 +26,8 @@ import { toast } from 'sonner';
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
+import { useCourses } from '@/lib/hooks/use-courses';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import {
@@ -51,26 +53,120 @@ import { cn } from '@/lib/utils';
 const STEPS = [
   { id: 1, code: '01', name: 'Personal Details', subtitle: 'Identity & contact', icon: User },
   { id: 2, code: '02', name: 'Guardians', subtitle: 'Emergency & parent info', icon: Users },
-  { id: 3, code: '03', name: 'Academic & Allocation', subtitle: 'Batch & photo', icon: GraduationCap },
+  { id: 3, code: '03', name: 'Academic & Allocation', subtitle: 'Course, session & batch', icon: GraduationCap },
   { id: 4, code: '04', name: 'Finance & Hostel', subtitle: 'Fee structures & terms', icon: CreditCard },
   { id: 5, code: '05', name: 'Documents', subtitle: 'R2 vault attachments', icon: FolderUp },
 ] as const;
 
+const PHONE_VALIDATION = z
+  .string()
+  .trim()
+  .refine(
+    (v) => /^[0-9+\-()\s]{10,20}$/.test(v) && v.replace(/\D/g, '').length >= 10,
+    'Enter a valid 10+ digit phone number',
+  );
+
+const WizardStudentSchema = CreateStudentSchema.extend({
+  firstName: z
+    .string()
+    .trim()
+    .min(2, 'First name must be at least 2 non-whitespace characters')
+    .max(100, 'First name cannot exceed 100 characters'),
+  lastName: z
+    .string()
+    .trim()
+    .min(1, 'Last name is required')
+    .max(100, 'Last name cannot exceed 100 characters'),
+  dob: z.preprocess(
+    (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+    z.coerce.date({ message: 'Valid date of birth is required' }),
+  ),
+  email: z
+    .string()
+    .trim()
+    .refine((v) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Please enter a valid email address')
+    .optional(),
+  phone: z
+    .string()
+    .trim()
+    .refine(
+      (v) => !v || (/^[0-9+\-()\s]{10,20}$/.test(v) && v.replace(/\D/g, '').length >= 10),
+      'Phone must have at least 10 digits',
+    )
+    .optional(),
+  aadharNumber: z
+    .string()
+    .trim()
+    .refine((v) => !v || (v.length >= 12 && v.length <= 20), 'Aadhaar number must be 12-20 characters')
+    .optional(),
+  previousSchool: z.string().trim().max(255).optional(),
+  address: z.string().trim().optional(),
+  courseId: z.string().uuid('Please select a course'),
+  sessionId: z.string().uuid('Please select an academic session'),
+  batchId: z.string().uuid('Please select a batch'),
+  guardians: z
+    .array(
+      z.object({
+        id: z.string().uuid().optional(),
+        name: z
+          .string()
+          .trim()
+          .min(2, 'Guardian name must be at least 2 characters')
+          .max(150),
+        relationship: z
+          .string()
+          .trim()
+          .min(2, 'Relationship is required')
+          .max(50),
+        phone: PHONE_VALIDATION,
+        email: z
+          .string()
+          .trim()
+          .refine((v) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Enter a valid guardian email')
+          .optional(),
+        occupation: z.string().trim().max(100).optional(),
+        isPrimary: z.boolean().default(false),
+      }),
+    )
+    .min(1, 'At least one guardian is required'),
+});
+
+type WizardFormInput = z.input<typeof WizardStudentSchema>;
+type WizardFormOutput = z.infer<typeof WizardStudentSchema>;
+
+const STEP_FIELDS_MAP = new Map<number, Array<keyof WizardFormInput>>([
+  [1, ['firstName', 'lastName', 'dob', 'gender', 'email', 'phone', 'aadharNumber']],
+  [2, ['guardians']],
+  [3, ['courseId', 'sessionId', 'batchId', 'admissionDate', 'previousSchool', 'address']],
+  [4, ['isHosteler', 'paymentType', 'feeStructureIds', 'discountPercent']],
+  [5, []],
+]);
+
 interface BatchItem {
   id: string;
   name: string;
+  courseId?: string;
+  sessionId?: string | null;
 }
 
 interface FeeStructureItem {
   id: string;
   name: string;
   totalAmount: number;
+  sessionId?: string | null;
+  session?: { id: string; name: string } | null;
 }
 
 function NewStudentPageContent() {
   const router = useRouter();
   const [step, setStep] = useState(1);
-  const activeBranchId = useAuthStore((state) => state.activeBranchId);
+  const [maxValidatedStep, setMaxValidatedStep] = useState(1);
+  const { user, activeBranchId } = useAuthStore();
+  const effectiveBranchId = activeBranchId || user?.branchId || '';
+
+  const { activeSessions, currentSession } = useAcademicSessions({ activeOnly: true });
+  const { courses } = useCourses();
+
   const [batches, setBatches] = useState<BatchItem[]>([]);
   const [feeStructures, setFeeStructures] = useState<FeeStructureItem[]>([]);
   const [documents, setDocuments] = useState<{ file: File; name: string }[]>([]);
@@ -83,23 +179,24 @@ function NewStudentPageContent() {
   const nameParam = searchParams.get('name') || '';
   const phoneParam = searchParams.get('phone') || '';
   const emailParam = searchParams.get('email') || '';
+  const courseIdParam = searchParams.get('courseId') || '';
+  const sessionIdParam = searchParams.get('sessionId') || '';
 
-  const nameParts = nameParam.split(' ');
+  const nameParts = nameParam.trim().split(/\s+/).filter(Boolean);
   const initialFirstName = nameParts[0] || '';
   const initialLastName = nameParts.slice(1).join(' ') || '';
 
-  const form = useForm<
-    z.input<typeof CreateStudentSchema>,
-    unknown,
-    z.infer<typeof CreateStudentSchema>
-  >({
-    resolver: zodResolver(CreateStudentSchema),
+  const form = useForm<WizardFormInput, unknown, WizardFormOutput>({
+    resolver: zodResolver(WizardStudentSchema),
+    mode: 'onBlur',
     defaultValues: {
       firstName: initialFirstName,
       lastName: initialLastName,
       gender: 'MALE',
       bloodGroup: 'O_POS',
-      branchId: activeBranchId || '',
+      branchId: effectiveBranchId,
+      courseId: courseIdParam,
+      sessionId: sessionIdParam || currentSession?.id || '',
       guardians: [
         { name: '', relationship: 'Father', phone: '', email: '', occupation: '', isPrimary: true },
       ],
@@ -107,61 +204,137 @@ function NewStudentPageContent() {
       email: emailParam,
       phone: phoneParam,
       aadharNumber: '',
-      admissionDate: new Date(),
+      admissionDate: new Date().toISOString().split('T')[0] as unknown as Date,
       previousSchool: '',
+      address: '',
       isHosteler: false,
       discountPercent: 0,
       paymentType: 'LUMP_SUM',
+      feeStructureIds: [],
       leadId: leadId || undefined,
     },
   });
 
   useEffect(() => {
-    if (activeBranchId) {
-      form.setValue('branchId', activeBranchId);
+    if (effectiveBranchId) {
+      form.setValue('branchId', effectiveBranchId);
       apiClient
-        .get<BatchItem[]>(`/operations/batches?branchId=${activeBranchId}`)
-        .then((res) => setBatches(res.data))
+        .get<BatchItem[]>('/operations/batches', { params: { branchId: effectiveBranchId } })
+        .then((res) => setBatches(Array.isArray(res.data) ? res.data : []))
         .catch(console.error);
       apiClient
-        .get<FeeStructureItem[]>(`/fees/structures?branchId=${activeBranchId}`)
-        .then((res) => setFeeStructures(res.data))
+        .get<FeeStructureItem[]>('/fees/structures', { params: { branchId: effectiveBranchId } })
+        .then((res) => setFeeStructures(Array.isArray(res.data) ? res.data : []))
         .catch(console.error);
     }
-  }, [activeBranchId, form]);
+  }, [effectiveBranchId, form]);
+
+  // Pre-fill sessionId with currentSession when loaded (if not explicitly set via URL param)
+  useEffect(() => {
+    if (!form.getValues('sessionId') && currentSession?.id) {
+      form.setValue('sessionId', currentSession.id, { shouldValidate: false });
+    }
+  }, [currentSession?.id, form]);
+
+  const selectedCourseId = form.watch('courseId');
+  const selectedSessionId = form.watch('sessionId');
+  const selectedBatchId = form.watch('batchId');
+
+  const filteredBatches = useMemo(() => {
+    return batches.filter((b) => {
+      if (selectedCourseId && b.courseId && b.courseId !== selectedCourseId) return false;
+      if (selectedSessionId && b.sessionId !== selectedSessionId) return false;
+      return true;
+    });
+  }, [batches, selectedCourseId, selectedSessionId]);
+
+  // Clear batchId whenever course or session changes away from current batch
+  useEffect(() => {
+    if (selectedBatchId && !filteredBatches.some((b) => b.id === selectedBatchId)) {
+      form.setValue('batchId', '', { shouldValidate: step >= 3 });
+    }
+  }, [filteredBatches, selectedBatchId, form, step]);
+
+  const relevantFeeStructures = useMemo(() => {
+    const matching = feeStructures.filter(
+      (f) => !selectedSessionId || !f.sessionId || f.sessionId === selectedSessionId,
+    );
+    return matching.length > 0 ? matching : feeStructures;
+  }, [feeStructures, selectedSessionId]);
 
   const { fields: guardianFields, append: appendGuardian, remove: removeGuardian } = useFieldArray({
     control: form.control,
     name: 'guardians',
   });
 
-  const onSubmit = async (data: z.infer<typeof CreateStudentSchema>) => {
+  const handleNextStep = async () => {
+    const fieldsToValidate = STEP_FIELDS_MAP.get(step) ?? [];
+    const isValid =
+      fieldsToValidate.length === 0
+        ? true
+        : await form.trigger(fieldsToValidate, { shouldFocus: true });
+
+    if (!isValid) {
+      toast.error('Please fix the highlighted required fields before continuing.');
+      return;
+    }
+
+    const next = Math.min(STEPS.length, step + 1);
+    setMaxValidatedStep((prev) => Math.max(prev, next));
+    setStep(next);
+  };
+
+  const handleStepperSelect = async (targetStep: number) => {
+    if (targetStep === step) return;
+    if (targetStep > maxValidatedStep) {
+      toast.info('Please complete the current step before jumping ahead.');
+      return;
+    }
+    if (targetStep > step) {
+      const fieldsToValidate = STEP_FIELDS_MAP.get(step) ?? [];
+      const isValid =
+        fieldsToValidate.length === 0
+          ? true
+          : await form.trigger(fieldsToValidate, { shouldFocus: true });
+      if (!isValid) {
+        toast.error('Please fix the highlighted fields on this step first.');
+        return;
+      }
+    }
+    setStep(targetStep);
+  };
+
+  const onSubmit = async (data: WizardFormOutput) => {
+    let createdStudentId: string | null = null;
     try {
       setIsUploading(true);
 
       const res = await apiClient.post<{ id: string }>('/students', {
         ...data,
-        aadharNumber: data.aadharNumber || undefined,
-        email: data.email || undefined,
-        phone: data.phone || undefined,
-        previousSchool: data.previousSchool || undefined,
-        address: data.address || undefined,
+        firstName: data.firstName.trim(),
+        lastName: data.lastName.trim(),
+        courseId: data.courseId,
+        sessionId: data.sessionId,
+        aadharNumber: data.aadharNumber?.trim() || undefined,
+        email: data.email?.trim() || undefined,
+        phone: data.phone?.trim() || undefined,
+        previousSchool: data.previousSchool?.trim() || undefined,
+        address: data.address?.trim() || undefined,
         leadId: leadId || undefined,
       });
-      const studentId = res.data.id;
+      createdStudentId = res.data.id;
 
       if (photoFile) {
         try {
           const intentRes = await apiClient.post<{ uploadUrl: string; fileKey: string }>(
-            `/students/${studentId}/photo/upload-intent`,
+            `/students/${createdStudentId}/photo/upload-intent`,
             {
               mimeType: photoFile.type,
               sizeBytes: photoFile.size,
-            }
+            },
           );
 
           const { uploadUrl, fileKey } = intentRes.data;
-
           const uploadRes = await fetch(uploadUrl, {
             method: 'PUT',
             body: photoFile,
@@ -170,9 +343,7 @@ function NewStudentPageContent() {
 
           if (!uploadRes.ok) throw new Error('Failed to upload photo');
 
-          await apiClient.patch(`/students/${studentId}`, {
-            photoUrl: fileKey,
-          });
+          await apiClient.patch(`/students/${createdStudentId}`, { photoUrl: fileKey });
         } catch (e) {
           console.error('Failed to upload photo:', e);
           toast.error('Student created, but photo upload failed.');
@@ -184,16 +355,15 @@ function NewStudentPageContent() {
           documents.map(async (doc) => {
             try {
               const intentRes = await apiClient.post<{ uploadUrl: string; fileKey: string }>(
-                `/students/${studentId}/documents/upload-intent`,
+                `/students/${createdStudentId}/documents/upload-intent`,
                 {
                   fileName: doc.file.name,
                   mimeType: doc.file.type,
                   sizeBytes: doc.file.size,
-                }
+                },
               );
 
               const { uploadUrl, fileKey } = intentRes.data;
-
               const uploadRes = await fetch(uploadUrl, {
                 method: 'PUT',
                 body: doc.file,
@@ -202,7 +372,7 @@ function NewStudentPageContent() {
 
               if (!uploadRes.ok) throw new Error('Failed to upload document');
 
-              await apiClient.post(`/students/${studentId}/documents/confirm`, {
+              await apiClient.post(`/students/${createdStudentId}/documents/confirm`, {
                 fileKey,
                 documentType: doc.name,
               });
@@ -210,23 +380,25 @@ function NewStudentPageContent() {
               console.error(`Failed to upload ${doc.name}:`, e);
               throw new Error(`Failed to upload document ${doc.name}.`);
             }
-          })
+          }),
         );
       }
 
       toast.success('Student admitted and enrolled.');
-      router.push(`/students/${studentId}`);
+      router.push(`/students/${createdStudentId}`);
     } catch (error: unknown) {
       console.error('Failed to create student:', error);
       setIsUploading(false);
-      toast.error(getApiErrorMessage(error, 'Failed to create student or upload documents.'));
-      router.push('/students');
+      toast.error(getApiErrorMessage(error, 'Failed to enroll student. Please review your entries.'));
+      if (createdStudentId) {
+        router.push(`/students/${createdStudentId}`);
+      }
     }
   };
 
   const onInvalid = (errors: Record<string, unknown>) => {
     const errorFields = Object.keys(errors).join(', ');
-    toast.error(`Please fix errors before submitting. Check fields: ${errorFields}`);
+    toast.error(`Please fix required fields: ${errorFields}`);
 
     if (
       errors.firstName ||
@@ -236,14 +408,12 @@ function NewStudentPageContent() {
       errors.bloodGroup ||
       errors.email ||
       errors.phone ||
-      errors.aadharNumber ||
-      errors.admissionDate ||
-      errors.previousSchool
+      errors.aadharNumber
     ) {
       setStep(1);
     } else if (errors.guardians) {
       setStep(2);
-    } else if (errors.batchId || errors.branchId) {
+    } else if (errors.courseId || errors.sessionId || errors.batchId || errors.branchId) {
       setStep(3);
     } else if (errors.isHosteler || errors.discountPercent || errors.paymentType || errors.feeStructureIds) {
       setStep(4);
@@ -260,8 +430,8 @@ function NewStudentPageContent() {
         title="Enroll Student"
         description={
           leadId
-            ? 'Converting qualified admissions lead into an active branch student.'
-            : 'Complete the 5-stage admission record to enroll a new student.'
+            ? 'Converting admissions lead into an active enrolled student.'
+            : 'Complete all required stages to enroll a new student.'
         }
         breadcrumbs={
           <Breadcrumb>
@@ -287,25 +457,29 @@ function NewStudentPageContent() {
         </Button>
       </PageHeader>
 
-      {/* ── EDITORIAL STEPPER RAIL ── */}
+      {/* Editorial Stepper Rail (blocks jumping ahead past unvalidated steps) */}
       <nav aria-label="Enrollment steps" className="rounded-xl border border-border bg-card p-4 shadow-xs">
         <ol className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           {STEPS.map((s) => {
             const isComplete = step > s.id;
             const isCurrent = step === s.id;
+            const isLocked = s.id > maxValidatedStep;
             const StepIcon = s.icon;
             return (
               <li key={s.id}>
                 <button
                   type="button"
-                  onClick={() => setStep(s.id)}
+                  disabled={isLocked || isSubmitting}
+                  onClick={() => handleStepperSelect(s.id)}
                   className={cn(
                     'flex w-full items-center gap-2.5 rounded-lg border p-2.5 text-left transition-[background-color,border-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                     isCurrent
                       ? 'border-primary/40 bg-primary-subtle/70 text-foreground'
                       : isComplete
                         ? 'border-emerald-500/25 bg-emerald-500/5 text-foreground hover:bg-muted/60'
-                        : 'border-border/70 bg-muted/30 text-muted-foreground hover:bg-muted/60'
+                        : isLocked
+                          ? 'cursor-not-allowed border-border/50 bg-muted/20 text-muted-foreground opacity-60'
+                          : 'border-border/70 bg-muted/30 text-muted-foreground hover:bg-muted/60',
                   )}
                 >
                   <span
@@ -315,7 +489,7 @@ function NewStudentPageContent() {
                         ? 'border-primary bg-primary text-primary-foreground'
                         : isCurrent
                           ? 'border-primary/40 bg-card text-primary'
-                          : 'border-border bg-card text-muted-foreground'
+                          : 'border-border bg-card text-muted-foreground',
                     )}
                   >
                     {isComplete ? (
@@ -337,7 +511,7 @@ function NewStudentPageContent() {
         </ol>
       </nav>
 
-      {/* ── MAIN FORM CARD ── */}
+      {/* Main Form Card */}
       <Card className="overflow-hidden rounded-2xl border-border/80 bg-card shadow-xs">
         <CardHeader className="border-b border-border/80 bg-muted/35">
           <div className="flex items-center justify-between gap-3">
@@ -397,7 +571,7 @@ function NewStudentPageContent() {
 
                 <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
                   <div className="space-y-2">
-                    <Label htmlFor="email">Email</Label>
+                    <Label htmlFor="email">Email (optional)</Label>
                     <Input
                       id="email"
                       type="email"
@@ -411,8 +585,13 @@ function NewStudentPageContent() {
                     )}
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor="phone">Phone Number</Label>
+                    <Label htmlFor="phone">Phone Number (optional)</Label>
                     <Input id="phone" placeholder="+91 9876543210" {...form.register('phone')} />
+                    {form.formState.errors.phone && (
+                      <p role="alert" className="text-xs font-medium text-destructive">
+                        {form.formState.errors.phone.message}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -429,21 +608,28 @@ function NewStudentPageContent() {
                     )}
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor="aadharNumber">Aadhaar Number</Label>
+                    <Label htmlFor="aadharNumber">Aadhaar Number (optional)</Label>
                     <Input
                       id="aadharNumber"
-                      placeholder="1234 5678 9012"
+                      placeholder="123456789012"
                       className="numeric"
                       {...form.register('aadharNumber')}
                     />
+                    {form.formState.errors.aadharNumber && (
+                      <p role="alert" className="text-xs font-medium text-destructive">
+                        {form.formState.errors.aadharNumber.message}
+                      </p>
+                    )}
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor="gender">Gender</Label>
+                    <Label htmlFor="gender">
+                      Gender <span className="text-destructive">*</span>
+                    </Label>
                     <Controller
                       control={form.control}
                       name="gender"
                       render={({ field }) => (
-                        <Select onValueChange={field.onChange} defaultValue={field.value}>
+                        <Select onValueChange={field.onChange} value={field.value}>
                           <SelectTrigger id="gender">
                             <SelectValue placeholder="Select gender" />
                           </SelectTrigger>
@@ -455,6 +641,11 @@ function NewStudentPageContent() {
                         </Select>
                       )}
                     />
+                    {form.formState.errors.gender && (
+                      <p role="alert" className="text-xs font-medium text-destructive">
+                        {form.formState.errors.gender.message}
+                      </p>
+                    )}
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="bloodGroup">Blood Group</Label>
@@ -462,7 +653,7 @@ function NewStudentPageContent() {
                       control={form.control}
                       name="bloodGroup"
                       render={({ field }) => (
-                        <Select onValueChange={field.onChange} defaultValue={field.value}>
+                        <Select onValueChange={field.onChange} value={field.value || 'O_POS'}>
                           <SelectTrigger id="bloodGroup">
                             <SelectValue placeholder="Select blood group" />
                           </SelectTrigger>
@@ -492,94 +683,99 @@ function NewStudentPageContent() {
                     ? form.formState.errors.guardians.at(index)
                     : undefined;
                   return (
-                  <div
-                    key={field.id}
-                    className="group relative space-y-4 rounded-xl border border-border bg-muted/30 p-5 transition-colors hover:border-primary/40"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <h4 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                        <span className="numeric flex h-6 w-6 items-center justify-center rounded-md border border-primary/25 bg-primary-subtle text-xs text-primary">
-                          {index + 1}
-                        </span>
-                        {index === 0 ? 'Primary Guardian' : 'Additional Guardian'}
-                      </h4>
-                      {index > 0 && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="h-7 text-xs text-destructive hover:bg-destructive-subtle hover:text-destructive"
-                          onClick={() => removeGuardian(index)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          Remove
-                        </Button>
-                      )}
-                    </div>
+                    <div
+                      key={field.id}
+                      className="group relative space-y-4 rounded-xl border border-border bg-muted/30 p-5 transition-colors hover:border-primary/40"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                          <span className="numeric flex h-6 w-6 items-center justify-center rounded-md border border-primary/25 bg-primary-subtle text-xs text-primary">
+                            {index + 1}
+                          </span>
+                          {index === 0 ? 'Primary Guardian' : 'Additional Guardian'}
+                        </h4>
+                        {index > 0 && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 text-xs text-destructive hover:bg-destructive-subtle hover:text-destructive"
+                            onClick={() => removeGuardian(index)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            Remove
+                          </Button>
+                        )}
+                      </div>
 
-                    <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                      <div className="space-y-2">
-                        <Label>
-                          Full Name <span className="text-destructive">*</span>
-                        </Label>
-                        <Input
-                          {...form.register(`guardians.${index}.name` as const)}
-                          placeholder="Guardian Name"
-                        />
-                        {guardianError?.name && (
-                          <p role="alert" className="text-xs font-medium text-destructive">
-                            {guardianError.name.message}
-                          </p>
-                        )}
+                      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                        <div className="space-y-2">
+                          <Label>
+                            Full Name <span className="text-destructive">*</span>
+                          </Label>
+                          <Input
+                            {...form.register(`guardians.${index}.name` as const)}
+                            placeholder="Guardian Name"
+                          />
+                          {guardianError?.name && (
+                            <p role="alert" className="text-xs font-medium text-destructive">
+                              {guardianError.name.message}
+                            </p>
+                          )}
+                        </div>
+                        <div className="space-y-2">
+                          <Label>
+                            Relationship <span className="text-destructive">*</span>
+                          </Label>
+                          <Input
+                            {...form.register(`guardians.${index}.relationship` as const)}
+                            placeholder="e.g. Father, Mother"
+                          />
+                          {guardianError?.relationship && (
+                            <p role="alert" className="text-xs font-medium text-destructive">
+                              {guardianError.relationship.message}
+                            </p>
+                          )}
+                        </div>
+                        <div className="space-y-2">
+                          <Label>
+                            Phone Number <span className="text-destructive">*</span>
+                          </Label>
+                          <Input
+                            {...form.register(`guardians.${index}.phone` as const)}
+                            placeholder="+91 9876543210"
+                          />
+                          {guardianError?.phone && (
+                            <p role="alert" className="text-xs font-medium text-destructive">
+                              {guardianError.phone.message}
+                            </p>
+                          )}
+                        </div>
                       </div>
-                      <div className="space-y-2">
-                        <Label>
-                          Relationship <span className="text-destructive">*</span>
-                        </Label>
-                        <Input
-                          {...form.register(`guardians.${index}.relationship` as const)}
-                          placeholder="e.g. Father, Mother"
-                        />
-                        {guardianError?.relationship && (
-                          <p role="alert" className="text-xs font-medium text-destructive">
-                            {guardianError.relationship.message}
-                          </p>
-                        )}
-                      </div>
-                      <div className="space-y-2">
-                        <Label>
-                          Phone Number <span className="text-destructive">*</span>
-                        </Label>
-                        <Input
-                          {...form.register(`guardians.${index}.phone` as const)}
-                          placeholder="+91 9876543210"
-                        />
-                        {guardianError?.phone && (
-                          <p role="alert" className="text-xs font-medium text-destructive">
-                            {guardianError.phone.message}
-                          </p>
-                        )}
-                      </div>
-                    </div>
 
-                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                      <div className="space-y-2">
-                        <Label>Email</Label>
-                        <Input
-                          type="email"
-                          {...form.register(`guardians.${index}.email` as const)}
-                          placeholder="Guardian Email (optional)"
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label>Occupation</Label>
-                        <Input
-                          {...form.register(`guardians.${index}.occupation` as const)}
-                          placeholder="e.g. Engineer, Business"
-                        />
+                      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                        <div className="space-y-2">
+                          <Label>Email (optional)</Label>
+                          <Input
+                            type="email"
+                            {...form.register(`guardians.${index}.email` as const)}
+                            placeholder="Guardian Email"
+                          />
+                          {guardianError?.email && (
+                            <p role="alert" className="text-xs font-medium text-destructive">
+                              {guardianError.email.message}
+                            </p>
+                          )}
+                        </div>
+                        <div className="space-y-2">
+                          <Label>Occupation (optional)</Label>
+                          <Input
+                            {...form.register(`guardians.${index}.occupation` as const)}
+                            placeholder="e.g. Engineer, Business"
+                          />
+                        </div>
                       </div>
                     </div>
-                  </div>
                   );
                 })}
 
@@ -608,54 +804,120 @@ function NewStudentPageContent() {
               <div className="space-y-6">
                 <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
                   <div className="space-y-2">
-                    <Label htmlFor="admissionDate">Admission Date</Label>
-                    <Input
-                      type="date"
-                      id="admissionDate"
-                      {...form.register('admissionDate', { valueAsDate: true })}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="previousSchool">Previous School (if any)</Label>
-                    <Input
-                      id="previousSchool"
-                      placeholder="St. Xavier's High School"
-                      {...form.register('previousSchool')}
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-                  <div className="space-y-2">
-                    <Label htmlFor="batchId">
-                      Course / Batch Allocation <span className="text-destructive">*</span>
+                    <Label htmlFor="sessionId">
+                      Academic Session <span className="text-destructive">*</span>
                     </Label>
                     <Controller
                       control={form.control}
-                      name="batchId"
+                      name="sessionId"
                       render={({ field }) => (
-                        <Select onValueChange={field.onChange} value={field.value}>
-                          <SelectTrigger id="batchId">
-                            <SelectValue placeholder="Select an academic batch" />
+                        <Select
+                          value={field.value || ''}
+                          onValueChange={(val) => field.onChange(val)}
+                        >
+                          <SelectTrigger id="sessionId">
+                            <SelectValue placeholder="Select academic session" />
                           </SelectTrigger>
                           <SelectContent>
-                            {batches.map((batch) => (
-                              <SelectItem key={batch.id} value={batch.id}>
-                                {batch.name}
+                            {activeSessions.map((s) => (
+                              <SelectItem key={s.id} value={s.id}>
+                                {s.name} {s.isCurrent ? '(Current)' : ''}
                               </SelectItem>
                             ))}
-                            {batches.length === 0 && (
+                            {activeSessions.length === 0 && (
                               <SelectItem value="none" disabled>
-                                No batches found
+                                No active academic sessions found
                               </SelectItem>
                             )}
                           </SelectContent>
                         </Select>
                       )}
                     />
-                    <p className="text-xs text-muted-foreground">
-                      Batch allocation determines base curriculum subjects and attendance registers.
-                    </p>
+                    {form.formState.errors.sessionId && (
+                      <p role="alert" className="text-xs font-medium text-destructive">
+                        {form.formState.errors.sessionId.message}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="courseId">
+                      Course <span className="text-destructive">*</span>
+                    </Label>
+                    <Controller
+                      control={form.control}
+                      name="courseId"
+                      render={({ field }) => (
+                        <Select
+                          value={field.value || ''}
+                          onValueChange={(val) => field.onChange(val)}
+                        >
+                          <SelectTrigger id="courseId">
+                            <SelectValue placeholder="Select enrolled course" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {courses.map((c) => (
+                              <SelectItem key={c.id} value={c.id}>
+                                {c.name} ({c.code})
+                              </SelectItem>
+                            ))}
+                            {courses.length === 0 && (
+                              <SelectItem value="none" disabled>
+                                No courses found in this branch
+                              </SelectItem>
+                            )}
+                          </SelectContent>
+                        </Select>
+                      )}
+                    />
+                    {form.formState.errors.courseId && (
+                      <p role="alert" className="text-xs font-medium text-destructive">
+                        {form.formState.errors.courseId.message}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+                  <div className="space-y-2">
+                    <Label htmlFor="batchId">
+                      Batch Allocation <span className="text-destructive">*</span>
+                    </Label>
+                    <Controller
+                      control={form.control}
+                      name="batchId"
+                      render={({ field }) => (
+                        <Select onValueChange={field.onChange} value={field.value || ''}>
+                          <SelectTrigger id="batchId">
+                            <SelectValue placeholder="Select an academic batch" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {filteredBatches.map((batch) => (
+                              <SelectItem key={batch.id} value={batch.id}>
+                                {batch.name}
+                              </SelectItem>
+                            ))}
+                            {filteredBatches.length === 0 && (
+                              <SelectItem value="none" disabled>
+                                No batches match selected course &amp; session
+                              </SelectItem>
+                            )}
+                          </SelectContent>
+                        </Select>
+                      )}
+                    />
+                    {selectedCourseId && selectedSessionId && filteredBatches.length === 0 ? (
+                      <p className="rounded-md border border-amber-500/30 bg-highlight-subtle/60 px-2.5 py-1.5 text-xs text-highlight">
+                        No batch exists yet for this Course + Academic Session.{' '}
+                        <Link href="/batches" className="font-semibold underline">
+                          Create a matching batch
+                        </Link>
+                      </p>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        Batches are filtered by the chosen Course and Academic Session.
+                      </p>
+                    )}
                     {form.formState.errors.batchId && (
                       <p role="alert" className="text-xs font-medium text-destructive">
                         {form.formState.errors.batchId.message}
@@ -664,7 +926,27 @@ function NewStudentPageContent() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="address">Residential Address</Label>
+                    <Label htmlFor="admissionDate">Admission Date</Label>
+                    <Input
+                      type="date"
+                      id="admissionDate"
+                      {...form.register('admissionDate', { valueAsDate: true })}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+                  <div className="space-y-2">
+                    <Label htmlFor="previousSchool">Previous School (optional)</Label>
+                    <Input
+                      id="previousSchool"
+                      placeholder="St. Xavier's High School"
+                      {...form.register('previousSchool')}
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="address">Residential Address (optional)</Label>
                     <Input
                       id="address"
                       placeholder="123 Main Street, City"
@@ -686,14 +968,14 @@ function NewStudentPageContent() {
                       <User className="h-6 w-6 text-primary" aria-hidden="true" />
                     </AvatarFallback>
                   </Avatar>
-                  <h4 className="text-sm font-semibold text-foreground">Upload Student Photo</h4>
+                  <h4 className="text-sm font-semibold text-foreground">Upload Student Photo (optional)</h4>
                   <p className="max-w-sm text-xs text-muted-foreground">
-                    Passport-sized photograph (Max 5MB, JPG/PNG). Uploaded directly to encrypted vault.
+                    Passport-sized photograph (Max 10MB, JPG/PNG). Uploaded directly to encrypted vault.
                   </p>
                   <Input
                     type="file"
                     id="photo"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp"
                     className="max-w-[260px] cursor-pointer"
                     onChange={(e) => setPhotoFile(e.target.files?.[0] || null)}
                   />
@@ -729,12 +1011,14 @@ function NewStudentPageContent() {
                   />
 
                   <div className="space-y-2">
-                    <Label htmlFor="paymentType">Payment Type</Label>
+                    <Label htmlFor="paymentType">
+                      Payment Type <span className="text-destructive">*</span>
+                    </Label>
                     <Controller
                       control={form.control}
                       name="paymentType"
                       render={({ field }) => (
-                        <Select onValueChange={field.onChange} defaultValue={field.value}>
+                        <Select onValueChange={field.onChange} value={field.value}>
                           <SelectTrigger id="paymentType">
                             <SelectValue placeholder="Select payment type" />
                           </SelectTrigger>
@@ -749,15 +1033,15 @@ function NewStudentPageContent() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="feeStructureIds">Applicable Fee Structures (Required)</Label>
+                  <Label htmlFor="feeStructureIds">Applicable Fee Structures (optional)</Label>
                   <Controller
                     control={form.control}
                     name="feeStructureIds"
                     render={({ field }) => (
                       <MultiSelect
                         id="feeStructureIds"
-                        options={feeStructures.map((f) => ({
-                          label: `${f.name} (${formatCurrencyFromPaise(f.totalAmount)})`,
+                        options={relevantFeeStructures.map((f) => ({
+                          label: `${f.name}${f.session?.name ? ` · ${f.session.name}` : ''} (${formatCurrencyFromPaise(f.totalAmount)})`,
                           value: f.id,
                         }))}
                         onChange={field.onChange}
@@ -786,11 +1070,19 @@ function NewStudentPageContent() {
                         min="0"
                         max="100"
                         className="numeric"
-                        value={(field.value as string | number) || ''}
-                        onChange={(e) => field.onChange(Number.parseFloat(e.target.value) || 0)}
+                        value={(field.value as string | number) ?? 0}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          field.onChange(raw === '' ? 0 : Number.parseFloat(raw));
+                        }}
                       />
                     )}
                   />
+                  {form.formState.errors.discountPercent && (
+                    <p role="alert" className="text-xs font-medium text-destructive">
+                      {form.formState.errors.discountPercent.message as string}
+                    </p>
+                  )}
                   <p className="text-xs text-muted-foreground">
                     Applied to tuition fee structures (excludes boarding/mess fees).
                   </p>
@@ -804,7 +1096,7 @@ function NewStudentPageContent() {
                 <div className="flex flex-col gap-4 rounded-xl border border-border bg-muted/30 p-5">
                   <div>
                     <h4 className="text-sm font-semibold text-foreground">
-                      Stage Academic Documents
+                      Stage Academic Documents (optional)
                     </h4>
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       Attach Aadhaar, marksheets, or certificates for encrypted R2 upload on submit.
@@ -843,7 +1135,7 @@ function NewStudentPageContent() {
                       variant="outline"
                       onClick={() => {
                         const fileInput = document.getElementById(
-                          'doc-file-input'
+                          'doc-file-input',
                         ) as HTMLInputElement | null;
                         const file = fileInput?.files?.[0];
                         if (file) {
@@ -918,7 +1210,7 @@ function NewStudentPageContent() {
             <Button
               key="continue-btn"
               type="button"
-              onClick={() => setStep((s) => Math.min(STEPS.length, s + 1))}
+              onClick={handleNextStep}
               className="gap-1.5"
             >
               Continue

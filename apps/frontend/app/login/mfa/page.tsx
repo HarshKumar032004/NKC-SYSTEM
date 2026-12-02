@@ -141,7 +141,7 @@ function MFAVerificationForm() {
       description={
         isBackupMode
           ? 'Enter one of your single-use 8-character recovery codes.'
-          : 'Enter the 6-digit code from your authenticator app to complete Super Admin sign-in.'
+          : 'Open Google Authenticator or your TOTP app and enter the 6-digit code to finish signing in.'
       }
       icon={
         isBackupMode ? (
@@ -160,7 +160,9 @@ function MFAVerificationForm() {
             disabled={loading}
             className="w-full"
           >
-            {isBackupMode ? 'Use 6-digit authenticator code' : 'Use an 8-character backup code'}
+            {isBackupMode
+              ? 'Use 6-digit Google Authenticator code'
+              : 'Use an 8-character backup code'}
           </Button>
           <Button
             variant="ghost"
@@ -193,7 +195,7 @@ function MFAVerificationForm() {
         {!isBackupMode ? (
           <div className="space-y-2.5">
             <Label htmlFor="token" className="block text-center text-xs font-medium uppercase tracking-wider text-muted-foreground">
-              6-Digit Authenticator Code
+              6-Digit Google Authenticator Code
             </Label>
 
             {/* Segmented 6-box visual OTP with accessible single-input overlay */}

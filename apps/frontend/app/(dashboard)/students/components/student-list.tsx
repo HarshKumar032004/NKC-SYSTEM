@@ -40,6 +40,10 @@ export interface StudentListItem {
   phone?: string | null;
   photoUrl?: string | null;
   status: string;
+  courseId?: string | null;
+  sessionId?: string | null;
+  course?: { id: string; name: string; code?: string } | null;
+  session?: { id: string; name: string; isCurrent?: boolean } | null;
   createdAt: string;
   enrollments?: StudentEnrollment[];
 }
@@ -207,6 +211,31 @@ function StudentTable({
         },
       },
       {
+        id: 'courseSession',
+        header: 'Course & Session',
+        cell: ({ row }) => {
+          const courseName = row.original.course?.name;
+          const sessionName = row.original.session?.name;
+          if (!courseName && !sessionName) {
+            return <span className="text-xs text-muted-foreground">Unassigned</span>;
+          }
+          return (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {courseName && (
+                <Badge variant="info" className="max-w-[10rem] truncate">
+                  {courseName}
+                </Badge>
+              )}
+              {sessionName && (
+                <Badge variant="outline" className="numeric">
+                  {sessionName}
+                </Badge>
+              )}
+            </div>
+          );
+        },
+      },
+      {
         accessorKey: 'status',
         header: 'Status',
         cell: ({ row }) => (
@@ -307,6 +336,12 @@ function StudentMobileItem({ student }: { student: StudentListItem }) {
       <div className="border-t border-border/80 px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge status={student.status} />
+          {student.course?.name && <Badge variant="info">{student.course.name}</Badge>}
+          {student.session?.name && (
+            <Badge variant="outline" className="numeric">
+              {student.session.name}
+            </Badge>
+          )}
           {batchName ? (
             <Badge
               variant="outline"

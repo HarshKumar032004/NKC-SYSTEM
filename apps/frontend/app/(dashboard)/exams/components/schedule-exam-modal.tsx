@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, Plus, Trash2 } from 'lucide-react';
@@ -10,6 +10,7 @@ import * as z from 'zod';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
+import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -40,8 +41,8 @@ import {
 
 const subjectSchema = z
   .object({
-    name: z.string().min(1, 'Subject name is required'),
-    maxMarks: z.number().min(1, 'Max marks must be > 0'),
+    name: z.string().trim().min(1, 'Subject name is required'),
+    maxMarks: z.number().min(1, 'Max marks must be greater than 0'),
     passingMarks: z.number().min(0, 'Passing marks cannot be negative'),
   })
   .refine((sub) => sub.passingMarks <= sub.maxMarks, {
@@ -50,8 +51,9 @@ const subjectSchema = z
   });
 
 const formSchema = z.object({
-  name: z.string().min(1, 'Exam name is required'),
-  batchId: z.string().min(1, 'Batch is required'),
+  name: z.string().trim().min(2, 'Exam name must be at least 2 characters'),
+  batchId: z.string().uuid('Batch is required'),
+  sessionId: z.string().uuid('Academic session is required'),
   examDate: z.string().min(1, 'Exam date is required'),
   invigilatorId: z.string().optional(),
   subjects: z.array(subjectSchema).min(1, 'At least one subject is required'),
@@ -67,6 +69,8 @@ interface ScheduleExamModalProps {
 interface BatchOption {
   id: string;
   name: string;
+  sessionId?: string | null;
+  session?: { id: string; name: string } | null;
 }
 
 interface TeacherOption {
@@ -77,6 +81,7 @@ interface TeacherOption {
 export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const queryClient = useQueryClient();
+  const { sessions, currentSession } = useAcademicSessions();
 
   const { data: batches = [] } = useQuery<BatchOption[]>({
     queryKey: ['batches', activeBranchId],
@@ -101,6 +106,7 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
     defaultValues: {
       name: '',
       batchId: '',
+      sessionId: '',
       examDate: '',
       invigilatorId: '',
       subjects: [{ name: '', maxMarks: 100, passingMarks: 35 }],
@@ -112,16 +118,27 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
     name: 'subjects',
   });
 
+  const defaultSessionId = currentSession?.id ?? sessions[0]?.id ?? '';
+  const defaultSessionIdRef = useRef(defaultSessionId);
+  defaultSessionIdRef.current = defaultSessionId;
+
   useEffect(() => {
     if (!isOpen) return;
     form.reset({
       name: '',
       batchId: '',
+      sessionId: defaultSessionIdRef.current,
       examDate: '',
       invigilatorId: '',
       subjects: [{ name: '', maxMarks: 100, passingMarks: 35 }],
     });
   }, [isOpen, form]);
+
+  useEffect(() => {
+    if (isOpen && defaultSessionId && !form.getValues('sessionId')) {
+      form.setValue('sessionId', defaultSessionId);
+    }
+  }, [isOpen, defaultSessionId, form]);
 
   const watchedSubjects = useWatch({
     control: form.control,
@@ -135,10 +152,21 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
 
   const mutation = useMutation({
     mutationFn: async (values: FormValues) => {
-      await apiClient.post('/exams', values);
+      await apiClient.post('/exams', {
+        name: values.name.trim(),
+        batchId: values.batchId,
+        sessionId: values.sessionId,
+        examDate: values.examDate,
+        invigilatorId: values.invigilatorId?.trim() || undefined,
+        subjects: values.subjects.map((sub) => ({
+          name: sub.name.trim(),
+          maxMarks: sub.maxMarks,
+          passingMarks: sub.passingMarks,
+        })),
+      });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['exams', activeBranchId] });
+      queryClient.invalidateQueries({ queryKey: ['exams'] });
       toast.success('Exam scheduled.');
       form.reset();
       onClose();
@@ -170,7 +198,9 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
                 name="name"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Exam Name</FormLabel>
+                    <FormLabel>
+                      Exam Name <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <Input placeholder="e.g. Midterm Assessment" {...field} />
                     </FormControl>
@@ -184,7 +214,9 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
                 name="examDate"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Exam Date</FormLabel>
+                    <FormLabel>
+                      Exam Date <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <Input type="date" className="numeric" {...field} />
                     </FormControl>
@@ -198,8 +230,21 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
                 name="batchId"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Batch</FormLabel>
-                    <Select onValueChange={field.onChange} value={field.value}>
+                    <FormLabel>
+                      Batch <span className="text-destructive">*</span>
+                    </FormLabel>
+                    <Select
+                      onValueChange={(value) => {
+                        field.onChange(value);
+                        const selectedBatch = batches.find((b) => b.id === value);
+                        const batchSessionId =
+                          selectedBatch?.sessionId ?? selectedBatch?.session?.id;
+                        if (batchSessionId) {
+                          form.setValue('sessionId', batchSessionId, { shouldValidate: true });
+                        }
+                      }}
+                      value={field.value}
+                    >
                       <FormControl>
                         <SelectTrigger>
                           <SelectValue placeholder="Select batch" />
@@ -226,9 +271,37 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
 
               <FormField
                 control={form.control}
-                name="invigilatorId"
+                name="sessionId"
                 render={({ field }) => (
                   <FormItem>
+                    <FormLabel>
+                      Academic Session <span className="text-destructive">*</span>
+                    </FormLabel>
+                    <Select onValueChange={field.onChange} value={field.value}>
+                      <FormControl>
+                        <SelectTrigger>
+                          <SelectValue placeholder="Select session" />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent>
+                        {sessions.map((s) => (
+                          <SelectItem key={s.id} value={s.id}>
+                            <span className="numeric">{s.name}</span>
+                            {s.isCurrent ? ' (Current)' : ''}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name="invigilatorId"
+                render={({ field }) => (
+                  <FormItem className="sm:col-span-2">
                     <FormLabel>Invigilator (Optional)</FormLabel>
                     <Select onValueChange={field.onChange} value={field.value || ''}>
                       <FormControl>
@@ -293,7 +366,9 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
                       name={`subjects.${index}.name`}
                       render={({ field: subField }) => (
                         <FormItem className="flex-1">
-                          <FormLabel>Subject Name</FormLabel>
+                          <FormLabel>
+                            Subject Name <span className="text-destructive">*</span>
+                          </FormLabel>
                           <FormControl>
                             <Input placeholder="e.g. Physics" className="bg-card" {...subField} />
                           </FormControl>
@@ -306,7 +381,9 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
                       name={`subjects.${index}.maxMarks`}
                       render={({ field: subField }) => (
                         <FormItem className="sm:w-28">
-                          <FormLabel>Max Marks</FormLabel>
+                          <FormLabel>
+                            Max Marks <span className="text-destructive">*</span>
+                          </FormLabel>
                           <FormControl>
                             <Input
                               type="number"
@@ -332,7 +409,9 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
                       name={`subjects.${index}.passingMarks`}
                       render={({ field: subField }) => (
                         <FormItem className="sm:w-32">
-                          <FormLabel>Passing Marks</FormLabel>
+                          <FormLabel>
+                            Passing Marks <span className="text-destructive">*</span>
+                          </FormLabel>
                           <FormControl>
                             <Input
                               type="number"

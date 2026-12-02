@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 
 import { apiClient } from '@/lib/api/client';
+import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -57,6 +58,12 @@ interface ExamRecord {
   examDate: string;
   totalMarks: number;
   status: 'SCHEDULED' | 'MARKING' | 'PUBLISHED' | string;
+  sessionId?: string | null;
+  session?: {
+    id: string;
+    name: string;
+    isCurrent?: boolean;
+  } | null;
   batch?: {
     id: string;
     name: string;
@@ -73,6 +80,9 @@ export default function ExamsDashboardPage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [sessionFilter, setSessionFilter] = useState<string>('ALL');
+
+  const { sessions } = useAcademicSessions();
 
   const {
     data: exams = [],
@@ -81,8 +91,13 @@ export default function ExamsDashboardPage() {
     isError,
     refetch,
   } = useQuery<ExamRecord[]>({
-    queryKey: ['exams', activeBranchId],
-    queryFn: async () => (await apiClient.get<ExamRecord[]>('/exams')).data,
+    queryKey: ['exams', activeBranchId, sessionFilter],
+    queryFn: async () =>
+      (
+        await apiClient.get<ExamRecord[]>('/exams', {
+          params: sessionFilter !== 'ALL' ? { sessionId: sessionFilter } : undefined,
+        })
+      ).data,
     enabled: !!activeBranchId,
     placeholderData: keepPreviousData,
   });
@@ -119,11 +134,13 @@ export default function ExamsDashboardPage() {
     });
   }, [exams, searchQuery, statusFilter]);
 
-  const hasActiveFilters = searchQuery !== '' || statusFilter !== 'ALL';
+  const hasActiveFilters =
+    searchQuery !== '' || statusFilter !== 'ALL' || sessionFilter !== 'ALL';
 
   const clearFilters = () => {
     setSearchQuery('');
     setStatusFilter('ALL');
+    setSessionFilter('ALL');
   };
 
   return (
@@ -272,6 +289,21 @@ export default function ExamsDashboardPage() {
           </SelectContent>
         </Select>
 
+        <Select value={sessionFilter} onValueChange={setSessionFilter}>
+          <SelectTrigger className="w-48 bg-background" aria-label="Filter by academic session">
+            <SelectValue placeholder="All Sessions" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="ALL">All Sessions</SelectItem>
+            {sessions.map((s) => (
+              <SelectItem key={s.id} value={s.id}>
+                <span className="numeric">{s.name}</span>
+                {s.isCurrent ? ' (Current)' : ''}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
         {hasActiveFilters && (
           <Button
             type="button"
@@ -300,7 +332,7 @@ export default function ExamsDashboardPage() {
       {/* Exams Directory Table */}
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
         {isLoading ? (
-          <TableSkeleton rows={6} columns={6} />
+          <TableSkeleton rows={6} columns={7} />
         ) : isError ? (
           <EmptyState type="error" retry={refetch} />
         ) : filteredExams.length === 0 ? (
@@ -318,6 +350,7 @@ export default function ExamsDashboardPage() {
               <TableRow>
                 <TableHead>Exam Name</TableHead>
                 <TableHead>Batch</TableHead>
+                <TableHead>Session</TableHead>
                 <TableHead>Exam Date</TableHead>
                 <TableHead className="text-right">Total Marks</TableHead>
                 <TableHead>Status</TableHead>
@@ -343,6 +376,18 @@ export default function ExamsDashboardPage() {
                         <Badge variant="outline">{exam.batch.name}</Badge>
                       ) : (
                         <span className="text-xs italic text-muted-foreground">No batch</span>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      {exam.session?.name ? (
+                        <Badge
+                          variant={exam.session.isCurrent ? 'default' : 'secondary'}
+                          className="numeric"
+                        >
+                          {exam.session.name}
+                        </Badge>
+                      ) : (
+                        <span className="text-xs italic text-muted-foreground">Unassigned</span>
                       )}
                     </TableCell>
                     <TableCell className="numeric text-muted-foreground">

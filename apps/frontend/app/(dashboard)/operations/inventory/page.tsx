@@ -91,11 +91,13 @@ export default function InventoryDashboardPage() {
   const [studentId, setStudentId] = useState('');
   const [issueQuantity, setIssueQuantity] = useState(1);
   const [issueRemarks, setIssueRemarks] = useState('');
+  const [issueErrors, setIssueErrors] = useState<{ studentId?: string; quantity?: string }>({});
 
   // Add Stock State
   const [restockItemId, setRestockItemId] = useState('');
   const [restockQty, setRestockQty] = useState(10);
   const [restockRemarks, setRestockRemarks] = useState('');
+  const [restockErrors, setRestockErrors] = useState<{ itemId?: string; quantity?: string }>({});
 
   // Add New Item State
   const [newItemData, setNewItemData] = useState<{
@@ -113,6 +115,13 @@ export default function InventoryDashboardPage() {
     minStockThreshold: 10,
     initialStock: 0,
   });
+  const [addErrors, setAddErrors] = useState<{
+    name?: string;
+    sku?: string;
+    price?: string;
+    initialStock?: string;
+    minStockThreshold?: string;
+  }>({});
 
   const {
     data: inventory = [],
@@ -134,7 +143,7 @@ export default function InventoryDashboardPage() {
       studentId: string;
       itemId: string;
       quantity: number;
-      remarks: string;
+      remarks?: string;
     }) => {
       const { data } = await apiClient.post('/operations/inventory/issue', payload);
       return data;
@@ -232,6 +241,7 @@ export default function InventoryDashboardPage() {
     setStudentId('');
     setIssueQuantity(1);
     setIssueRemarks('');
+    setIssueErrors({});
     setIssueModalOpen(true);
   };
 
@@ -239,29 +249,50 @@ export default function InventoryDashboardPage() {
     setRestockItemId(item?.id ?? inventory.at(0)?.id ?? '');
     setRestockQty(10);
     setRestockRemarks('');
+    setRestockErrors({});
     setRestockModalOpen(true);
   };
 
   const handleIssue = (e: React.FormEvent) => {
     e.preventDefault();
+    const errors: { studentId?: string; quantity?: string } = {};
     if (!selectedItem || !studentId) {
-      toast.error('Please select a student before issuing material');
+      errors.studentId = 'Please select a student before issuing material.';
+    }
+    if (!Number.isInteger(issueQuantity) || issueQuantity < 1) {
+      errors.quantity = 'Enter a whole quantity of at least 1.';
+    } else if (selectedItem && issueQuantity > selectedItem.stockQuantity) {
+      errors.quantity = `Cannot exceed available stock (${selectedItem.stockQuantity}).`;
+    }
+    if (Object.keys(errors).length > 0) {
+      setIssueErrors(errors);
+      toast.error(Object.values(errors)[0] ?? 'Check issuance details.');
       return;
     }
+    setIssueErrors({});
     issueMutation.mutate({
       studentId,
-      itemId: selectedItem.id,
+      itemId: selectedItem!.id,
       quantity: issueQuantity,
-      remarks: issueRemarks,
+      remarks: issueRemarks.trim() || undefined,
     });
   };
 
   const handleRestock = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!restockItemId || restockQty <= 0) {
-      toast.error('Select an item and enter a valid positive quantity');
+    const errors: { itemId?: string; quantity?: string } = {};
+    if (!restockItemId) {
+      errors.itemId = 'Please select an inventory item.';
+    }
+    if (!Number.isInteger(restockQty) || restockQty < 1) {
+      errors.quantity = 'Enter a positive whole quantity.';
+    }
+    if (Object.keys(errors).length > 0) {
+      setRestockErrors(errors);
+      toast.error(Object.values(errors)[0] ?? 'Check replenishment details.');
       return;
     }
+    setRestockErrors({});
     restockMutation.mutate({
       itemId: restockItemId,
       quantity: restockQty,
@@ -271,7 +302,45 @@ export default function InventoryDashboardPage() {
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
-    addMutation.mutate(newItemData);
+    const errors: {
+      name?: string;
+      sku?: string;
+      price?: string;
+      initialStock?: string;
+      minStockThreshold?: string;
+    } = {};
+
+    const trimmedName = newItemData.name.trim();
+    const trimmedSku = newItemData.sku.trim().toUpperCase();
+
+    if (trimmedName.length < 2) {
+      errors.name = 'Item name must be at least 2 characters.';
+    }
+    if (trimmedSku.length < 2) {
+      errors.sku = 'SKU / code must be at least 2 characters.';
+    }
+    if (!Number.isFinite(newItemData.price) || newItemData.price < 0) {
+      errors.price = 'Unit price cannot be negative.';
+    }
+    if (!Number.isFinite(newItemData.initialStock) || newItemData.initialStock < 0) {
+      errors.initialStock = 'Initial stock cannot be negative.';
+    }
+    if (!Number.isFinite(newItemData.minStockThreshold) || newItemData.minStockThreshold < 0) {
+      errors.minStockThreshold = 'Threshold cannot be negative.';
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setAddErrors(errors);
+      toast.error(Object.values(errors)[0] ?? 'Check inventory item fields.');
+      return;
+    }
+
+    setAddErrors({});
+    addMutation.mutate({
+      ...newItemData,
+      name: trimmedName,
+      sku: trimmedSku,
+    });
   };
 
   const hasActiveFilters = searchQuery !== '' || categoryFilter !== 'ALL';
@@ -595,27 +664,44 @@ export default function InventoryDashboardPage() {
           </DialogHeader>
           <form onSubmit={handleIssue} className="space-y-4 pt-1">
             <div className="space-y-2">
-              <Label htmlFor="issue-student-select">Student *</Label>
+              <Label htmlFor="issue-student-select">
+                Student <span className="text-destructive">*</span>
+              </Label>
               <StudentSearchCombobox
                 id="issue-student-select"
                 value={studentId}
-                onChange={setStudentId}
+                onChange={(val) => {
+                  setIssueErrors((prev) => ({ ...prev, studentId: undefined }));
+                  setStudentId(val);
+                }}
                 disabled={issueMutation.isPending}
               />
+              {issueErrors.studentId && (
+                <p className="text-xs font-medium text-destructive">{issueErrors.studentId}</p>
+              )}
             </div>
             <div className="space-y-2">
-              <Label htmlFor="quantity">Quantity</Label>
+              <Label htmlFor="quantity">
+                Quantity <span className="text-destructive">*</span>
+              </Label>
               <Input
                 id="quantity"
                 type="number"
                 min={1}
                 max={selectedItem?.stockQuantity || undefined}
                 required
+                aria-invalid={!!issueErrors.quantity}
                 className="numeric"
                 disabled={issueMutation.isPending}
                 value={issueQuantity}
-                onChange={(e) => setIssueQuantity(Number(e.target.value))}
+                onChange={(e) => {
+                  setIssueErrors((prev) => ({ ...prev, quantity: undefined }));
+                  setIssueQuantity(Number(e.target.value));
+                }}
               />
+              {issueErrors.quantity && (
+                <p className="text-xs font-medium text-destructive">{issueErrors.quantity}</p>
+              )}
             </div>
             <div className="space-y-2">
               <Label htmlFor="remarks">Remarks (Optional)</Label>
@@ -667,8 +753,16 @@ export default function InventoryDashboardPage() {
           </DialogHeader>
           <form onSubmit={handleRestock} className="space-y-4 pt-1">
             <div className="space-y-2">
-              <Label htmlFor="restock-item">Inventory Item</Label>
-              <Select value={restockItemId} onValueChange={setRestockItemId}>
+              <Label htmlFor="restock-item">
+                Inventory Item <span className="text-destructive">*</span>
+              </Label>
+              <Select
+                value={restockItemId}
+                onValueChange={(value) => {
+                  setRestockErrors((prev) => ({ ...prev, itemId: undefined }));
+                  setRestockItemId(value);
+                }}
+              >
                 <SelectTrigger id="restock-item" aria-label="Select item to restock">
                   <SelectValue placeholder="Choose item..." />
                 </SelectTrigger>
@@ -680,18 +774,30 @@ export default function InventoryDashboardPage() {
                   ))}
                 </SelectContent>
               </Select>
+              {restockErrors.itemId && (
+                <p className="text-xs font-medium text-destructive">{restockErrors.itemId}</p>
+              )}
             </div>
             <div className="space-y-2">
-              <Label htmlFor="restock-qty">Units Received</Label>
+              <Label htmlFor="restock-qty">
+                Units Received <span className="text-destructive">*</span>
+              </Label>
               <Input
                 id="restock-qty"
                 type="number"
                 min={1}
                 required
+                aria-invalid={!!restockErrors.quantity}
                 className="numeric"
                 value={restockQty}
-                onChange={(e) => setRestockQty(Number(e.target.value))}
+                onChange={(e) => {
+                  setRestockErrors((prev) => ({ ...prev, quantity: undefined }));
+                  setRestockQty(Number(e.target.value));
+                }}
               />
+              {restockErrors.quantity && (
+                <p className="text-xs font-medium text-destructive">{restockErrors.quantity}</p>
+              )}
             </div>
             <div className="space-y-2">
               <Label htmlFor="restock-remarks">Supplier / PO Note (Optional)</Label>
@@ -738,32 +844,52 @@ export default function InventoryDashboardPage() {
           <form onSubmit={handleAdd} className="space-y-4 pt-1">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
-                <Label htmlFor="name">Item Name</Label>
+                <Label htmlFor="name">
+                  Item Name <span className="text-destructive">*</span>
+                </Label>
                 <Input
                   id="name"
                   required
+                  aria-invalid={!!addErrors.name}
                   disabled={addMutation.isPending}
                   value={newItemData.name}
-                  onChange={(e) => setNewItemData({ ...newItemData, name: e.target.value })}
+                  onChange={(e) => {
+                    setAddErrors((prev) => ({ ...prev, name: undefined }));
+                    setNewItemData({ ...newItemData, name: e.target.value });
+                  }}
                   placeholder="e.g. Physics Module Vol. 1"
                 />
+                {addErrors.name && (
+                  <p className="text-xs font-medium text-destructive">{addErrors.name}</p>
+                )}
               </div>
               <div className="space-y-2">
-                <Label htmlFor="sku">SKU / Code</Label>
+                <Label htmlFor="sku">
+                  SKU / Code <span className="text-destructive">*</span>
+                </Label>
                 <Input
                   id="sku"
                   required
+                  aria-invalid={!!addErrors.sku}
                   className="numeric"
                   disabled={addMutation.isPending}
                   value={newItemData.sku}
-                  onChange={(e) => setNewItemData({ ...newItemData, sku: e.target.value })}
+                  onChange={(e) => {
+                    setAddErrors((prev) => ({ ...prev, sku: undefined }));
+                    setNewItemData({ ...newItemData, sku: e.target.value });
+                  }}
                   placeholder="e.g. PHY-M1-100"
                 />
+                {addErrors.sku && (
+                  <p className="text-xs font-medium text-destructive">{addErrors.sku}</p>
+                )}
               </div>
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
-                <Label htmlFor="category">Category</Label>
+                <Label htmlFor="category">
+                  Category <span className="text-destructive">*</span>
+                </Label>
                 <Select
                   disabled={addMutation.isPending}
                   value={newItemData.category}
@@ -785,7 +911,9 @@ export default function InventoryDashboardPage() {
                 </Select>
               </div>
               <div className="space-y-2">
-                <Label htmlFor="price">Unit Price (₹)</Label>
+                <Label htmlFor="price">
+                  Unit Price (₹) <span className="text-destructive">*</span>
+                </Label>
                 <div className="relative">
                   <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
                     ₹
@@ -796,52 +924,73 @@ export default function InventoryDashboardPage() {
                     min="0"
                     step="0.01"
                     required
+                    aria-invalid={!!addErrors.price}
                     className="numeric pl-7"
                     disabled={addMutation.isPending}
                     value={newItemData.price / 100}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      setAddErrors((prev) => ({ ...prev, price: undefined }));
                       setNewItemData({
                         ...newItemData,
                         price: Math.round((Number.parseFloat(e.target.value) || 0) * 100),
-                      })
-                    }
+                      });
+                    }}
                   />
                 </div>
+                {addErrors.price && (
+                  <p className="text-xs font-medium text-destructive">{addErrors.price}</p>
+                )}
               </div>
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
-                <Label htmlFor="initialStock">Initial Stock</Label>
+                <Label htmlFor="initialStock">
+                  Initial Stock <span className="text-destructive">*</span>
+                </Label>
                 <Input
                   id="initialStock"
                   type="number"
                   min={0}
                   required
+                  aria-invalid={!!addErrors.initialStock}
                   className="numeric"
                   disabled={addMutation.isPending}
                   value={newItemData.initialStock}
-                  onChange={(e) =>
-                    setNewItemData({ ...newItemData, initialStock: Number(e.target.value) })
-                  }
+                  onChange={(e) => {
+                    setAddErrors((prev) => ({ ...prev, initialStock: undefined }));
+                    setNewItemData({ ...newItemData, initialStock: Number(e.target.value) });
+                  }}
                 />
+                {addErrors.initialStock && (
+                  <p className="text-xs font-medium text-destructive">{addErrors.initialStock}</p>
+                )}
               </div>
               <div className="space-y-2">
-                <Label htmlFor="minThreshold">Low Stock Alert Threshold</Label>
+                <Label htmlFor="minThreshold">
+                  Low Stock Alert Threshold <span className="text-destructive">*</span>
+                </Label>
                 <Input
                   id="minThreshold"
                   type="number"
                   min={0}
                   required
+                  aria-invalid={!!addErrors.minStockThreshold}
                   className="numeric"
                   disabled={addMutation.isPending}
                   value={newItemData.minStockThreshold}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setAddErrors((prev) => ({ ...prev, minStockThreshold: undefined }));
                     setNewItemData({
                       ...newItemData,
                       minStockThreshold: Number(e.target.value),
-                    })
-                  }
+                    });
+                  }}
                 />
+                {addErrors.minStockThreshold && (
+                  <p className="text-xs font-medium text-destructive">
+                    {addErrors.minStockThreshold}
+                  </p>
+                )}
               </div>
             </div>
             <DialogFooter className="border-t border-border pt-4">

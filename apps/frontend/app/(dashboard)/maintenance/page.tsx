@@ -88,6 +88,11 @@ export default function MaintenanceExpensesPage() {
     paymentMode: 'CASH',
     explanation: '',
   });
+  const [expenseErrors, setExpenseErrors] = useState<{
+    title?: string;
+    amount?: string;
+    explanation?: string;
+  }>({});
 
   const {
     data: expenses = [],
@@ -132,6 +137,7 @@ export default function MaintenanceExpensesPage() {
         paymentMode: 'CASH',
         explanation: '',
       });
+      setExpenseErrors({});
       toast.success('Maintenance expense logged.');
     },
     onError: (err: unknown) => {
@@ -161,14 +167,26 @@ export default function MaintenanceExpensesPage() {
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
+    const errors: { title?: string; amount?: string; explanation?: string } = {};
+    const trimmedTitle = newExpense.title.trim();
     const numericRupees = Number.parseFloat(newExpense.amount);
+
+    if (trimmedTitle.length < 2) {
+      errors.title = 'Title must be at least 2 characters.';
+    }
     if (!Number.isFinite(numericRupees) || numericRupees <= 0) {
-      toast.error('Enter a valid amount greater than ₹0.');
+      errors.amount = 'Enter a valid amount greater than ₹0.';
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setExpenseErrors(errors);
+      toast.error(Object.values(errors)[0] ?? 'Please check the expense fields.');
       return;
     }
 
+    setExpenseErrors({});
     createExpenseMutation.mutate({
-      title: newExpense.title.trim(),
+      title: trimmedTitle,
       category: newExpense.category,
       amount: Math.round(numericRupees * 100),
       paymentMode: newExpense.paymentMode,
@@ -239,19 +257,30 @@ export default function MaintenanceExpensesPage() {
             </DialogHeader>
             <form onSubmit={handleCreate} className="space-y-4 pt-1">
               <div className="space-y-2">
-                <Label htmlFor="expense-title">Title / Issue</Label>
+                <Label htmlFor="expense-title">
+                  Title / Issue <span className="text-destructive">*</span>
+                </Label>
                 <Input
                   id="expense-title"
                   required
+                  aria-invalid={!!expenseErrors.title}
                   placeholder="e.g. AC Compressor Repair, Whiteboards"
                   value={newExpense.title}
-                  onChange={(e) => setNewExpense({ ...newExpense, title: e.target.value })}
+                  onChange={(e) => {
+                    setExpenseErrors((prev) => ({ ...prev, title: undefined }));
+                    setNewExpense({ ...newExpense, title: e.target.value });
+                  }}
                 />
+                {expenseErrors.title && (
+                  <p className="text-xs font-medium text-destructive">{expenseErrors.title}</p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <Label htmlFor="expense-category">Category</Label>
+                  <Label htmlFor="expense-category">
+                    Category <span className="text-destructive">*</span>
+                  </Label>
                   <Select
                     value={newExpense.category}
                     onValueChange={(val) => setNewExpense({ ...newExpense, category: val })}
@@ -271,7 +300,9 @@ export default function MaintenanceExpensesPage() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="expense-payment-mode">Payment Mode</Label>
+                  <Label htmlFor="expense-payment-mode">
+                    Payment Mode <span className="text-destructive">*</span>
+                  </Label>
                   <Select
                     value={newExpense.paymentMode}
                     onValueChange={(val) => setNewExpense({ ...newExpense, paymentMode: val })}
@@ -290,7 +321,9 @@ export default function MaintenanceExpensesPage() {
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="expense-amount">Amount (₹)</Label>
+                <Label htmlFor="expense-amount">
+                  Amount (₹) <span className="text-destructive">*</span>
+                </Label>
                 <div className="relative">
                   <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
                     ₹
@@ -301,12 +334,19 @@ export default function MaintenanceExpensesPage() {
                     required
                     min="1"
                     step="0.01"
+                    aria-invalid={!!expenseErrors.amount}
                     placeholder="5000"
                     className="numeric pl-7"
                     value={newExpense.amount}
-                    onChange={(e) => setNewExpense({ ...newExpense, amount: e.target.value })}
+                    onChange={(e) => {
+                      setExpenseErrors((prev) => ({ ...prev, amount: undefined }));
+                      setNewExpense({ ...newExpense, amount: e.target.value });
+                    }}
                   />
                 </div>
+                {expenseErrors.amount && (
+                  <p className="text-xs font-medium text-destructive">{expenseErrors.amount}</p>
+                )}
               </div>
 
               <div className="space-y-2">

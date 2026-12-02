@@ -59,8 +59,11 @@ interface RoomRecord {
 }
 
 const roomSchema = z.object({
-  name: z.string().min(1, 'Name is required'),
-  capacity: z.number().min(1, 'Capacity must be greater than 0'),
+  name: z.string().trim().min(1, 'Room name is required'),
+  capacity: z
+    .number({ message: 'Seating capacity is required' })
+    .int('Seating capacity must be a whole number')
+    .min(1, 'Capacity must be greater than 0'),
 });
 
 type RoomFormValues = z.infer<typeof roomSchema>;
@@ -434,7 +437,9 @@ export default function RoomsPage() {
                 name="name"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Room Name / Code</FormLabel>
+                    <FormLabel>
+                      Room Name / Code <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <Input placeholder="Room 101, Physics Lab" {...field} />
                     </FormControl>
@@ -447,10 +452,13 @@ export default function RoomsPage() {
                 name="capacity"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Seating Capacity</FormLabel>
+                    <FormLabel>
+                      Seating Capacity <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <Input
                         type="number"
+                        min={1}
                         className="numeric"
                         {...field}
                         onChange={(e) => field.onChange(Number.parseInt(e.target.value, 10) || 0)}
@@ -493,7 +501,9 @@ export default function RoomsPage() {
                 name="name"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Room Name / Code</FormLabel>
+                    <FormLabel>
+                      Room Name / Code <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <Input {...field} />
                     </FormControl>
@@ -506,10 +516,13 @@ export default function RoomsPage() {
                 name="capacity"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Seating Capacity</FormLabel>
+                    <FormLabel>
+                      Seating Capacity <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <Input
                         type="number"
+                        min={1}
                         className="numeric"
                         {...field}
                         onChange={(e) => field.onChange(Number.parseInt(e.target.value, 10) || 0)}

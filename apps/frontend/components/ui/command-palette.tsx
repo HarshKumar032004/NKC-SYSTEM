@@ -8,6 +8,7 @@ import {
   Building,
   Calendar,
   CalendarCheck,
+  CalendarRange,
   ClipboardList,
   CreditCard,
   DoorOpen,
@@ -96,6 +97,10 @@ export function CommandPalette() {
           <CommandItem onSelect={() => runCommand(() => router.push('/batches'))}>
             <Layers aria-hidden="true" />
             <span>Batches</span>
+          </CommandItem>
+          <CommandItem onSelect={() => runCommand(() => router.push('/sessions'))}>
+            <CalendarRange aria-hidden="true" />
+            <span>Academic Sessions</span>
           </CommandItem>
           <CommandItem onSelect={() => runCommand(() => router.push('/fees'))}>
             <IndianRupee aria-hidden="true" />

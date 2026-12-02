@@ -66,6 +66,8 @@ interface StudentLedgerDetail {
   phone?: string | null;
   status?: string;
   isHosteler?: boolean;
+  course?: { id: string; name: string } | null;
+  session?: { id: string; name: string; isCurrent?: boolean } | null;
   feeInstallments: Array<InstallmentSummary & { feeStructure: { name: string } }>;
   paymentTransactions: PaymentTransaction[];
 }
@@ -196,6 +198,12 @@ export default function StudentFeeLedgerPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-lg font-semibold text-foreground">{fullName}</h2>
                   {student.status && <StatusBadge status={student.status} />}
+                  {student.course?.name && <Badge variant="outline">{student.course.name}</Badge>}
+                  {student.session?.name && (
+                    <Badge variant="secondary" className="numeric">
+                      {student.session.name}
+                    </Badge>
+                  )}
                   {student.isHosteler && <Badge variant="info">Hosteler</Badge>}
                 </div>
                 <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">

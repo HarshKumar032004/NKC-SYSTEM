@@ -1,20 +1,18 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
-import { DragDropContext, Droppable, Draggable, type DropResult } from '@hello-pangea/dnd';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { format } from 'date-fns';
 import {
   BarChart3,
   Clock,
-  Kanban,
-  List,
   Loader2,
   Mail,
   MessageSquarePlus,
-  MoreVertical,
+  Pencil,
   Phone,
   Plus,
   Search,
@@ -25,10 +23,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
+import { z } from 'zod';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
+import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
+import { useCourses } from '@/lib/hooks/use-courses';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge, StatusBadge } from '@/components/ui/badge';
@@ -41,8 +43,15 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/ui/dialog';
+import {
+  Form,
+  FormControl,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PageHeader } from '@/components/ui/page-header';
@@ -53,8 +62,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Skeleton } from '@/components/ui/skeleton';
-import { ErrorState } from '@/components/ui/state-patterns';
+import { KpiCardSkeleton, TableSkeleton } from '@/components/ui/skeleton';
+import { EmptyState, ErrorState } from '@/components/ui/state-patterns';
 import {
   Table,
   TableBody,
@@ -82,23 +91,82 @@ interface LeadRecord {
   email?: string | null;
   source?: string | null;
   status: string;
+  courseId?: string | null;
+  sessionId?: string | null;
+  course?: { id: string; name: string } | null;
+  session?: { id: string; name: string; isCurrent?: boolean } | null;
   createdAt: string;
   updatedAt?: string;
   assignedCounselor?: { id: string; email?: string | null } | null;
   followUps?: LeadFollowUp[];
 }
 
-const STATUS_COLUMNS = [
-  { id: 'NEW', title: 'New Leads', dotClass: 'bg-teal-500' },
-  { id: 'CONTACTED', title: 'Contacted', dotClass: 'bg-primary' },
-  { id: 'DEMO_SCHEDULED', title: 'Demo Scheduled', dotClass: 'bg-amber-500' },
-  { id: 'COUNSELED', title: 'Counseled', dotClass: 'bg-amber-600' },
-  { id: 'ADMISSION_PENDING', title: 'Admission Pending', dotClass: 'bg-emerald-500' },
+const LEAD_STATUS_LABEL_MAP = new Map<string, string>([
+  ['NEW', 'New'],
+  ['CONTACTED', 'Contacted'],
+  ['DEMO_SCHEDULED', 'Demo Scheduled'],
+  ['COUNSELED', 'Counseled'],
+  ['ADMISSION_PENDING', 'Admission Pending'],
+  ['CONVERTED', 'Converted'],
+  ['LOST', 'Lost'],
+]);
+
+const LEAD_ALLOWED_TRANSITIONS: Record<string, string[]> = {
+  NEW: ['NEW', 'CONTACTED', 'LOST'],
+  CONTACTED: ['CONTACTED', 'DEMO_SCHEDULED', 'COUNSELED', 'LOST'],
+  DEMO_SCHEDULED: ['DEMO_SCHEDULED', 'COUNSELED', 'CONTACTED', 'LOST'],
+  COUNSELED: ['COUNSELED', 'ADMISSION_PENDING', 'CONTACTED', 'LOST'],
+  ADMISSION_PENDING: ['ADMISSION_PENDING', 'COUNSELED', 'LOST'],
+  LOST: ['LOST', 'NEW'],
+  CONVERTED: ['CONVERTED'],
+};
+
+const FILTER_STAGE_PILLS = [
+  { id: 'ALL', label: 'All Leads' },
+  { id: 'NEW', label: 'New' },
+  { id: 'CONTACTED', label: 'Contacted' },
+  { id: 'FOLLOW_UP', label: 'Follow-Up' },
+  { id: 'CONVERTED', label: 'Converted' },
+  { id: 'LOST', label: 'Lost' },
 ] as const;
 
-const COLUMN_TITLE_MAP = new Map<string, string>(
-  STATUS_COLUMNS.map((col) => [col.id, col.title])
-);
+const COMMON_SOURCES = ['Walk-in', 'Referral', 'Website', 'Phone Call', 'Social Media', 'Event'] as const;
+
+const PHONE_VALIDATION = z
+  .string()
+  .trim()
+  .refine(
+    (v) => /^[0-9+\-()\s]{7,20}$/.test(v) && v.replace(/\D/g, '').length >= 10,
+    'Enter a valid phone number with at least 10 digits',
+  );
+
+const leadFormSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(2, 'Full name must be at least 2 non-whitespace characters')
+    .max(100, 'Full name cannot exceed 100 characters'),
+  phone: PHONE_VALIDATION,
+  courseId: z.string().uuid('Please select a course'),
+  sessionId: z.string().uuid('Please select an academic session'),
+  source: z
+    .string()
+    .trim()
+    .min(2, 'Lead source is required (e.g. Walk-in, Referral)')
+    .max(50, 'Source cannot exceed 50 characters'),
+  email: z
+    .string()
+    .trim()
+    .refine((v) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Please enter a valid email address')
+    .optional(),
+  notes: z
+    .string()
+    .trim()
+    .max(500, 'Initial note must be under 500 characters')
+    .optional(),
+});
+
+type LeadFormValues = z.infer<typeof leadFormSchema>;
 
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -116,247 +184,306 @@ function getLatestFollowUp(lead: LeadRecord): LeadFollowUp | undefined {
   })[0];
 }
 
-function AdmissionsSkeleton() {
+function isFollowUpStage(status: string): boolean {
   return (
-    <div className="flex flex-col gap-6" role="status" aria-live="polite" aria-busy="true">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="space-y-2">
-          <Skeleton className="h-7 w-52" />
-          <Skeleton className="h-4 w-72" />
-        </div>
-        <div className="flex gap-2">
-          <Skeleton className="h-9 w-28 rounded-md" />
-          <Skeleton className="h-9 w-28 rounded-md" />
-          <Skeleton className="h-9 w-28 rounded-md" />
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {Array.from({ length: 4 }).map((_, idx) => (
-          <div key={idx} className="rounded-xl border border-border bg-card p-5 shadow-xs">
-            <Skeleton className="h-3.5 w-24" />
-            <Skeleton className="mt-3 h-7 w-16" />
-            <Skeleton className="mt-2 h-3 w-32" />
-          </div>
-        ))}
-      </div>
-
-      <Skeleton className="h-14 w-full rounded-xl" />
-
-      <div className="flex gap-4 overflow-x-auto pb-2">
-        {Array.from({ length: 5 }).map((_, idx) => (
-          <div key={idx} className="w-[300px] shrink-0 rounded-xl border border-border bg-card p-3.5">
-            <Skeleton className="mb-3 h-5 w-32" />
-            <div className="space-y-3">
-              <Skeleton className="h-24 w-full rounded-xl" />
-              <Skeleton className="h-24 w-full rounded-xl" />
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
+    status === 'DEMO_SCHEDULED' ||
+    status === 'COUNSELED' ||
+    status === 'ADMISSION_PENDING'
   );
 }
 
-export default function AdmissionsCRMPage() {
+export default function AdmissionsPage() {
   const queryClient = useQueryClient();
   const router = useRouter();
-  const activeBranchId = useAuthStore((s) => s.activeBranchId);
+  const { user, activeBranchId } = useAuthStore();
+  const effectiveBranchId = activeBranchId || user?.branchId || '';
 
-  const [selectedLead, setSelectedLead] = useState<LeadRecord | null>(null);
+  const { activeSessions, sessions: allSessions, currentSession } = useAcademicSessions();
+  const { courses } = useCourses();
+
+  const [followUpLead, setFollowUpLead] = useState<LeadRecord | null>(null);
   const [followUpNotes, setFollowUpNotes] = useState('');
+  const [followUpNotesError, setFollowUpNotesError] = useState('');
   const [contactMethod, setContactMethod] = useState('PHONE');
+
   const [isNewLeadOpen, setIsNewLeadOpen] = useState(false);
-  const [newLead, setNewLead] = useState({ name: '', phone: '', email: '', source: '' });
-  const [isListView, setIsListView] = useState(false);
+  const [editingLead, setEditingLead] = useState<LeadRecord | null>(null);
 
   const [searchInput, setSearchInput] = useState('');
-  const [statusFilter, setStatusFilter] = useState('ALL');
-  const [sourceFilter, setSourceFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [sessionFilter, setSessionFilter] = useState<string>('ALL');
+  const [courseFilter, setCourseFilter] = useState<string>('ALL');
+  const [sourceFilter, setSourceFilter] = useState<string>('ALL');
   const [pendingLeadIds, setPendingLeadIds] = useState<Record<string, boolean>>({});
 
-  const queryFilters = useMemo(() => {
+  const createForm = useForm<LeadFormValues>({
+    resolver: zodResolver(leadFormSchema),
+    mode: 'onBlur',
+    defaultValues: {
+      name: '',
+      phone: '',
+      courseId: '',
+      sessionId: currentSession?.id ?? '',
+      source: 'Walk-in',
+      email: '',
+      notes: '',
+    },
+  });
+
+  const editForm = useForm<LeadFormValues>({
+    resolver: zodResolver(leadFormSchema),
+    mode: 'onBlur',
+    defaultValues: {
+      name: '',
+      phone: '',
+      courseId: '',
+      sessionId: '',
+      source: 'Walk-in',
+      email: '',
+      notes: '',
+    },
+  });
+
+  useEffect(() => {
+    if (currentSession?.id && !createForm.getValues('sessionId')) {
+      createForm.setValue('sessionId', currentSession.id);
+    }
+  }, [currentSession?.id, createForm]);
+
+  const queryParams = useMemo(() => {
     const next: Record<string, string> = {};
     if (searchInput.trim()) next.search = searchInput.trim();
-    if (statusFilter !== 'ALL') next.status = statusFilter;
+    if (statusFilter !== 'ALL' && statusFilter !== 'FOLLOW_UP') next.status = statusFilter;
+    if (sessionFilter !== 'ALL') next.sessionId = sessionFilter;
+    if (courseFilter !== 'ALL') next.courseId = courseFilter;
     return next;
-  }, [searchInput, statusFilter]);
+  }, [searchInput, statusFilter, sessionFilter, courseFilter]);
 
   const {
     data: leads = [],
     isLoading,
     isFetching,
     isError,
+    error,
     refetch,
   } = useQuery<LeadRecord[]>({
-    queryKey: ['leads', activeBranchId, queryFilters],
+    queryKey: ['leads', effectiveBranchId, queryParams],
     queryFn: async ({ signal }) => {
       const res = await apiClient.get<LeadRecord[]>('/admissions/leads', {
-        params: { branchId: activeBranchId, ...queryFilters },
+        params: queryParams,
         signal,
       });
       return res.data;
     },
-    enabled: !!activeBranchId,
+    enabled: Boolean(effectiveBranchId),
     placeholderData: keepPreviousData,
   });
 
-  // Unfiltered branch summary for accurate funnel KPI cards regardless of active filter
+  // Unfiltered branch summary for accurate funnel KPI cards
   const { data: allBranchLeads = [] } = useQuery<LeadRecord[]>({
-    queryKey: ['leads', activeBranchId],
+    queryKey: ['leads', effectiveBranchId, 'summary'],
     queryFn: async ({ signal }) => {
-      const res = await apiClient.get<LeadRecord[]>('/admissions/leads', {
-        params: { branchId: activeBranchId },
-        signal,
-      });
+      const res = await apiClient.get<LeadRecord[]>('/admissions/leads', { signal });
       return res.data;
     },
-    enabled: !!activeBranchId,
+    enabled: Boolean(effectiveBranchId),
   });
 
   const sourceOptions = useMemo(() => {
-    const unique = new Set<string>();
-    const sourceList = allBranchLeads.length > 0 ? allBranchLeads : leads;
-    sourceList.forEach((lead) => {
+    const unique = new Set<string>(COMMON_SOURCES);
+    const base = allBranchLeads.length > 0 ? allBranchLeads : leads;
+    base.forEach((lead) => {
       if (lead.source?.trim()) unique.add(lead.source.trim());
     });
     return Array.from(unique).sort((a, b) => a.localeCompare(b));
   }, [allBranchLeads, leads]);
 
   const visibleLeads = useMemo(() => {
-    if (sourceFilter === 'ALL') return leads;
-    return leads.filter((lead) => (lead.source?.trim() || 'Direct') === sourceFilter);
-  }, [leads, sourceFilter]);
+    return leads.filter((lead) => {
+      if (statusFilter === 'FOLLOW_UP' && !isFollowUpStage(lead.status)) return false;
+      if (sourceFilter !== 'ALL' && (lead.source?.trim() || 'Direct') !== sourceFilter) {
+        return false;
+      }
+      return true;
+    });
+  }, [leads, statusFilter, sourceFilter]);
 
   const kpiStats = useMemo(() => {
     const base = allBranchLeads.length > 0 ? allBranchLeads : leads;
     const total = base.length;
-    const newAndContacted = base.filter(
-      (l) => l.status === 'NEW' || l.status === 'CONTACTED'
-    ).length;
-    const followUpsDue = base.filter((l) => {
-      if (l.status === 'CONVERTED' || l.status === 'LOST') return false;
-      if (!l.followUps?.length) return true;
-      return l.followUps.some(
-        (f) => f.nextFollowUpDate && new Date(f.nextFollowUpDate).getTime() <= Date.now()
-      );
-    }).length;
+    const newCount = base.filter((l) => l.status === 'NEW').length;
+    const contactedCount = base.filter((l) => l.status === 'CONTACTED').length;
+    const followUpCount = base.filter((l) => isFollowUpStage(l.status)).length;
     const converted = base.filter((l) => l.status === 'CONVERTED').length;
     const conversionRate = total > 0 ? ((converted / total) * 100).toFixed(1) : '0.0';
-    return { total, newAndContacted, followUpsDue, converted, conversionRate };
+    return { total, newCount, contactedCount, followUpCount, converted, conversionRate };
   }, [allBranchLeads, leads]);
+
+  const invalidateLeadsAndDashboard = () => {
+    queryClient.invalidateQueries({ queryKey: ['leads'] });
+    queryClient.invalidateQueries({ queryKey: ['dashboard-kpis'] });
+    queryClient.invalidateQueries({ queryKey: ['reports', 'kpis'] });
+  };
 
   const updateStatusMutation = useMutation({
     mutationFn: async ({ id, status }: { id: string; status: string }) => {
       await apiClient.patch(`/admissions/leads/${id}/status`, { status });
     },
-    onMutate: async (newLeadStatus) => {
-      setPendingLeadIds((prev) => ({ ...prev, [newLeadStatus.id]: true }));
+    onMutate: async ({ id, status }) => {
+      setPendingLeadIds((prev) => ({ ...prev, [id]: true }));
       await queryClient.cancelQueries({ queryKey: ['leads'] });
 
       const previousQueries = queryClient.getQueriesData<LeadRecord[]>({
         queryKey: ['leads'],
       });
-      const movedLead = previousQueries
+      const targetLead = previousQueries
         .flatMap(([, entries]) => entries ?? [])
-        .find((lead) => lead.id === newLeadStatus.id);
+        .find((l) => l.id === id);
 
       const optimisticUpdatedAt = new Date().toISOString();
-      queryClient.setQueriesData<LeadRecord[]>(
-        { queryKey: ['leads'] },
-        (old) =>
-          old?.map((lead) =>
-            lead.id === newLeadStatus.id
-              ? { ...lead, status: newLeadStatus.status, updatedAt: optimisticUpdatedAt }
-              : lead
-          )
+      queryClient.setQueriesData<LeadRecord[]>({ queryKey: ['leads'] }, (old) =>
+        old?.map((lead) =>
+          lead.id === id ? { ...lead, status, updatedAt: optimisticUpdatedAt } : lead,
+        ),
       );
 
-      return {
-        previousQueries,
-        leadName: movedLead?.name ?? 'Lead',
-      };
+      return { previousQueries, leadName: targetLead?.name ?? 'Lead' };
     },
-    onError: (err: unknown, _newLeadStatus, context) => {
+    onError: (err: unknown, _vars, context) => {
       if (context?.previousQueries) {
         for (const [key, data] of context.previousQueries) {
           queryClient.setQueryData(key, data);
         }
       }
       toast.error(
-        `Could not move lead: ${getApiErrorMessage(err, 'Unable to update stage right now.')}`
+        `Could not update status: ${getApiErrorMessage(err, 'Invalid status transition.')}`,
       );
     },
     onSuccess: (_data, variables, context) => {
-      const stageTitle = COLUMN_TITLE_MAP.get(variables.status) ?? variables.status;
-      const leadName = context?.leadName ?? 'Lead';
-      toast.success(`Moved ${leadName} to ${stageTitle}.`);
+      const label = LEAD_STATUS_LABEL_MAP.get(variables.status) ?? variables.status;
+      toast.success(`Updated ${context?.leadName ?? 'Lead'} status to ${label}`);
     },
-    onSettled: (_data, _error, variables) => {
+    onSettled: (_data, _err, variables) => {
       setPendingLeadIds((prev) => {
         const next = { ...prev };
         delete next[variables.id];
         return next;
       });
-      queryClient.invalidateQueries({ queryKey: ['leads'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard-kpis'] });
-      queryClient.invalidateQueries({ queryKey: ['reports', 'kpis'] });
+      invalidateLeadsAndDashboard();
     },
   });
 
   const createLeadMutation = useMutation({
-    mutationFn: async (lead: typeof newLead) => {
-      const payload = {
-        ...lead,
-        email: lead.email.trim() ? lead.email.trim() : undefined,
-        source: lead.source.trim() ? lead.source.trim() : undefined,
-      };
-      await apiClient.post('/admissions/leads', payload);
+    mutationFn: async (values: LeadFormValues) => {
+      const { data: created } = await apiClient.post<LeadRecord>('/admissions/leads', {
+        name: values.name.trim(),
+        phone: values.phone.trim(),
+        courseId: values.courseId,
+        sessionId: values.sessionId,
+        source: values.source.trim(),
+        email: values.email?.trim() ? values.email.trim() : undefined,
+      });
+
+      if (values.notes?.trim() && created?.id) {
+        await apiClient.post(`/admissions/leads/${created.id}/follow-up`, {
+          contactMethod: 'IN_PERSON',
+          notes: values.notes.trim(),
+        });
+      }
+      return created;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['leads', activeBranchId] });
+    onSuccess: (created) => {
+      invalidateLeadsAndDashboard();
       setIsNewLeadOpen(false);
-      setNewLead({ name: '', phone: '', email: '', source: '' });
-      toast.success('Lead created.');
+      createForm.reset({
+        name: '',
+        phone: '',
+        courseId: courses[0]?.id ?? '',
+        sessionId: currentSession?.id ?? '',
+        source: 'Walk-in',
+        email: '',
+        notes: '',
+      });
+      toast.success(`Lead "${created?.name || 'New Lead'}" created`);
     },
-    onError: (error: unknown) => {
-      toast.error(getApiErrorMessage(error, 'Failed to create lead. Please check the inputs.'));
+    onError: (err: unknown) => {
+      toast.error(getApiErrorMessage(err, 'Failed to create lead. Please check the form fields.'));
+    },
+  });
+
+  const updateLeadMutation = useMutation({
+    mutationFn: async ({ id, values }: { id: string; values: LeadFormValues }) => {
+      const { data } = await apiClient.patch<LeadRecord>(`/admissions/leads/${id}`, {
+        name: values.name.trim(),
+        phone: values.phone.trim(),
+        courseId: values.courseId,
+        sessionId: values.sessionId,
+        source: values.source.trim(),
+        email: values.email?.trim() ? values.email.trim() : undefined,
+      });
+      return data;
+    },
+    onSuccess: (updated) => {
+      invalidateLeadsAndDashboard();
+      setEditingLead(null);
+      toast.success(`Updated lead "${updated?.name || 'Lead'}"`);
+    },
+    onError: (err: unknown) => {
+      toast.error(getApiErrorMessage(err, 'Failed to update lead details.'));
     },
   });
 
   const logFollowUpMutation = useMutation({
-    mutationFn: async ({ id, notes, method }: { id: string; notes: string; method: string }) => {
+    mutationFn: async ({
+      id,
+      notes,
+      method,
+    }: {
+      id: string;
+      notes: string;
+      method: string;
+    }) => {
       await apiClient.post(`/admissions/leads/${id}/follow-up`, {
         notes,
         contactMethod: method,
       });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['leads', activeBranchId] });
-      setSelectedLead(null);
+      invalidateLeadsAndDashboard();
+      setFollowUpLead(null);
       setFollowUpNotes('');
-      toast.success('Follow-up note logged.');
+      setFollowUpNotesError('');
+      toast.success('Follow-up logged');
     },
-    onError: (error: unknown) => {
-      toast.error(getApiErrorMessage(error, 'Failed to log follow-up note.'));
+    onError: (err: unknown) => {
+      toast.error(getApiErrorMessage(err, 'Failed to log follow-up note.'));
     },
   });
 
-  const onDragEnd = (result: DropResult) => {
-    if (!result.destination) return;
-    const { source, destination, draggableId } = result;
+  const handleOpenCreateModal = () => {
+    createForm.reset({
+      name: '',
+      phone: '',
+      courseId: courses.length === 1 ? courses[0].id : '',
+      sessionId: currentSession?.id ?? activeSessions[0]?.id ?? '',
+      source: 'Walk-in',
+      email: '',
+      notes: '',
+    });
+    setIsNewLeadOpen(true);
+  };
 
-    if (destination.droppableId === 'CONVERTED') {
-      toast.error('Please use the "Enroll Student" button to convert a lead.');
-      return;
-    }
-
-    if (source.droppableId !== destination.droppableId) {
-      updateStatusMutation.mutate({
-        id: draggableId,
-        status: destination.droppableId,
-      });
-    }
+  const handleOpenEditModal = (lead: LeadRecord) => {
+    setEditingLead(lead);
+    editForm.reset({
+      name: lead.name,
+      phone: lead.phone,
+      courseId: lead.courseId || lead.course?.id || '',
+      sessionId: lead.sessionId || lead.session?.id || currentSession?.id || '',
+      source: lead.source || 'Walk-in',
+      email: lead.email || '',
+      notes: '',
+    });
   };
 
   const handleOpenEnrollment = (lead: LeadRecord) => {
@@ -366,638 +493,975 @@ export default function AdmissionsCRMPage() {
       phone: lead.phone,
       email: lead.email || '',
     });
+    const resolvedCourseId = lead.courseId || lead.course?.id;
+    const resolvedSessionId = lead.sessionId || lead.session?.id;
+    if (resolvedCourseId) params.set('courseId', resolvedCourseId);
+    if (resolvedSessionId) params.set('sessionId', resolvedSessionId);
     router.push(`/students/new?${params.toString()}`);
   };
 
-  const getLeadsByStatus = (status: string) =>
-    visibleLeads.filter((lead) => lead.status === status);
-
   const hasActiveFilters =
-    Boolean(searchInput.trim()) || statusFilter !== 'ALL' || sourceFilter !== 'ALL';
+    Boolean(searchInput.trim()) ||
+    statusFilter !== 'ALL' ||
+    sessionFilter !== 'ALL' ||
+    courseFilter !== 'ALL' ||
+    sourceFilter !== 'ALL';
 
   const clearFilters = () => {
     setSearchInput('');
     setStatusFilter('ALL');
+    setSessionFilter('ALL');
+    setCourseFilter('ALL');
     setSourceFilter('ALL');
   };
 
-  if (isLoading) {
-    return <AdmissionsSkeleton />;
-  }
-
-  if (isError) {
-    return (
-      <ErrorState
-        title="Failed to load admissions pipeline"
-        description="Unable to retrieve branch leads right now."
-        onRetry={refetch}
-      />
-    );
-  }
-
-  const selectedLeadFollowUps = selectedLead?.followUps
-    ? [...selectedLead.followUps].sort((a, b) => {
+  const followUpHistory = followUpLead?.followUps
+    ? [...followUpLead.followUps].sort((a, b) => {
         const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
         const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
         return tB - tA;
       })
     : [];
 
+  if (!effectiveBranchId && user?.role === 'SUPER_ADMIN') {
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          title="Admissions Lead Manager"
+          description="Select a campus in the top bar to manage admissions inquiries."
+        />
+        <EmptyState
+          icon={UserPlus}
+          title="No active branch selected"
+          description="Choose a branch from the header selector to view and manage its leads."
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="page-enter flex flex-col gap-6">
-      {/* ── PAGE HEADER ── */}
+      {/* Header */}
       <PageHeader
-        title="Admissions Pipeline"
-        description="Track prospective inquiries from initial contact through enrollment conversion."
+        title="Admissions Lead Manager"
+        description="Track prospective inquiries across courses and academic sessions from first call to enrollment."
       >
         <div className="flex flex-wrap items-center gap-2">
           {isFetching && !isLoading && (
             <Loader2
               className="h-4 w-4 animate-spin text-muted-foreground"
-              aria-label="Refreshing admissions pipeline"
+              aria-label="Refreshing admissions leads"
             />
           )}
           <Button variant="outline" size="sm" asChild>
             <Link href="/admissions/performance">
               <BarChart3 className="h-4 w-4 text-primary" aria-hidden="true" />
-              Analytics
+              Performance
             </Link>
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setIsListView((prev) => !prev)}
-          >
-            {isListView ? (
-              <>
-                <Kanban className="h-4 w-4 text-primary" aria-hidden="true" />
-                Board View
-              </>
-            ) : (
-              <>
-                <List className="h-4 w-4 text-primary" aria-hidden="true" />
-                List View
-              </>
-            )}
+          <Button size="sm" onClick={handleOpenCreateModal}>
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            New Lead
           </Button>
-
-          <Dialog open={isNewLeadOpen} onOpenChange={setIsNewLeadOpen}>
-            <DialogTrigger asChild>
-              <Button size="sm">
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                New Lead
-              </Button>
-            </DialogTrigger>
-            <DialogContent className="sm:max-w-md">
-              <DialogHeader>
-                <DialogTitle>Create New Lead</DialogTitle>
-                <DialogDescription>
-                  Add a prospective student inquiry to the branch counseling pipeline.
-                </DialogDescription>
-              </DialogHeader>
-              <div className="space-y-4 pt-2">
-                <div className="space-y-2">
-                  <Label htmlFor="lead-name">
-                    Name <span className="text-destructive">*</span>
-                  </Label>
-                  <Input
-                    id="lead-name"
-                    placeholder="e.g. Aarav Verma"
-                    value={newLead.name}
-                    onChange={(e) => setNewLead({ ...newLead, name: e.target.value })}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="lead-phone">
-                    Phone <span className="text-destructive">*</span>
-                  </Label>
-                  <Input
-                    id="lead-phone"
-                    placeholder="+91 9876543210"
-                    value={newLead.phone}
-                    onChange={(e) => setNewLead({ ...newLead, phone: e.target.value })}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="lead-email">Email (optional)</Label>
-                  <Input
-                    id="lead-email"
-                    type="email"
-                    placeholder="prospect@example.com"
-                    value={newLead.email}
-                    onChange={(e) => setNewLead({ ...newLead, email: e.target.value })}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="lead-source">Source (optional)</Label>
-                  <Input
-                    id="lead-source"
-                    placeholder="e.g. Website, Referral, Walk-in"
-                    value={newLead.source}
-                    onChange={(e) => setNewLead({ ...newLead, source: e.target.value })}
-                  />
-                </div>
-              </div>
-              <DialogFooter className="pt-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setIsNewLeadOpen(false)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  onClick={() => createLeadMutation.mutate(newLead)}
-                  disabled={!newLead.name.trim() || !newLead.phone.trim() || createLeadMutation.isPending}
-                  isLoading={createLeadMutation.isPending}
-                >
-                  {createLeadMutation.isPending ? 'Creating Lead…' : 'Create Lead'}
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
         </div>
       </PageHeader>
 
-      {/* ── FUNNEL KPI STRIP ── */}
-      <section aria-label="Admissions funnel metrics" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {[
-          {
-            label: 'Total Leads',
-            value: kpiStats.total.toLocaleString('en-IN'),
-            hint: 'All active & historical inquiries',
-            icon: Users,
-            accent: 'border-primary/20 bg-primary-subtle text-primary',
-          },
-          {
-            label: 'New & Contacted',
-            value: kpiStats.newAndContacted.toLocaleString('en-IN'),
-            hint: 'Top-of-funnel inquiries',
-            icon: UserPlus,
-            accent: 'border-info/20 bg-info-subtle text-info',
-          },
-          {
-            label: 'Follow-Ups Due',
-            value: kpiStats.followUpsDue.toLocaleString('en-IN'),
-            hint: 'Needs outreach or touchpoint',
-            icon: Clock,
-            accent: 'border-amber-500/25 bg-highlight-subtle text-highlight',
-          },
-          {
-            label: 'Converted',
-            value: kpiStats.converted.toLocaleString('en-IN'),
-            hint: `${kpiStats.conversionRate}% conversion rate`,
-            icon: TrendingUp,
-            accent: 'border-success/20 bg-success-subtle text-success',
-          },
-        ].map(({ label, value, hint, icon: Icon, accent }) => (
-          <Card key={label} className="min-w-0 overflow-hidden">
-            <CardContent className="p-5">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-muted-foreground">{label}</p>
-                  <p className="numeric mt-2 text-2xl font-semibold tracking-tight text-foreground">
-                    {value}
-                  </p>
-                  <p className="numeric mt-1 text-xs text-muted-foreground">{hint}</p>
-                </div>
-                <div className={cn('flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border', accent)}>
-                  <Icon className="h-4 w-4" aria-hidden="true" />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        ))}
-      </section>
-
-      {/* ── MODERN FILTER & STAGE BAR ── */}
-      <section
-        aria-label="Admissions filters"
-        className="space-y-3 rounded-xl border border-border bg-card p-3.5 shadow-xs sm:p-4"
-      >
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
-          <div className="relative flex-1">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <Input
-              type="search"
-              placeholder="Search leads by name, email, or phone…"
-              aria-label="Search leads"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              className="pl-9"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger aria-label="Filter by status" className="w-full sm:w-[175px]">
-                <SelectValue placeholder="All Statuses" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ALL">All Statuses</SelectItem>
-                {STATUS_COLUMNS.map((col) => (
-                  <SelectItem key={col.id} value={col.id}>
-                    {col.title}
-                  </SelectItem>
-                ))}
-                <SelectItem value="CONVERTED">Converted</SelectItem>
-              </SelectContent>
-            </Select>
-
-            <Select value={sourceFilter} onValueChange={setSourceFilter}>
-              <SelectTrigger aria-label="Filter by source" className="w-full sm:w-[165px]">
-                <SelectValue placeholder="All Sources" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ALL">All Sources</SelectItem>
-                {sourceOptions.map((src) => (
-                  <SelectItem key={src} value={src}>
-                    {src}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            {hasActiveFilters && (
-              <Button variant="ghost" size="sm" onClick={clearFilters}>
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-                Clear
-              </Button>
-            )}
-          </div>
-        </div>
-
-        {/* Quick Status Pill Tabs */}
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-3">
-          <button
-            type="button"
-            onClick={() => setStatusFilter('ALL')}
-            className={cn(
-              'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
-              statusFilter === 'ALL'
-                ? 'bg-primary text-primary-foreground shadow-xs'
-                : 'bg-muted/70 text-muted-foreground hover:bg-muted hover:text-foreground'
-            )}
-          >
-            All stages
-          </button>
-          {STATUS_COLUMNS.map((col) => (
-            <button
-              key={col.id}
-              type="button"
-              onClick={() => setStatusFilter(col.id)}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
-                statusFilter === col.id
-                  ? 'bg-primary text-primary-foreground shadow-xs'
-                  : 'bg-muted/70 text-muted-foreground hover:bg-muted hover:text-foreground'
-              )}
-            >
-              <span
-                className={cn(
-                  'h-1.5 w-1.5 rounded-full',
-                  statusFilter === col.id ? 'bg-primary-foreground' : col.dotClass
-                )}
-                aria-hidden="true"
-              />
-              {col.title}
-            </button>
+      {/* Funnel KPI Strip */}
+      {isLoading ? (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <KpiCardSkeleton key={i} />
           ))}
         </div>
-      </section>
+      ) : (
+        <section
+          aria-label="Admissions funnel metrics"
+          className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5"
+        >
+          {[
+            {
+              label: 'Total Leads',
+              value: kpiStats.total.toLocaleString('en-IN'),
+              hint: 'All active & archived inquiries',
+              icon: Users,
+              accent: 'border-primary/20 bg-primary-subtle text-primary',
+            },
+            {
+              label: 'New',
+              value: kpiStats.newCount.toLocaleString('en-IN'),
+              hint: 'Awaiting first outreach',
+              icon: UserPlus,
+              accent: 'border-info/20 bg-info-subtle text-info',
+            },
+            {
+              label: 'Contacted',
+              value: kpiStats.contactedCount.toLocaleString('en-IN'),
+              hint: 'Initial conversation started',
+              icon: Phone,
+              accent: 'border-primary/20 bg-primary-subtle text-primary',
+            },
+            {
+              label: 'Follow-Up',
+              value: kpiStats.followUpCount.toLocaleString('en-IN'),
+              hint: 'Demo, counseled, or pending',
+              icon: Clock,
+              accent: 'border-amber-500/25 bg-highlight-subtle text-highlight',
+            },
+            {
+              label: 'Converted',
+              value: kpiStats.converted.toLocaleString('en-IN'),
+              hint: `${kpiStats.conversionRate}% conversion rate`,
+              icon: TrendingUp,
+              accent: 'border-success/20 bg-success-subtle text-success',
+            },
+          ].map(({ label, value, hint, icon: Icon, accent }) => (
+            <Card key={label} className="min-w-0 overflow-hidden">
+              <CardContent className="p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-muted-foreground">{label}</p>
+                    <p className="numeric mt-1.5 text-2xl font-semibold tracking-tight text-foreground">
+                      {value}
+                    </p>
+                  </div>
+                  <div
+                    className={cn(
+                      'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border',
+                      accent,
+                    )}
+                  >
+                    <Icon className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                </div>
+                <p className="numeric mt-2 truncate text-[11px] text-muted-foreground">{hint}</p>
+              </CardContent>
+            </Card>
+          ))}
+        </section>
+      )}
 
-      {/* ── PIPELINE BOARD / LIST VIEW ── */}
-      <div className="min-w-0 overflow-x-auto pb-2">
-        {isListView ? (
-          <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
-            <Table className="data-table">
+      {/* Stage Tabs + Filter Toolbar */}
+      <Card>
+        <CardContent className="space-y-3 p-4">
+          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filter leads by stage">
+            {FILTER_STAGE_PILLS.map((pill) => {
+              const active = statusFilter === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setStatusFilter(pill.id)}
+                  className={cn(
+                    'rounded-full border px-3 py-1.5 text-xs font-medium transition-colors',
+                    active
+                      ? 'border-primary/30 bg-primary text-primary-foreground shadow-xs'
+                      : 'border-border bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground',
+                  )}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+            <div className="relative flex-1">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Input
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Search by lead name, phone, or email…"
+                aria-label="Search leads"
+                className="pl-9 pr-8"
+              />
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={() => setSearchInput('')}
+                  aria-label="Clear lead search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 lg:flex lg:items-center">
+              <Select value={sessionFilter} onValueChange={setSessionFilter}>
+                <SelectTrigger className="w-full lg:w-[175px]" aria-label="Filter by academic session">
+                  <SelectValue placeholder="All Sessions" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">All Sessions</SelectItem>
+                  {allSessions.map((session) => (
+                    <SelectItem key={session.id} value={session.id}>
+                      {session.name} {session.isCurrent ? '(Current)' : ''}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Select value={courseFilter} onValueChange={setCourseFilter}>
+                <SelectTrigger className="w-full lg:w-[175px]" aria-label="Filter by course">
+                  <SelectValue placeholder="All Courses" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">All Courses</SelectItem>
+                  {courses.map((course) => (
+                    <SelectItem key={course.id} value={course.id}>
+                      {course.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Select value={sourceFilter} onValueChange={setSourceFilter}>
+                <SelectTrigger className="w-full lg:w-[155px]" aria-label="Filter by source">
+                  <SelectValue placeholder="All Sources" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">All Sources</SelectItem>
+                  {sourceOptions.map((src) => (
+                    <SelectItem key={src} value={src}>
+                      {src}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              {hasActiveFilters && (
+                <Button variant="ghost" size="sm" onClick={clearFilters} className="shrink-0">
+                  Reset
+                </Button>
+              )}
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Main Content */}
+      {isError ? (
+        <ErrorState
+          title="Failed to load admissions leads"
+          description={getApiErrorMessage(error, 'Unable to retrieve branch leads right now.')}
+          onRetry={refetch}
+        />
+      ) : isLoading ? (
+        <TableSkeleton rows={6} columns={6} />
+      ) : visibleLeads.length === 0 ? (
+        <EmptyState
+          icon={UserCheck}
+          title={hasActiveFilters ? 'No matching leads found' : 'No inquiries recorded yet'}
+          description={
+            hasActiveFilters
+              ? 'Try clearing your active stage, course, session, or search filters.'
+              : 'Add your first prospective student inquiry to start tracking counseling progress.'
+          }
+          actionLabel={hasActiveFilters ? 'Reset Filters' : 'New Lead'}
+          onAction={hasActiveFilters ? clearFilters : handleOpenCreateModal}
+        />
+      ) : (
+        <>
+          {/* Mobile Lead Cards */}
+          <div className="grid gap-3 md:hidden">
+            {visibleLeads.map((lead) => {
+              const lastTouch = getLatestFollowUp(lead);
+              const allowedOptions = LEAD_ALLOWED_TRANSITIONS[lead.status] ?? [lead.status];
+              const isConverted = lead.status === 'CONVERTED';
+              const canConvert = lead.status !== 'CONVERTED' && lead.status !== 'LOST';
+
+              return (
+                <Card key={lead.id} className="border-border bg-card shadow-xs">
+                  <CardContent className="space-y-3 p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Avatar className="h-9 w-9 shrink-0 rounded-lg border border-border">
+                          <AvatarFallback className="rounded-lg bg-primary-subtle text-xs font-semibold text-primary">
+                            {getInitials(lead.name)}
+                          </AvatarFallback>
+                        </Avatar>
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-foreground">{lead.name}</p>
+                          <p className="numeric text-xs text-muted-foreground">{lead.phone}</p>
+                          {lead.email && (
+                            <p className="truncate text-[11px] text-muted-foreground">{lead.email}</p>
+                          )}
+                        </div>
+                      </div>
+
+                      {pendingLeadIds[lead.id] ? (
+                        <Badge variant="primary" className="shrink-0 gap-1">
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                          Syncing
+                        </Badge>
+                      ) : (
+                        <StatusBadge status={lead.status} />
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {lead.course?.name && <Badge variant="info">{lead.course.name}</Badge>}
+                      {lead.session?.name && (
+                        <Badge variant="outline" className="numeric">
+                          {lead.session.name}
+                        </Badge>
+                      )}
+                      {lead.source && <Badge variant="secondary">{lead.source}</Badge>}
+                    </div>
+
+                    {lastTouch && (
+                      <div className="rounded-lg border border-border/70 bg-muted/40 p-2.5 text-xs text-muted-foreground">
+                        <p className="line-clamp-2 text-foreground">{lastTouch.notes}</p>
+                        {lastTouch.createdAt && (
+                          <span className="numeric mt-1 block text-[10px]">
+                            {format(new Date(lastTouch.createdAt), 'dd MMM, HH:mm')}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {!isConverted && (
+                      <div className="space-y-1">
+                        <Label className="text-[11px] text-muted-foreground">Stage</Label>
+                        <Select
+                          value={lead.status}
+                          disabled={pendingLeadIds[lead.id]}
+                          onValueChange={(nextStatus) => {
+                            if (nextStatus !== lead.status) {
+                              updateStatusMutation.mutate({ id: lead.id, status: nextStatus });
+                            }
+                          }}
+                        >
+                          <SelectTrigger aria-label={`Change stage for ${lead.name}`}>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {allowedOptions.map((st) => (
+                              <SelectItem key={st} value={st}>
+                                {LEAD_STATUS_LABEL_MAP.get(st) ?? st}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-2.5">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => handleOpenEditModal(lead)}
+                      >
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                        Edit
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setFollowUpLead(lead);
+                          setFollowUpNotes('');
+                          setFollowUpNotesError('');
+                        }}
+                      >
+                        <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                        Follow-Up ({lead.followUps?.length ?? 0})
+                      </Button>
+                      {canConvert && (
+                        <Button
+                          size="sm"
+                          variant="success"
+                          onClick={() => handleOpenEnrollment(lead)}
+                        >
+                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                          Convert
+                        </Button>
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+
+          {/* Desktop Leads Table */}
+          <Card className="hidden overflow-hidden md:block">
+            <Table>
               <TableHeader>
-                <TableRow>
-                  <TableHead>Lead</TableHead>
-                  <TableHead>Phone</TableHead>
+                <TableRow className="bg-muted/40 hover:bg-muted/40">
+                  <TableHead>Lead &amp; Notes</TableHead>
+                  <TableHead>Contact</TableHead>
+                  <TableHead>Course &amp; Session</TableHead>
                   <TableHead>Source</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Last Follow-Up</TableHead>
+                  <TableHead>Stage</TableHead>
+                  <TableHead>Follow-Ups</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {visibleLeads.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="h-28 text-center text-muted-foreground">
-                      No leads match the current filters.
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  visibleLeads.map((lead) => {
-                    const lastTouch = getLatestFollowUp(lead);
-                    return (
-                      <TableRow key={lead.id}>
-                        <TableCell>
-                          <div className="flex items-center gap-3">
-                            <Avatar className="h-8 w-8 rounded-lg border border-border">
-                              <AvatarFallback className="rounded-lg bg-primary-subtle text-xs font-semibold text-primary">
-                                {getInitials(lead.name)}
-                              </AvatarFallback>
-                            </Avatar>
-                            <div className="min-w-0">
-                              <p className="truncate font-medium text-foreground">{lead.name}</p>
-                              <p className="truncate text-xs text-muted-foreground">
-                                {lead.email || 'No email'}
+                {visibleLeads.map((lead) => {
+                  const lastTouch = getLatestFollowUp(lead);
+                  const allowedOptions = LEAD_ALLOWED_TRANSITIONS[lead.status] ?? [lead.status];
+                  const isConverted = lead.status === 'CONVERTED';
+                  const canConvert = lead.status !== 'CONVERTED' && lead.status !== 'LOST';
+
+                  return (
+                    <TableRow key={lead.id}>
+                      <TableCell className="max-w-[260px]">
+                        <div className="flex items-start gap-2.5">
+                          <Avatar className="mt-0.5 h-8 w-8 shrink-0 rounded-lg border border-border">
+                            <AvatarFallback className="rounded-lg bg-primary-subtle text-xs font-semibold text-primary">
+                              {getInitials(lead.name)}
+                            </AvatarFallback>
+                          </Avatar>
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-foreground">{lead.name}</p>
+                            {lastTouch ? (
+                              <p className="line-clamp-1 text-xs text-muted-foreground">
+                                {lastTouch.notes}
                               </p>
-                            </div>
-                          </div>
-                        </TableCell>
-                        <TableCell className="numeric whitespace-nowrap">{lead.phone}</TableCell>
-                        <TableCell>
-                          {lead.source ? (
-                            <Badge variant="outline">{lead.source}</Badge>
-                          ) : (
-                            <span className="text-xs text-muted-foreground">Direct</span>
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <StatusBadge status={lead.status} />
-                            {lead.status !== 'CONVERTED' && (
-                              <Select
-                                value={lead.status}
-                                disabled={Boolean(pendingLeadIds[lead.id])}
-                                onValueChange={(nextStatus) => {
-                                  if (nextStatus !== lead.status) {
-                                    updateStatusMutation.mutate({ id: lead.id, status: nextStatus });
-                                  }
-                                }}
-                              >
-                                <SelectTrigger
-                                  aria-label={`Change stage for ${lead.name}`}
-                                  className="h-7 w-[140px] text-xs"
-                                >
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {STATUS_COLUMNS.map((col) => (
-                                    <SelectItem key={col.id} value={col.id}>
-                                      {col.title}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            )}
-                            {pendingLeadIds[lead.id] && (
-                              <Loader2
-                                className="h-3.5 w-3.5 animate-spin text-primary"
-                                aria-label={`Syncing stage for ${lead.name}`}
-                              />
+                            ) : (
+                              <p className="text-xs text-muted-foreground">No follow-ups logged</p>
                             )}
                           </div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="max-w-[14rem]">
-                            <p className="truncate text-xs text-foreground">
-                              {lastTouch?.notes || 'No follow-up logged'}
+                        </div>
+                      </TableCell>
+
+                      <TableCell>
+                        <div className="space-y-0.5">
+                          <p className="numeric text-xs font-medium text-foreground">{lead.phone}</p>
+                          {lead.email && (
+                            <p className="flex max-w-[180px] items-center gap-1 truncate text-[11px] text-muted-foreground">
+                              <Mail className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span className="truncate">{lead.email}</span>
                             </p>
-                            <time
-                              className="numeric text-[11px] text-muted-foreground"
-                              dateTime={lastTouch?.createdAt ?? lead.createdAt}
-                            >
-                              {format(
-                                new Date(lastTouch?.createdAt ?? lead.createdAt),
-                                'dd MMM yyyy'
-                              )}
-                            </time>
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            {lead.status === 'ADMISSION_PENDING' && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="h-7 border-primary/30 text-xs text-primary hover:bg-primary-subtle"
-                                onClick={() => handleOpenEnrollment(lead)}
-                              >
-                                <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                                Convert
-                              </Button>
-                            )}
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              aria-label={`Manage ${lead.name}`}
-                              onClick={() => {
-                                setSelectedLead(lead);
-                                setFollowUpNotes('');
+                          )}
+                        </div>
+                      </TableCell>
+
+                      <TableCell>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {lead.course?.name ? (
+                            <Badge variant="info">{lead.course.name}</Badge>
+                          ) : (
+                            <Badge variant="outline">Unassigned</Badge>
+                          )}
+                          {lead.session?.name && (
+                            <Badge variant="outline" className="numeric">
+                              {lead.session.name}
+                            </Badge>
+                          )}
+                        </div>
+                      </TableCell>
+
+                      <TableCell>
+                        <Badge variant="secondary">{lead.source || 'Direct'}</Badge>
+                      </TableCell>
+
+                      <TableCell>
+                        {isConverted ? (
+                          <StatusBadge status="CONVERTED" />
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <Select
+                              value={lead.status}
+                              disabled={pendingLeadIds[lead.id]}
+                              onValueChange={(nextStatus) => {
+                                if (nextStatus !== lead.status) {
+                                  updateStatusMutation.mutate({ id: lead.id, status: nextStatus });
+                                }
                               }}
                             >
-                              <MoreVertical className="h-4 w-4" aria-hidden="true" />
-                            </Button>
+                              <SelectTrigger
+                                className="h-8 w-[164px] text-xs"
+                                aria-label={`Status for ${lead.name}`}
+                              >
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {allowedOptions.map((st) => (
+                                  <SelectItem key={st} value={st}>
+                                    {LEAD_STATUS_LABEL_MAP.get(st) ?? st}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                            {pendingLeadIds[lead.id] && (
+                              <Badge variant="primary" className="gap-1 text-[10px]">
+                                <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+                                Syncing
+                              </Badge>
+                            )}
                           </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })
-                )}
+                        )}
+                      </TableCell>
+
+                      <TableCell>
+                        <div className="space-y-0.5">
+                          <span className="numeric text-xs font-medium text-foreground">
+                            {lead.followUps?.length ?? 0} note{(lead.followUps?.length ?? 0) === 1 ? '' : 's'}
+                          </span>
+                          <p className="numeric text-[11px] text-muted-foreground">
+                            {format(
+                              new Date(lastTouch?.createdAt || lead.updatedAt || lead.createdAt),
+                              'dd MMM, HH:mm',
+                            )}
+                          </p>
+                        </div>
+                      </TableCell>
+
+                      <TableCell className="text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            aria-label={`Edit ${lead.name}`}
+                            onClick={() => handleOpenEditModal(lead)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            Edit
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setFollowUpLead(lead);
+                              setFollowUpNotes('');
+                              setFollowUpNotesError('');
+                            }}
+                          >
+                            <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                            Follow-Up
+                          </Button>
+                          {canConvert ? (
+                            <Button
+                              size="sm"
+                              variant="success"
+                              onClick={() => handleOpenEnrollment(lead)}
+                            >
+                              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                              Convert
+                            </Button>
+                          ) : (
+                            <Button size="sm" variant="outline" disabled>
+                              {isConverted ? 'Converted' : 'Closed'}
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
-          </div>
-        ) : (
-          <DragDropContext onDragEnd={onDragEnd}>
-            <div className="flex min-h-[520px] min-w-max gap-4 pb-2">
-              {STATUS_COLUMNS.map((column) => {
-                const colLeads = getLeadsByStatus(column.id);
-                return (
-                  <div
-                    key={column.id}
-                    className="flex w-[308px] shrink-0 flex-col rounded-xl border border-border bg-muted/45 p-3"
-                  >
-                    <div className="mb-3 flex items-center justify-between px-1">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={cn('h-2 w-2 rounded-full', column.dotClass)}
-                          aria-hidden="true"
-                        />
-                        <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
-                          {column.title}
-                        </h3>
-                      </div>
-                      <Badge variant="secondary" className="numeric">
-                        {colLeads.length}
-                      </Badge>
-                    </div>
+          </Card>
+        </>
+      )}
 
-                    <Droppable droppableId={column.id}>
-                      {(provided, snapshot) => (
-                        <div
-                          ref={provided.innerRef}
-                          {...provided.droppableProps}
-                          className={cn(
-                            'flex-1 space-y-2.5 overflow-y-auto rounded-lg p-1 transition-colors',
-                            snapshot.isDraggingOver && 'bg-primary-subtle/50'
-                          )}
-                        >
-                          {colLeads.map((lead, index) => {
-                            const lastTouch = getLatestFollowUp(lead);
-                            return (
-                              <Draggable key={lead.id} draggableId={lead.id} index={index}>
-                                {(dragProvided, dragSnapshot) => (
-                                  <div
-                                    ref={dragProvided.innerRef}
-                                    {...dragProvided.draggableProps}
-                                    {...dragProvided.dragHandleProps}
-                                    style={{ ...dragProvided.draggableProps.style }}
-                                  >
-                                    <Card
-                                      variant="interactive"
-                                      className={cn(
-                                        'border-border/80 bg-card transition-shadow',
-                                        dragSnapshot.isDragging && 'shadow-lg ring-2 ring-primary'
-                                      )}
-                                    >
-                                      <CardContent className="p-3.5">
-                                        {/* Preserve flex justify-between items-start for Playwright E2E selector */}
-                                        <div className="flex justify-between items-start gap-2">
-                                          <div className="flex min-w-0 items-center gap-2.5">
-                                            <Avatar className="h-8 w-8 shrink-0 rounded-lg border border-border">
-                                              <AvatarFallback className="rounded-lg bg-primary-subtle text-xs font-semibold text-primary">
-                                                {getInitials(lead.name)}
-                                              </AvatarFallback>
-                                            </Avatar>
-                                            <div className="min-w-0">
-                                              <p className="truncate text-sm font-semibold text-foreground">
-                                                {lead.name}
-                                              </p>
-                                              <p className="numeric truncate text-xs text-muted-foreground">
-                                                {lead.phone}
-                                              </p>
-                                            </div>
-                                          </div>
+      {/* Create New Lead Modal */}
+      <Dialog open={isNewLeadOpen} onOpenChange={setIsNewLeadOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Create New Lead</DialogTitle>
+            <DialogDescription>
+              Capture an inquiry with its target course and academic session.
+            </DialogDescription>
+          </DialogHeader>
+          <Form {...createForm}>
+            <form
+              onSubmit={createForm.handleSubmit((values) => createLeadMutation.mutate(values))}
+              className="space-y-4"
+            >
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <FormField
+                  control={createForm.control}
+                  name="name"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Full Name <span className="text-destructive">*</span>
+                      </FormLabel>
+                      <FormControl>
+                        <Input placeholder="e.g. Aarav Verma" autoFocus {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
 
-                                          <Button
-                                            variant="ghost"
-                                            size="icon-sm"
-                                            className="-mr-1 shrink-0"
-                                            aria-label={`Open actions for ${lead.name}`}
-                                            onClick={() => {
-                                              setSelectedLead(lead);
-                                              setFollowUpNotes('');
-                                            }}
-                                          >
-                                            <MoreVertical className="h-4 w-4" aria-hidden="true" />
-                                          </Button>
-                                        </div>
+                <FormField
+                  control={createForm.control}
+                  name="phone"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Phone Number <span className="text-destructive">*</span>
+                      </FormLabel>
+                      <FormControl>
+                        <Input placeholder="+91 9876543210" {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
 
-                                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                                          {pendingLeadIds[lead.id] && (
-                                            <Badge
-                                              variant="outline"
-                                              className="gap-1 border-primary/30 bg-primary-subtle/60 text-[10px] text-primary"
-                                            >
-                                              <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
-                                              Syncing
-                                            </Badge>
-                                          )}
-                                          {lead.source && (
-                                            <Badge variant="outline" className="text-[10px]">
-                                              {lead.source}
-                                            </Badge>
-                                          )}
-                                          {lead.email && (
-                                            <span className="inline-flex max-w-[11rem] items-center gap-1 truncate text-[11px] text-muted-foreground">
-                                              <Mail className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                              <span className="truncate">{lead.email}</span>
-                                            </span>
-                                          )}
-                                        </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <FormField
+                  control={createForm.control}
+                  name="courseId"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Course <span className="text-destructive">*</span>
+                      </FormLabel>
+                      <Select value={field.value} onValueChange={field.onChange}>
+                        <FormControl>
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select course" />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          {courses.map((course) => (
+                            <SelectItem key={course.id} value={course.id}>
+                              {course.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
 
-                                        {lastTouch ? (
-                                          <div className="mt-3 rounded-lg border border-border/70 bg-muted/40 p-2 text-[11px] text-muted-foreground">
-                                            <p className="line-clamp-2 text-foreground/90">
-                                              {lastTouch.notes}
-                                            </p>
-                                            {lastTouch.createdAt && (
-                                              <span className="numeric mt-1 block text-[10px] text-muted-foreground">
-                                                {format(new Date(lastTouch.createdAt), 'dd MMM, HH:mm')}
-                                              </span>
-                                            )}
-                                          </div>
-                                        ) : (
-                                          <div className="mt-3 flex items-center justify-between border-t border-border/70 pt-2 text-[11px] text-muted-foreground">
-                                            <span>No touchpoint yet</span>
-                                            <span className="numeric">
-                                              {format(new Date(lead.createdAt), 'dd MMM')}
-                                            </span>
-                                          </div>
-                                        )}
-                                      </CardContent>
-                                    </Card>
-                                  </div>
-                                )}
-                              </Draggable>
-                            );
-                          })}
-                          {provided.placeholder}
-                        </div>
-                      )}
-                    </Droppable>
-                  </div>
-                );
-              })}
-            </div>
-          </DragDropContext>
-        )}
-      </div>
+                <FormField
+                  control={createForm.control}
+                  name="sessionId"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Academic Session <span className="text-destructive">*</span>
+                      </FormLabel>
+                      <Select value={field.value} onValueChange={field.onChange}>
+                        <FormControl>
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select session" />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          {activeSessions.map((session) => (
+                            <SelectItem key={session.id} value={session.id}>
+                              {session.name} {session.isCurrent ? '(Current)' : ''}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
 
-      {/* ── SHARED LEAD FOLLOW-UP & CONVERSION DIALOG ── */}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <FormField
+                  control={createForm.control}
+                  name="source"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Lead Source <span className="text-destructive">*</span>
+                      </FormLabel>
+                      <Select value={field.value} onValueChange={field.onChange}>
+                        <FormControl>
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select source" />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          {sourceOptions.map((src) => (
+                            <SelectItem key={src} value={src}>
+                              {src}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={createForm.control}
+                  name="email"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Email (optional)</FormLabel>
+                      <FormControl>
+                        <Input type="email" placeholder="student@example.com" {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
+
+              <FormField
+                control={createForm.control}
+                name="notes"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Initial Notes (optional)</FormLabel>
+                    <FormControl>
+                      <Textarea
+                        placeholder="Counselor notes from inquiry call or walk-in visit…"
+                        rows={2}
+                        {...field}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setIsNewLeadOpen(false)}
+                  disabled={createLeadMutation.isPending}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" isLoading={createLeadMutation.isPending}>
+                  {createLeadMutation.isPending ? 'Creating Lead…' : 'Create Lead'}
+                </Button>
+              </DialogFooter>
+            </form>
+          </Form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Lead Modal */}
       <Dialog
-        open={Boolean(selectedLead)}
+        open={Boolean(editingLead)}
+        onOpenChange={(open) => {
+          if (!open) setEditingLead(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Edit Lead Details</DialogTitle>
+            <DialogDescription>
+              Update contact details, target course, or academic session for{' '}
+              <span className="font-medium text-foreground">{editingLead?.name}</span>.
+            </DialogDescription>
+          </DialogHeader>
+          <Form {...editForm}>
+            <form
+              onSubmit={editForm.handleSubmit((values) => {
+                if (!editingLead) return;
+                updateLeadMutation.mutate({ id: editingLead.id, values });
+              })}
+              className="space-y-4"
+            >
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <FormField
+                  control={editForm.control}
+                  name="name"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Full Name <span className="text-destructive">*</span>
+                      </FormLabel>
+                      <FormControl>
+                        <Input {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={editForm.control}
+                  name="phone"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Phone Number <span className="text-destructive">*</span>
+                      </FormLabel>
+                      <FormControl>
+                        <Input {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <FormField
+                  control={editForm.control}
+                  name="courseId"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Course <span className="text-destructive">*</span>
+                      </FormLabel>
+                      <Select value={field.value} onValueChange={field.onChange}>
+                        <FormControl>
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select course" />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          {courses.map((course) => (
+                            <SelectItem key={course.id} value={course.id}>
+                              {course.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={editForm.control}
+                  name="sessionId"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Academic Session <span className="text-destructive">*</span>
+                      </FormLabel>
+                      <Select value={field.value} onValueChange={field.onChange}>
+                        <FormControl>
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select session" />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          {allSessions.map((session) => (
+                            <SelectItem key={session.id} value={session.id}>
+                              {session.name} {session.isCurrent ? '(Current)' : ''}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <FormField
+                  control={editForm.control}
+                  name="source"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Lead Source <span className="text-destructive">*</span>
+                      </FormLabel>
+                      <Select value={field.value} onValueChange={field.onChange}>
+                        <FormControl>
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select source" />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          {sourceOptions.map((src) => (
+                            <SelectItem key={src} value={src}>
+                              {src}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={editForm.control}
+                  name="email"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Email (optional)</FormLabel>
+                      <FormControl>
+                        <Input type="email" placeholder="student@example.com" {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
+
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setEditingLead(null)}
+                  disabled={updateLeadMutation.isPending}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" isLoading={updateLeadMutation.isPending}>
+                  {updateLeadMutation.isPending ? 'Saving Changes…' : 'Save Changes'}
+                </Button>
+              </DialogFooter>
+            </form>
+          </Form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Follow-Up Dialog */}
+      <Dialog
+        open={Boolean(followUpLead)}
         onOpenChange={(open) => {
           if (!open) {
-            setSelectedLead(null);
+            setFollowUpLead(null);
             setFollowUpNotes('');
+            setFollowUpNotesError('');
           }
         }}
       >
-        {selectedLead && (
+        {followUpLead && (
           <DialogContent className="sm:max-w-lg">
             <DialogHeader>
               <div className="flex items-center gap-3">
                 <Avatar className="h-10 w-10 rounded-xl border border-border">
                   <AvatarFallback className="rounded-xl bg-primary-subtle text-sm font-semibold text-primary">
-                    {getInitials(selectedLead.name)}
+                    {getInitials(followUpLead.name)}
                   </AvatarFallback>
                 </Avatar>
                 <div className="min-w-0 text-left">
-                  <DialogTitle className="truncate">
-                    Follow-up: {selectedLead.name}
-                  </DialogTitle>
+                  <DialogTitle className="truncate">Follow-up: {followUpLead.name}</DialogTitle>
                   <DialogDescription className="flex flex-wrap items-center gap-2 pt-0.5">
                     <span className="numeric inline-flex items-center gap-1">
                       <Phone className="h-3 w-3" aria-hidden="true" />
-                      {selectedLead.phone}
+                      {followUpLead.phone}
                     </span>
                     <span>·</span>
-                    <span>
-                      {COLUMN_TITLE_MAP.get(selectedLead.status) ?? selectedLead.status}
-                    </span>
+                    <span>{LEAD_STATUS_LABEL_MAP.get(followUpLead.status) ?? followUpLead.status}</span>
                   </DialogDescription>
                 </div>
               </div>
             </DialogHeader>
 
             <div className="space-y-4 pt-1">
-              {/* Recent Follow-Up History */}
-              {selectedLeadFollowUps.length > 0 && (
+              {followUpHistory.length > 0 && (
                 <div className="space-y-2 rounded-xl border border-border bg-muted/40 p-3">
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                     Recent follow-up history
                   </p>
                   <ul className="max-h-36 space-y-2 overflow-y-auto pr-1">
-                    {selectedLeadFollowUps.map((item) => (
+                    {followUpHistory.map((item) => (
                       <li
                         key={item.id}
                         className="rounded-lg border border-border/70 bg-card px-3 py-2 text-xs"
@@ -1023,7 +1487,9 @@ export default function AdmissionsCRMPage() {
               )}
 
               <div className="space-y-2">
-                <Label htmlFor="followup-method">Contact Method</Label>
+                <Label htmlFor="followup-method">
+                  Contact Method <span className="text-destructive">*</span>
+                </Label>
                 <Select value={contactMethod} onValueChange={setContactMethod}>
                   <SelectTrigger id="followup-method">
                     <SelectValue />
@@ -1037,28 +1503,39 @@ export default function AdmissionsCRMPage() {
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="followup-notes">Notes</Label>
+                <Label htmlFor="followup-notes">
+                  Notes <span className="text-destructive">*</span>
+                </Label>
                 <Textarea
                   id="followup-notes"
                   placeholder="Summarize counseling conversation, fee discussion, or next steps…"
                   value={followUpNotes}
-                  onChange={(e) => setFollowUpNotes(e.target.value)}
+                  onChange={(e) => {
+                    setFollowUpNotes(e.target.value);
+                    if (followUpNotesError && e.target.value.trim()) {
+                      setFollowUpNotesError('');
+                    }
+                  }}
+                  aria-invalid={Boolean(followUpNotesError)}
                   rows={4}
                 />
+                {followUpNotesError && (
+                  <p className="text-[12px] font-medium text-destructive">{followUpNotesError}</p>
+                )}
               </div>
             </div>
 
             <DialogFooter className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                {selectedLead.status === 'ADMISSION_PENDING' && (
+                {followUpLead.status !== 'CONVERTED' && followUpLead.status !== 'LOST' && (
                   <Button
                     type="button"
                     variant="success"
-                    onClick={() => handleOpenEnrollment(selectedLead)}
+                    onClick={() => handleOpenEnrollment(followUpLead)}
                     className="w-full sm:w-auto"
                   >
                     <Sparkles className="h-4 w-4" aria-hidden="true" />
-                    Enroll Student
+                    Convert to Student
                   </Button>
                 )}
               </div>
@@ -1066,21 +1543,24 @@ export default function AdmissionsCRMPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setSelectedLead(null)}
+                  onClick={() => setFollowUpLead(null)}
                 >
                   Cancel
                 </Button>
                 <Button
                   type="button"
-                  disabled={!followUpNotes.trim() || logFollowUpMutation.isPending}
                   isLoading={logFollowUpMutation.isPending}
-                  onClick={() =>
+                  onClick={() => {
+                    if (!followUpNotes.trim()) {
+                      setFollowUpNotesError('Please enter non-empty follow-up notes.');
+                      return;
+                    }
                     logFollowUpMutation.mutate({
-                      id: selectedLead.id,
+                      id: followUpLead.id,
                       notes: followUpNotes.trim(),
                       method: contactMethod,
-                    })
-                  }
+                    });
+                  }}
                 >
                   <MessageSquarePlus className="h-4 w-4" aria-hidden="true" />
                   {logFollowUpMutation.isPending ? 'Saving Follow-up…' : 'Save Follow-up'}

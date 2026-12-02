@@ -7,6 +7,8 @@ import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-qu
 import { Filter, GraduationCap, Layers, Loader2, Plus, UserCheck, Users, X } from 'lucide-react';
 
 import { apiClient } from '@/lib/api/client';
+import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
+import { useCourses } from '@/lib/hooks/use-courses';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -17,7 +19,7 @@ import { cn } from '@/lib/utils';
 import { StudentList, type StudentListItem } from './components/student-list';
 import StudentsLoading from './loading';
 
-const FILTER_KEYS = ['search', 'status', 'batchId', 'isHosteler', 'feeStatus'] as const;
+const FILTER_KEYS = ['search', 'status', 'sessionId', 'courseId', 'batchId', 'isHosteler', 'feeStatus'] as const;
 type StudentFilterKey = (typeof FILTER_KEYS)[number];
 
 const STATUS_VALUES = ['ENROLLED', 'SUSPENDED', 'ALUMNI', 'WITHDRAWN'] as const;
@@ -54,6 +56,28 @@ function readStudentFilters(
     filters.status = status;
   } else if (status !== null) {
     invalidKeys.push('status');
+  }
+
+  const sessionId = params.get('sessionId');
+  if (sessionId) {
+    if (!UUID_PATTERN.test(sessionId)) {
+      invalidKeys.push('sessionId');
+    } else {
+      filters.sessionId = sessionId;
+    }
+  } else if (sessionId !== null) {
+    invalidKeys.push('sessionId');
+  }
+
+  const courseId = params.get('courseId');
+  if (courseId) {
+    if (!UUID_PATTERN.test(courseId)) {
+      invalidKeys.push('courseId');
+    } else {
+      filters.courseId = courseId;
+    }
+  } else if (courseId !== null) {
+    invalidKeys.push('courseId');
   }
 
   const batchId = params.get('batchId');
@@ -99,6 +123,9 @@ function StudentsPageContent() {
   const searchParams = useSearchParams();
   const searchParamsString = searchParams.toString();
   const activeBranchId = useAuthStore((state) => state.activeBranchId);
+
+  const { allSessions } = useAcademicSessions();
+  const { courses } = useCourses();
 
   const {
     data: batches = [],
@@ -199,6 +226,19 @@ function StudentsPageContent() {
   const filterOptions = useMemo(
     () => [
       {
+        id: 'sessionId',
+        label: 'Academic Session',
+        options: allSessions.map((session) => ({
+          label: `${session.name}${session.isCurrent ? ' (Current)' : ''}`,
+          value: session.id,
+        })),
+      },
+      {
+        id: 'courseId',
+        label: 'Course',
+        options: courses.map((course) => ({ label: course.name, value: course.id })),
+      },
+      {
         id: 'batchId',
         label: 'Batch',
         options: batches.map((batch) => ({ label: batch.name, value: batch.id })),
@@ -231,7 +271,7 @@ function StudentsPageContent() {
         ],
       },
     ],
-    [batches],
+    [allSessions, batches, courses],
   );
 
   const clearFilters = useCallback(() => replaceFilterUrl({}), [replaceFilterUrl]);
@@ -322,11 +362,21 @@ function StudentsPageContent() {
             <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
               <Filter className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
               <span>Active filters:</span>
-              {Object.entries(filters).map(([key, val]) => (
-                <Badge key={key} variant="primary" className="text-[10px]">
-                  {key}: {key === 'batchId' ? (batches.find((b) => b.id === val)?.name ?? val) : val}
-                </Badge>
-              ))}
+              {Object.entries(filters).map(([key, val]) => {
+                const displayValue =
+                  key === 'batchId'
+                    ? (batches.find((b) => b.id === val)?.name ?? val)
+                    : key === 'sessionId'
+                      ? (allSessions.find((s) => s.id === val)?.name ?? val)
+                      : key === 'courseId'
+                        ? (courses.find((c) => c.id === val)?.name ?? val)
+                        : val;
+                return (
+                  <Badge key={key} variant="primary" className="text-[10px]">
+                    {key}: {displayValue}
+                  </Badge>
+                );
+              })}
             </div>
             <Button variant="ghost" size="sm" onClick={clearFilters} className="h-7 text-xs">
               <X className="h-3.5 w-3.5" aria-hidden="true" />

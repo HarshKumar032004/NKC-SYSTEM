@@ -238,7 +238,9 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
                 name="paymentMethod"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Payment Method</FormLabel>
+                    <FormLabel>
+                      Payment Method <span className="text-destructive">*</span>
+                    </FormLabel>
                     <div className="grid grid-cols-2 gap-2.5">
                       {PAYMENT_METHODS.map((method) => {
                         const Icon = method.icon;

@@ -116,6 +116,11 @@ export default function StaffPage() {
     password: '',
     roleId: '',
   });
+  const [formErrors, setFormErrors] = useState<{
+    email?: string;
+    roleId?: string;
+    password?: string;
+  }>({});
 
   const {
     data: users = [],
@@ -150,6 +155,7 @@ export default function StaffPage() {
       setIsOpen(false);
       setShowPassword(false);
       setFormData({ email: '', password: '', roleId: '' });
+      setFormErrors({});
       toast.success('Staff account created.');
     },
     onError: (err: unknown) => {
@@ -175,17 +181,31 @@ export default function StaffPage() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isStrongPassword(formData.password)) {
-      toast.error(
-        'Password must be at least 12 characters with uppercase, lowercase, number, and special character.',
-      );
-      return;
+    const errors: { email?: string; roleId?: string; password?: string } = {};
+    const trimmedEmail = formData.email.trim();
+
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      errors.email = 'Enter a valid email address.';
     }
     if (!formData.roleId) {
-      toast.error('Please assign a role before creating the account.');
+      errors.roleId = 'Please assign a role before creating the account.';
+    }
+    if (!isStrongPassword(formData.password)) {
+      errors.password =
+        'Password must be at least 12 characters with uppercase, lowercase, number, and special character.';
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setFormErrors(errors);
+      toast.error(Object.values(errors)[0] ?? 'Please fix the highlighted fields.');
       return;
     }
-    createMutation.mutate(formData);
+
+    setFormErrors({});
+    createMutation.mutate({
+      ...formData,
+      email: trimmedEmail,
+    });
   };
 
   const summary = useMemo(() => {
@@ -263,25 +283,43 @@ export default function StaffPage() {
 
             <form onSubmit={handleSubmit} className="space-y-4 pt-1">
               <div className="space-y-1.5">
-                <Label htmlFor="staff-email">Email Address</Label>
+                <Label htmlFor="staff-email">
+                  Email Address <span className="text-destructive">*</span>
+                </Label>
                 <Input
                   id="staff-email"
                   type="email"
                   required
+                  aria-invalid={!!formErrors.email}
                   value={formData.email}
-                  onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                  onChange={(e) => {
+                    setFormErrors((prev) => ({ ...prev, email: undefined }));
+                    setFormData({ ...formData, email: e.target.value });
+                  }}
                   placeholder="staff@nkcinstitute.in"
                 />
+                {formErrors.email && (
+                  <p className="text-xs font-medium text-destructive">{formErrors.email}</p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
-                  <Label htmlFor="staff-role">Assign Role</Label>
+                  <Label htmlFor="staff-role">
+                    Assign Role <span className="text-destructive">*</span>
+                  </Label>
                   <Select
                     value={formData.roleId}
-                    onValueChange={(value) => setFormData({ ...formData, roleId: value })}
+                    onValueChange={(value) => {
+                      setFormErrors((prev) => ({ ...prev, roleId: undefined }));
+                      setFormData({ ...formData, roleId: value });
+                    }}
                   >
-                    <SelectTrigger id="staff-role" aria-label="Assign role">
+                    <SelectTrigger
+                      id="staff-role"
+                      aria-label="Assign role"
+                      aria-invalid={!!formErrors.roleId}
+                    >
                       <SelectValue placeholder="Select role…" />
                     </SelectTrigger>
                     <SelectContent>
@@ -301,6 +339,9 @@ export default function StaffPage() {
                       })}
                     </SelectContent>
                   </Select>
+                  {formErrors.roleId && (
+                    <p className="text-xs font-medium text-destructive">{formErrors.roleId}</p>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">
@@ -315,16 +356,22 @@ export default function StaffPage() {
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="staff-password">Temporary Password</Label>
+                <Label htmlFor="staff-password">
+                  Temporary Password <span className="text-destructive">*</span>
+                </Label>
                 <div className="relative">
                   <Input
                     id="staff-password"
                     type={showPassword ? 'text' : 'password'}
                     required
+                    aria-invalid={!!formErrors.password}
                     placeholder="Minimum 12 characters"
                     className="pr-10"
                     value={formData.password}
-                    onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                    onChange={(e) => {
+                      setFormErrors((prev) => ({ ...prev, password: undefined }));
+                      setFormData({ ...formData, password: e.target.value });
+                    }}
                   />
                   <button
                     type="button"
@@ -341,6 +388,9 @@ export default function StaffPage() {
                   </button>
                 </div>
                 <PasswordStrengthChecklist password={formData.password} />
+                {formErrors.password && (
+                  <p className="text-xs font-medium text-destructive">{formErrors.password}</p>
+                )}
               </div>
 
               <DialogFooter className="border-t border-border pt-4">

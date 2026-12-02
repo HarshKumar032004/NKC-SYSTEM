@@ -48,9 +48,9 @@ const DAY_OPTIONS = [
 
 const sessionSchema = z
   .object({
-    batchId: z.string().min(1, 'Batch is required'),
-    teacherId: z.string().min(1, 'Teacher is required'),
-    roomId: z.string().min(1, 'Room is required'),
+    batchId: z.string().uuid('Batch is required'),
+    teacherId: z.string().uuid('Teacher is required'),
+    roomId: z.string().uuid('Room is required'),
     dayOfWeek: z.enum([
       'MONDAY',
       'TUESDAY',
@@ -244,7 +244,9 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
                 name="batchId"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Batch</FormLabel>
+                    <FormLabel>
+                      Batch <span className="text-destructive">*</span>
+                    </FormLabel>
                     <Select onValueChange={field.onChange} value={field.value}>
                       <FormControl>
                         <SelectTrigger>
@@ -275,7 +277,9 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
                 name="teacherId"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Teacher</FormLabel>
+                    <FormLabel>
+                      Teacher <span className="text-destructive">*</span>
+                    </FormLabel>
                     <Select onValueChange={field.onChange} value={field.value}>
                       <FormControl>
                         <SelectTrigger>
@@ -308,7 +312,9 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
                 name="roomId"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Room</FormLabel>
+                    <FormLabel>
+                      Room <span className="text-destructive">*</span>
+                    </FormLabel>
                     <Select onValueChange={field.onChange} value={field.value}>
                       <FormControl>
                         <SelectTrigger>
@@ -340,7 +346,9 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
                 name="dayOfWeek"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Day of Week</FormLabel>
+                    <FormLabel>
+                      Day of Week <span className="text-destructive">*</span>
+                    </FormLabel>
                     <Select onValueChange={field.onChange} value={field.value}>
                       <FormControl>
                         <SelectTrigger>
@@ -367,7 +375,9 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
                 name="startTime"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Start Time</FormLabel>
+                    <FormLabel>
+                      Start Time <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <div className="relative flex items-center">
                         <Clock
@@ -387,7 +397,9 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
                 name="endTime"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>End Time</FormLabel>
+                    <FormLabel>
+                      End Time <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <div className="relative flex items-center">
                         <Clock

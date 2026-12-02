@@ -113,6 +113,12 @@ export default function TeacherDirectoryPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [payFilter, setPayFilter] = useState<'ALL' | 'FIXED' | 'HOURLY'>('ALL');
   const [formData, setFormData] = useState(DEFAULT_FORM_DATA);
+  const [formErrors, setFormErrors] = useState<{
+    name?: string;
+    phone?: string;
+    email?: string;
+    password?: string;
+  }>({});
 
   const {
     data: teachers = [],
@@ -138,6 +144,7 @@ export default function TeacherDirectoryPage() {
       setIsOpen(false);
       setShowPassword(false);
       setFormData(DEFAULT_FORM_DATA);
+      setFormErrors({});
       toast.success('Teacher created.');
     },
     onError: (error: unknown) => {
@@ -147,17 +154,49 @@ export default function TeacherDirectoryPage() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (formData.createAccount && !isStrongPassword(formData.password)) {
-      toast.error(
-        'Password must be at least 12 characters with uppercase, lowercase, number, and special character.',
-      );
+    const errors: {
+      name?: string;
+      phone?: string;
+      email?: string;
+      password?: string;
+    } = {};
+
+    const trimmedName = formData.name.trim();
+    const trimmedPhone = formData.phone.trim();
+    const trimmedEmail = formData.email.trim();
+
+    if (trimmedName.length < 2) {
+      errors.name = 'Full name must be at least 2 characters.';
+    }
+    if (trimmedPhone && !/^[+\d\s()-]{7,20}$/.test(trimmedPhone)) {
+      errors.phone = 'Enter a valid phone number (7–20 digits/symbols).';
+    }
+    if (formData.createAccount) {
+      if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+        errors.email = 'Enter a valid faculty email address.';
+      }
+      if (!isStrongPassword(formData.password)) {
+        errors.password =
+          'Password must be at least 12 characters with uppercase, lowercase, number, and special character.';
+      }
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setFormErrors(errors);
+      toast.error(Object.values(errors)[0] ?? 'Please fix the highlighted fields.');
       return;
     }
 
+    setFormErrors({});
     createMutation.mutate({
       ...formData,
-      baseSalary: Math.round((Number(formData.baseSalary) || 0) * 100),
-      hourlyRate: Math.round((Number(formData.hourlyRate) || 0) * 100),
+      name: trimmedName,
+      phone: trimmedPhone,
+      address: formData.address.trim(),
+      specialization: formData.specialization.trim(),
+      email: trimmedEmail,
+      baseSalary: Math.max(0, Math.round((Number(formData.baseSalary) || 0) * 100)),
+      hourlyRate: Math.max(0, Math.round((Number(formData.hourlyRate) || 0) * 100)),
     });
   };
 
@@ -223,6 +262,7 @@ export default function TeacherDirectoryPage() {
                 setIsOpen(open);
                 if (!open) {
                   setShowPassword(false);
+                  setFormErrors({});
                 }
               }}
             >
@@ -243,15 +283,24 @@ export default function TeacherDirectoryPage() {
                 <form onSubmit={handleSubmit} className="space-y-5 pt-1">
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div className="space-y-2">
-                      <Label htmlFor="teacher-name">Full Name</Label>
+                      <Label htmlFor="teacher-name">
+                        Full Name <span className="text-destructive">*</span>
+                      </Label>
                       <Input
                         id="teacher-name"
                         type="text"
                         required
+                        aria-invalid={!!formErrors.name}
                         value={formData.name}
-                        onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                        onChange={(e) => {
+                          setFormErrors((prev) => ({ ...prev, name: undefined }));
+                          setFormData({ ...formData, name: e.target.value });
+                        }}
                         placeholder="Jane Doe"
                       />
+                      {formErrors.name && (
+                        <p className="text-xs font-medium text-destructive">{formErrors.name}</p>
+                      )}
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="teacher-phone">Phone</Label>
@@ -259,10 +308,17 @@ export default function TeacherDirectoryPage() {
                         id="teacher-phone"
                         type="tel"
                         className="numeric"
+                        aria-invalid={!!formErrors.phone}
                         value={formData.phone}
-                        onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                        onChange={(e) => {
+                          setFormErrors((prev) => ({ ...prev, phone: undefined }));
+                          setFormData({ ...formData, phone: e.target.value });
+                        }}
                         placeholder="+91 98765 43210"
                       />
+                      {formErrors.phone && (
+                        <p className="text-xs font-medium text-destructive">{formErrors.phone}</p>
+                      )}
                     </div>
                   </div>
 
@@ -363,30 +419,45 @@ export default function TeacherDirectoryPage() {
                       <div className="space-y-3 border-t border-border/80 pt-3">
                         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                           <div className="space-y-1.5">
-                            <Label htmlFor="teacher-email">Email Address</Label>
+                            <Label htmlFor="teacher-email">
+                              Email Address <span className="text-destructive">*</span>
+                            </Label>
                             <Input
                               id="teacher-email"
                               type="email"
                               required={formData.createAccount}
+                              aria-invalid={!!formErrors.email}
                               className="bg-card"
                               value={formData.email}
-                              onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                              onChange={(e) => {
+                                setFormErrors((prev) => ({ ...prev, email: undefined }));
+                                setFormData({ ...formData, email: e.target.value });
+                              }}
                               placeholder="faculty@nkcinstitute.in"
                             />
+                            {formErrors.email && (
+                              <p className="text-xs font-medium text-destructive">
+                                {formErrors.email}
+                              </p>
+                            )}
                           </div>
                           <div className="space-y-1.5">
-                            <Label htmlFor="teacher-password">Temporary Password</Label>
+                            <Label htmlFor="teacher-password">
+                              Temporary Password <span className="text-destructive">*</span>
+                            </Label>
                             <div className="relative">
                               <Input
                                 id="teacher-password"
                                 type={showPassword ? 'text' : 'password'}
                                 required={formData.createAccount}
+                                aria-invalid={!!formErrors.password}
                                 className="bg-card pr-10"
                                 placeholder="Minimum 12 characters"
                                 value={formData.password}
-                                onChange={(e) =>
-                                  setFormData({ ...formData, password: e.target.value })
-                                }
+                                onChange={(e) => {
+                                  setFormErrors((prev) => ({ ...prev, password: undefined }));
+                                  setFormData({ ...formData, password: e.target.value });
+                                }}
                               />
                               <button
                                 type="button"
@@ -405,6 +476,11 @@ export default function TeacherDirectoryPage() {
                           </div>
                         </div>
                         <PasswordStrengthChecklist password={formData.password} />
+                        {formErrors.password && (
+                          <p className="text-xs font-medium text-destructive">
+                            {formErrors.password}
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>

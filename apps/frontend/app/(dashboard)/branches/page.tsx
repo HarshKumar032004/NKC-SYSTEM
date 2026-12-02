@@ -566,7 +566,9 @@ export default function BranchesPage() {
                   name="name"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Name</FormLabel>
+                      <FormLabel>
+                        Name <span className="text-destructive">*</span>
+                      </FormLabel>
                       <FormControl>
                         <Input placeholder="Main Campus" {...field} />
                       </FormControl>
@@ -579,7 +581,9 @@ export default function BranchesPage() {
                   name="code"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Branch Code</FormLabel>
+                      <FormLabel>
+                        Branch Code <span className="text-destructive">*</span>
+                      </FormLabel>
                       <FormControl>
                         <Input placeholder="BR-01" className="numeric uppercase" {...field} />
                       </FormControl>
@@ -592,7 +596,9 @@ export default function BranchesPage() {
                   name="contactPhone"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Contact Phone</FormLabel>
+                      <FormLabel>
+                        Contact Phone <span className="text-destructive">*</span>
+                      </FormLabel>
                       <FormControl>
                         <Input placeholder="+91 98765 43210" className="numeric" {...field} />
                       </FormControl>
@@ -720,7 +726,9 @@ export default function BranchesPage() {
                   name="address"
                   render={({ field }) => (
                     <FormItem className="md:col-span-2">
-                      <FormLabel>Full Address</FormLabel>
+                      <FormLabel>
+                        Full Address <span className="text-destructive">*</span>
+                      </FormLabel>
                       <FormControl>
                         <Textarea placeholder="123 Education St." {...field} />
                       </FormControl>
@@ -785,7 +793,9 @@ export default function BranchesPage() {
                   name="name"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Name</FormLabel>
+                      <FormLabel>
+                        Name <span className="text-destructive">*</span>
+                      </FormLabel>
                       <FormControl>
                         <Input {...field} />
                       </FormControl>
@@ -798,7 +808,9 @@ export default function BranchesPage() {
                   name="code"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Branch Code</FormLabel>
+                      <FormLabel>
+                        Branch Code <span className="text-destructive">*</span>
+                      </FormLabel>
                       <FormControl>
                         <Input className="numeric uppercase" {...field} />
                       </FormControl>
@@ -811,7 +823,9 @@ export default function BranchesPage() {
                   name="contactPhone"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Contact Phone</FormLabel>
+                      <FormLabel>
+                        Contact Phone <span className="text-destructive">*</span>
+                      </FormLabel>
                       <FormControl>
                         <Input className="numeric" {...field} />
                       </FormControl>
@@ -927,7 +941,9 @@ export default function BranchesPage() {
                   name="address"
                   render={({ field }) => (
                     <FormItem className="md:col-span-2">
-                      <FormLabel>Full Address</FormLabel>
+                      <FormLabel>
+                        Full Address <span className="text-destructive">*</span>
+                      </FormLabel>
                       <FormControl>
                         <Textarea {...field} />
                       </FormControl>

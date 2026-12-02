@@ -22,6 +22,7 @@ import { z } from 'zod';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
+import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -75,8 +76,14 @@ interface BatchRecord {
   capacity: number;
   branchId: string;
   courseId: string;
+  sessionId?: string | null;
   startDate?: string | null;
   endDate?: string | null;
+  session?: {
+    id: string;
+    name: string;
+    isCurrent?: boolean;
+  } | null;
 }
 
 interface CourseRecord {
@@ -86,13 +93,28 @@ interface CourseRecord {
   baseFee?: number | null;
 }
 
-const batchSchema = z.object({
-  name: z.string().min(1, 'Name is required'),
-  capacity: z.number().min(1, 'Capacity must be greater than 0'),
-  courseId: z.string().min(1, 'Course is required'),
-  startDate: z.string().min(1, 'Start date is required'),
-  endDate: z.string().min(1, 'End date is required'),
-});
+const batchSchema = z
+  .object({
+    name: z.string().trim().min(2, 'Batch name must be at least 2 characters'),
+    capacity: z
+      .number({ message: 'Capacity must be a valid number' })
+      .int('Capacity must be a whole number')
+      .min(1, 'Capacity must be at least 1'),
+    courseId: z.string().uuid('Course is required'),
+    sessionId: z.string().uuid('Academic session is required'),
+    startDate: z.string().min(1, 'Start date is required'),
+    endDate: z.string().min(1, 'End date is required'),
+  })
+  .refine(
+    (data) => {
+      if (!data.startDate || !data.endDate) return true;
+      return new Date(data.startDate) < new Date(data.endDate);
+    },
+    {
+      message: 'End date must be after start date',
+      path: ['endDate'],
+    },
+  );
 
 type BatchFormValues = z.infer<typeof batchSchema>;
 
@@ -109,10 +131,13 @@ export default function BatchesPage() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [courseFilter, setCourseFilter] = useState('ALL');
+  const [sessionFilter, setSessionFilter] = useState('ALL');
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [selectedBatch, setSelectedBatch] = useState<BatchRecord | null>(null);
+
+  const { sessions, currentSession } = useAcademicSessions();
 
   const {
     data: batches = [],
@@ -120,10 +145,13 @@ export default function BatchesPage() {
     isError,
     refetch,
   } = useQuery<BatchRecord[]>({
-    queryKey: ['batches', activeBranchId],
+    queryKey: ['batches', activeBranchId, sessionFilter],
     queryFn: async () => {
       const res = await apiClient.get<BatchRecord[]>('/operations/batches', {
-        params: { branchId: activeBranchId },
+        params: {
+          branchId: activeBranchId,
+          ...(sessionFilter !== 'ALL' ? { sessionId: sessionFilter } : {}),
+        },
       });
       return res.data;
     },
@@ -142,12 +170,25 @@ export default function BatchesPage() {
     staleTime: 5 * 60 * 1000,
   });
 
+  const getDefaultCreateValues = (): BatchFormValues => ({
+    name: '',
+    capacity: 60,
+    courseId: '',
+    sessionId: currentSession?.id ?? sessions[0]?.id ?? '',
+    startDate: currentSession?.startDate
+      ? new Date(currentSession.startDate).toISOString().split('T')[0]
+      : new Date().toISOString().split('T')[0],
+    endDate: currentSession?.endDate
+      ? new Date(currentSession.endDate).toISOString().split('T')[0]
+      : new Date(new Date().setFullYear(new Date().getFullYear() + 1)).toISOString().split('T')[0],
+  });
+
   const createMutation = useMutation({
     mutationFn: (data: BatchFormValues) => apiClient.post('/operations/batches', data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['batches'] });
       setIsCreateOpen(false);
-      createForm.reset();
+      createForm.reset(getDefaultCreateValues());
       toast.success('Batch created.');
     },
     onError: (error: unknown) => {
@@ -203,6 +244,7 @@ export default function BatchesPage() {
       name: '',
       capacity: 60,
       courseId: '',
+      sessionId: '',
       startDate: new Date().toISOString().split('T')[0],
       endDate: new Date(new Date().setFullYear(new Date().getFullYear() + 1))
         .toISOString()
@@ -216,6 +258,7 @@ export default function BatchesPage() {
       name: '',
       capacity: 60,
       courseId: '',
+      sessionId: '',
       startDate: '',
       endDate: '',
     },
@@ -228,6 +271,14 @@ export default function BatchesPage() {
     }
     return map;
   }, [courses]);
+
+  const sessionLookup = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; isCurrent: boolean }>();
+    for (const s of sessions) {
+      map.set(s.id, s);
+    }
+    return map;
+  }, [sessions]);
 
   const metrics = useMemo(() => {
     let totalCapacity = 0;
@@ -248,14 +299,24 @@ export default function BatchesPage() {
     const query = searchQuery.trim().toLowerCase();
     return batches.filter((b) => {
       const courseName = courseLookup.get(b.courseId)?.name || '';
+      const resolvedSessionId = b.sessionId ?? b.session?.id ?? '';
+      const sessionName =
+        b.session?.name ?? (resolvedSessionId ? sessionLookup.get(resolvedSessionId)?.name ?? '' : '');
       const matchesQuery =
         query === '' ||
         b.name.toLowerCase().includes(query) ||
-        courseName.toLowerCase().includes(query);
+        courseName.toLowerCase().includes(query) ||
+        sessionName.toLowerCase().includes(query);
       const matchesCourse = courseFilter === 'ALL' || b.courseId === courseFilter;
-      return matchesQuery && matchesCourse;
+      const matchesSession = sessionFilter === 'ALL' || resolvedSessionId === sessionFilter;
+      return matchesQuery && matchesCourse && matchesSession;
     });
-  }, [batches, courseFilter, courseLookup, searchQuery]);
+  }, [batches, courseFilter, courseLookup, searchQuery, sessionFilter, sessionLookup]);
+
+  const openCreateModal = () => {
+    createForm.reset(getDefaultCreateValues());
+    setIsCreateOpen(true);
+  };
 
   const handleEditClick = (batch: BatchRecord) => {
     setSelectedBatch(batch);
@@ -263,6 +324,7 @@ export default function BatchesPage() {
       name: batch.name,
       capacity: batch.capacity,
       courseId: batch.courseId || '',
+      sessionId: batch.sessionId ?? batch.session?.id ?? currentSession?.id ?? sessions[0]?.id ?? '',
       startDate: batch.startDate ? new Date(batch.startDate).toISOString().split('T')[0] : '',
       endDate: batch.endDate ? new Date(batch.endDate).toISOString().split('T')[0] : '',
     });
@@ -274,7 +336,7 @@ export default function BatchesPage() {
     setIsDeleteOpen(true);
   };
 
-  const hasActiveFilters = searchQuery !== '' || courseFilter !== 'ALL';
+  const hasActiveFilters = searchQuery !== '' || courseFilter !== 'ALL' || sessionFilter !== 'ALL';
 
   return (
     <div className="flex flex-col gap-6">
@@ -292,7 +354,7 @@ export default function BatchesPage() {
           {!initBatchesMutation.isPending && <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />}
           Init Standard
         </Button>
-        <Button size="sm" onClick={() => setIsCreateOpen(true)}>
+        <Button size="sm" onClick={openCreateModal}>
           <Plus className="h-4 w-4" aria-hidden="true" />
           Add Batch
         </Button>
@@ -302,7 +364,7 @@ export default function BatchesPage() {
         <div className="space-y-6">
           <KpiCardSkeleton count={3} />
           <div className="overflow-hidden rounded-xl border border-border bg-card">
-            <TableSkeleton rows={6} columns={5} />
+            <TableSkeleton rows={6} columns={6} />
           </div>
         </div>
       ) : isError ? (
@@ -397,6 +459,21 @@ export default function BatchesPage() {
               </SelectContent>
             </Select>
 
+            <Select value={sessionFilter} onValueChange={setSessionFilter}>
+              <SelectTrigger className="w-48 bg-background" aria-label="Filter by academic session">
+                <SelectValue placeholder="All Sessions" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ALL">All Sessions</SelectItem>
+                {sessions.map((s) => (
+                  <SelectItem key={s.id} value={s.id}>
+                    <span className="numeric">{s.name}</span>
+                    {s.isCurrent ? ' (Current)' : ''}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
             {hasActiveFilters && (
               <Button
                 type="button"
@@ -405,6 +482,7 @@ export default function BatchesPage() {
                 onClick={() => {
                   setSearchQuery('');
                   setCourseFilter('ALL');
+                  setSessionFilter('ALL');
                 }}
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -425,7 +503,7 @@ export default function BatchesPage() {
                 title={hasActiveFilters ? 'No matching batches' : 'No batches configured yet'}
                 description={
                   hasActiveFilters
-                    ? 'Adjust your search query or selected course filter.'
+                    ? 'Adjust your search query, course, or session filter.'
                     : 'Create a custom batch or initialize the standard cohort tracks.'
                 }
                 action={
@@ -435,9 +513,10 @@ export default function BatchesPage() {
                         onClick: () => {
                           setSearchQuery('');
                           setCourseFilter('ALL');
+                          setSessionFilter('ALL');
                         },
                       }
-                    : { label: 'Add Batch', onClick: () => setIsCreateOpen(true) }
+                    : { label: 'Add Batch', onClick: openCreateModal }
                 }
               />
             ) : (
@@ -446,6 +525,7 @@ export default function BatchesPage() {
                   <TableRow>
                     <TableHead>Batch Name</TableHead>
                     <TableHead>Course Track</TableHead>
+                    <TableHead>Academic Session</TableHead>
                     <TableHead>Academic Term</TableHead>
                     <TableHead>Seat Capacity</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
@@ -454,6 +534,9 @@ export default function BatchesPage() {
                 <TableBody>
                   {filteredBatches.map((batch) => {
                     const course = courseLookup.get(batch.courseId);
+                    const resolvedSession =
+                      batch.session ??
+                      (batch.sessionId ? sessionLookup.get(batch.sessionId) : undefined);
                     const capPct = Math.round(((batch.capacity || 0) / metrics.maxCap) * 100);
 
                     return (
@@ -469,6 +552,15 @@ export default function BatchesPage() {
                         <TableCell>
                           {course ? (
                             <Badge variant="outline">{course.name}</Badge>
+                          ) : (
+                            <span className="text-xs italic text-muted-foreground">Unassigned</span>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {resolvedSession ? (
+                            <Badge variant={resolvedSession.isCurrent ? 'default' : 'secondary'} className="numeric">
+                              {resolvedSession.name}
+                            </Badge>
                           ) : (
                             <span className="text-xs italic text-muted-foreground">Unassigned</span>
                           )}
@@ -549,7 +641,9 @@ export default function BatchesPage() {
                 name="name"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Name (e.g. 10th Standard)</FormLabel>
+                    <FormLabel>
+                      Name (e.g. 10th Standard) <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <Input placeholder="10th" {...field} />
                     </FormControl>
@@ -562,10 +656,13 @@ export default function BatchesPage() {
                 name="capacity"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Capacity</FormLabel>
+                    <FormLabel>
+                      Capacity <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <Input
                         type="number"
+                        min={1}
                         className="numeric"
                         {...field}
                         onChange={(e) => field.onChange(Number.parseInt(e.target.value, 10) || 0)}
@@ -575,37 +672,70 @@ export default function BatchesPage() {
                   </FormItem>
                 )}
               />
-              <FormField
-                control={createForm.control}
-                name="courseId"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Course</FormLabel>
-                    <Select onValueChange={field.onChange} value={field.value}>
-                      <FormControl>
-                        <SelectTrigger>
-                          <SelectValue placeholder="Select course" />
-                        </SelectTrigger>
-                      </FormControl>
-                      <SelectContent>
-                        {courses.map((c) => (
-                          <SelectItem key={c.id} value={c.id}>
-                            {c.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <FormField
+                  control={createForm.control}
+                  name="courseId"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Course <span className="text-destructive">*</span>
+                      </FormLabel>
+                      <Select onValueChange={field.onChange} value={field.value}>
+                        <FormControl>
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select course" />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          {courses.map((c) => (
+                            <SelectItem key={c.id} value={c.id}>
+                              {c.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={createForm.control}
+                  name="sessionId"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Academic Session <span className="text-destructive">*</span>
+                      </FormLabel>
+                      <Select onValueChange={field.onChange} value={field.value}>
+                        <FormControl>
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select session" />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          {sessions.map((s) => (
+                            <SelectItem key={s.id} value={s.id}>
+                              <span className="numeric">{s.name}</span>
+                              {s.isCurrent ? ' (Current)' : ''}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
               <div className="grid grid-cols-2 gap-4">
                 <FormField
                   control={createForm.control}
                   name="startDate"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Start Date</FormLabel>
+                      <FormLabel>
+                        Start Date <span className="text-destructive">*</span>
+                      </FormLabel>
                       <FormControl>
                         <Input type="date" className="numeric" {...field} />
                       </FormControl>
@@ -618,7 +748,9 @@ export default function BatchesPage() {
                   name="endDate"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>End Date</FormLabel>
+                      <FormLabel>
+                        End Date <span className="text-destructive">*</span>
+                      </FormLabel>
                       <FormControl>
                         <Input type="date" className="numeric" {...field} />
                       </FormControl>
@@ -660,7 +792,9 @@ export default function BatchesPage() {
                 name="name"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Name</FormLabel>
+                    <FormLabel>
+                      Name <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <Input {...field} />
                     </FormControl>
@@ -673,10 +807,13 @@ export default function BatchesPage() {
                 name="capacity"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Capacity</FormLabel>
+                    <FormLabel>
+                      Capacity <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <Input
                         type="number"
+                        min={1}
                         className="numeric"
                         {...field}
                         onChange={(e) => field.onChange(Number.parseInt(e.target.value, 10) || 0)}
@@ -686,37 +823,70 @@ export default function BatchesPage() {
                   </FormItem>
                 )}
               />
-              <FormField
-                control={editForm.control}
-                name="courseId"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Course</FormLabel>
-                    <Select onValueChange={field.onChange} value={field.value}>
-                      <FormControl>
-                        <SelectTrigger>
-                          <SelectValue placeholder="Select course" />
-                        </SelectTrigger>
-                      </FormControl>
-                      <SelectContent>
-                        {courses.map((c) => (
-                          <SelectItem key={c.id} value={c.id}>
-                            {c.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <FormField
+                  control={editForm.control}
+                  name="courseId"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Course <span className="text-destructive">*</span>
+                      </FormLabel>
+                      <Select onValueChange={field.onChange} value={field.value}>
+                        <FormControl>
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select course" />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          {courses.map((c) => (
+                            <SelectItem key={c.id} value={c.id}>
+                              {c.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={editForm.control}
+                  name="sessionId"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Academic Session <span className="text-destructive">*</span>
+                      </FormLabel>
+                      <Select onValueChange={field.onChange} value={field.value}>
+                        <FormControl>
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select session" />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          {sessions.map((s) => (
+                            <SelectItem key={s.id} value={s.id}>
+                              <span className="numeric">{s.name}</span>
+                              {s.isCurrent ? ' (Current)' : ''}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
               <div className="grid grid-cols-2 gap-4">
                 <FormField
                   control={editForm.control}
                   name="startDate"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Start Date</FormLabel>
+                      <FormLabel>
+                        Start Date <span className="text-destructive">*</span>
+                      </FormLabel>
                       <FormControl>
                         <Input type="date" className="numeric" {...field} />
                       </FormControl>
@@ -729,7 +899,9 @@ export default function BatchesPage() {
                   name="endDate"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>End Date</FormLabel>
+                      <FormLabel>
+                        End Date <span className="text-destructive">*</span>
+                      </FormLabel>
                       <FormControl>
                         <Input type="date" className="numeric" {...field} />
                       </FormControl>

@@ -3,27 +3,34 @@
 import { useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   ArrowUpRight,
   Bell,
   Building2,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  Download,
   Eye,
   EyeOff,
   KeyRound,
   Lock,
   Monitor,
   Moon,
+  RotateCcw,
   ShieldCheck,
+  ShieldOff,
+  Smartphone,
   Sun,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { getApiErrorMessage } from '@/lib/api-error';
 
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { useAuthStore } from '@/store/auth-store';
 import { useTheme, type ThemeMode } from '@/components/theme/theme-provider';
 import {
@@ -34,14 +41,33 @@ import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PageHeader } from '@/components/ui/page-header';
+import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 
+interface MfaStatusResponse {
+  mfaEnabled: boolean;
+  backupCodesRemaining: number;
+}
+
 interface MfaSetupResponse {
-  secret: string;
   qrCodeDataUrl: string;
+  manualEntryKey: string;
+  otpauthUrl: string;
+}
+
+interface ConfirmMfaResponse {
+  success: boolean;
   backupCodes: string[];
 }
 
@@ -54,14 +80,25 @@ const THEME_OPTIONS: Array<{ value: ThemeMode; label: string; icon: typeof Sun }
 export default function SettingsPage() {
   const user = useAuthStore((s) => s.user);
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
+  const queryClient = useQueryClient();
   const { theme, resolvedTheme, setTheme, mounted } = useTheme();
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
 
-  // MFA Setup State
+  // SuperAdmin MFA State
   const [mfaSetupData, setMfaSetupData] = useState<MfaSetupResponse | null>(null);
+  const [showManualKey, setShowManualKey] = useState(false);
   const [mfaToken, setMfaToken] = useState('');
-  const [mfaConfirmed, setMfaConfirmed] = useState(false);
+  const [mfaTokenError, setMfaTokenError] = useState('');
+  const [issuedBackupCodes, setIssuedBackupCodes] = useState<string[]>([]);
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [copiedBackup, setCopiedBackup] = useState(false);
+
+  // Disable MFA Dialog State
+  const [isDisableOpen, setIsDisableOpen] = useState(false);
+  const [disablePassword, setDisablePassword] = useState('');
+  const [showDisablePassword, setShowDisablePassword] = useState(false);
+  const [disableToken, setDisableToken] = useState('');
+  const [disableErrors, setDisableErrors] = useState<{ password?: string; token?: string }>({});
 
   // Change Password State
   const [currentPassword, setCurrentPassword] = useState('');
@@ -70,14 +107,31 @@ export default function SettingsPage() {
   const [showCurrent, setShowCurrent] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
+  const [passwordErrors, setPasswordErrors] = useState<{
+    current?: string;
+    next?: string;
+    confirm?: string;
+  }>({});
+
+  const {
+    data: mfaStatus,
+    isLoading: mfaStatusLoading,
+    refetch: refetchMfaStatus,
+  } = useQuery<MfaStatusResponse>({
+    queryKey: ['auth-mfa-status', user?.id],
+    queryFn: async () => (await apiClient.get<MfaStatusResponse>('/auth/mfa/status')).data,
+    enabled: isSuperAdmin,
+  });
 
   const setupMfaMutation = useMutation({
     mutationFn: async () => (await apiClient.post<MfaSetupResponse>('/auth/mfa/setup')).data,
     onSuccess: (data) => {
       setMfaSetupData(data);
-      setMfaConfirmed(false);
+      setIssuedBackupCodes([]);
+      setShowManualKey(false);
       setMfaToken('');
-      toast.info('Scan the QR code in your authenticator app and confirm with a 6-digit code.');
+      setMfaTokenError('');
+      toast.info('Scan the QR code in Google Authenticator and enter the 6-digit code below.');
     },
     onError: (err: unknown) => {
       toast.error(getApiErrorMessage(err, 'Unable to start two-factor authentication setup.'));
@@ -86,13 +140,38 @@ export default function SettingsPage() {
 
   const confirmMfaMutation = useMutation({
     mutationFn: async (token: string) =>
-      (await apiClient.post<{ success: boolean }>('/auth/mfa/confirm-setup', { token })).data,
-    onSuccess: () => {
-      setMfaConfirmed(true);
-      toast.success('Two-factor authentication verified and enabled.');
+      (await apiClient.post<ConfirmMfaResponse>('/auth/mfa/confirm-setup', { token })).data,
+    onSuccess: (data) => {
+      setMfaSetupData(null);
+      setMfaToken('');
+      setMfaTokenError('');
+      setIssuedBackupCodes(data.backupCodes ?? []);
+      queryClient.invalidateQueries({ queryKey: ['auth-mfa-status'] });
+      toast.success('Google Authenticator 2FA is now enabled.');
     },
     onError: (err: unknown) => {
-      toast.error(getApiErrorMessage(err, 'Invalid 6-digit verification code.'));
+      const msg = getApiErrorMessage(err, 'Invalid 6-digit verification code.');
+      setMfaTokenError(msg);
+      toast.error(msg);
+    },
+  });
+
+  const disableMfaMutation = useMutation({
+    mutationFn: async (payload: { password: string; token: string }) =>
+      (await apiClient.post<{ success: boolean }>('/auth/mfa/disable', payload)).data,
+    onSuccess: () => {
+      setIsDisableOpen(false);
+      setDisablePassword('');
+      setDisableToken('');
+      setShowDisablePassword(false);
+      setDisableErrors({});
+      setIssuedBackupCodes([]);
+      setMfaSetupData(null);
+      queryClient.invalidateQueries({ queryKey: ['auth-mfa-status'] });
+      toast.success('Two-factor authentication disabled.');
+    },
+    onError: (err: unknown) => {
+      toast.error(getApiErrorMessage(err, 'Unable to disable 2FA. Check your password and code.'));
     },
   });
 
@@ -105,6 +184,7 @@ export default function SettingsPage() {
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
+      setPasswordErrors({});
     },
     onError: (err: unknown) => {
       toast.error(
@@ -117,28 +197,82 @@ export default function SettingsPage() {
     e.preventDefault();
     const cleaned = mfaToken.replace(/\D/g, '').slice(0, 6);
     if (cleaned.length !== 6) {
-      toast.error('Enter the 6-digit code from your authenticator app');
+      const msg = 'Enter the 6-digit code from Google Authenticator.';
+      setMfaTokenError(msg);
+      toast.error(msg);
       return;
     }
+    setMfaTokenError('');
     confirmMfaMutation.mutate(cleaned);
+  };
+
+  const handleDisableMfa = (e: React.FormEvent) => {
+    e.preventDefault();
+    const errors: { password?: string; token?: string } = {};
+    const cleanedToken = disableToken.replace(/\s+/g, '').toUpperCase();
+
+    if (!disablePassword) {
+      errors.password = 'Current password is required.';
+    }
+    if (cleanedToken.length !== 6 && cleanedToken.length !== 8) {
+      errors.token = 'Enter a 6-digit authenticator code or 8-character backup code.';
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setDisableErrors(errors);
+      toast.error(Object.values(errors)[0] ?? 'Check verification fields.');
+      return;
+    }
+
+    setDisableErrors({});
+    disableMfaMutation.mutate({
+      password: disablePassword,
+      token: cleanedToken,
+    });
+  };
+
+  const handleDownloadBackupCodes = (codes: string[]) => {
+    const content = [
+      'NKC IMS - SUPER ADMIN TWO-FACTOR RECOVERY CODES',
+      `Account: ${user?.email ?? 'Super Admin'}`,
+      `Generated: ${new Date().toISOString()}`,
+      '',
+      'Store these codes safely offline. Each code can be used once:',
+      '',
+      ...codes.map((code, index) => `${String(index + 1).padStart(2, '0')}. ${code}`),
+    ].join('\n');
+
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'nkc-superadmin-backup-codes.txt';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(url);
+    toast.success('Backup codes downloaded.');
   };
 
   const handleChangePassword = (e: React.FormEvent) => {
     e.preventDefault();
+    const errors: { current?: string; next?: string; confirm?: string } = {};
     if (!currentPassword) {
-      toast.error('Please enter your current password');
-      return;
+      errors.current = 'Please enter your current password.';
     }
     if (!isStrongPassword(newPassword)) {
-      toast.error(
-        'New password must be at least 12 characters with uppercase, lowercase, number, and symbol.',
-      );
-      return;
+      errors.next =
+        'New password must be at least 12 characters with uppercase, lowercase, number, and symbol.';
     }
     if (newPassword !== confirmPassword) {
-      toast.error('New password and confirmation do not match');
+      errors.confirm = 'New password and confirmation do not match.';
+    }
+    if (Object.keys(errors).length > 0) {
+      setPasswordErrors(errors);
+      toast.error(Object.values(errors)[0] ?? 'Please check your password fields.');
       return;
     }
+    setPasswordErrors({});
     changePasswordMutation.mutate({ currentPassword, newPassword });
   };
 
@@ -160,7 +294,6 @@ export default function SettingsPage() {
 
   const email = user?.email ?? 'staff@nkcinstitute.in';
   const initials = email.charAt(0).toUpperCase();
-  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const canManageTemplates = user?.role === 'SUPER_ADMIN' || user?.role === 'BRANCH_ADMIN';
 
   return (
@@ -297,158 +430,449 @@ export default function SettingsPage() {
         <div className="space-y-6 lg:col-span-7">
           {isSuperAdmin && (
             <>
-              {/* Super Admin Two-Factor Authentication Card */}
+              {/* Super Admin Google Authenticator Two-Factor Authentication Card */}
               <Card>
-            <CardHeader>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <ShieldCheck className="h-4 w-4 text-primary" aria-hidden="true" />
-                  Two-Factor Authentication (2FA)
-                </CardTitle>
-                <Badge variant={mfaConfirmed ? 'success' : 'secondary'} showDot>
-                  {mfaConfirmed ? 'Enabled' : mfaSetupData ? 'Pending Verification' : 'TOTP Ready'}
-                </Badge>
-              </div>
-              <CardDescription>
-                Protect your account using Google Authenticator, 1Password, or any RFC 6238 TOTP app.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-5">
-              {mfaConfirmed ? (
-                <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-4 text-sm text-emerald-800 dark:text-emerald-300">
-                  <div className="flex items-center gap-2 font-semibold">
-                    <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    Two-factor authentication is active
+                <CardHeader>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <CardTitle className="flex items-center gap-2 text-base">
+                      <ShieldCheck className="h-4 w-4 text-primary" aria-hidden="true" />
+                      Google Authenticator (2FA)
+                    </CardTitle>
+                    {mfaStatusLoading ? (
+                      <Skeleton className="h-5 w-20 rounded-full" />
+                    ) : (
+                      <Badge
+                        variant={
+                          issuedBackupCodes.length > 0 || mfaStatus?.mfaEnabled
+                            ? 'success'
+                            : mfaSetupData
+                              ? 'warning'
+                              : 'secondary'
+                        }
+                        showDot
+                      >
+                        {issuedBackupCodes.length > 0 || mfaStatus?.mfaEnabled
+                          ? 'Enabled'
+                          : mfaSetupData
+                            ? 'Pending Verification'
+                            : 'Not Configured'}
+                      </Badge>
+                    )}
                   </div>
-                  <p className="mt-1 text-xs opacity-90">
-                    Future sign-ins will require a 6-digit TOTP code or one of your 10 single-use backup codes.
-                  </p>
-                </div>
-              ) : mfaSetupData ? (
-                <div className="space-y-5">
-                  <div className="grid grid-cols-1 gap-5 sm:grid-cols-[auto_1fr]">
-                    <div
-                      className="mx-auto flex h-48 w-48 items-center justify-center rounded-xl border border-border p-2 shadow-xs sm:mx-0"
-                      style={{ backgroundColor: '#FFFFFF' }}
-                    >
-                      <Image
-                        src={mfaSetupData.qrCodeDataUrl}
-                        alt="Authenticator setup QR code"
-                        width={176}
-                        height={176}
-                        unoptimized
-                        className="h-44 w-44"
-                      />
-                    </div>
-
+                  <CardDescription>
+                    Super Admin accounts can enforce 6-digit TOTP codes via Google Authenticator or
+                    any RFC 6238 authenticator app.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-5">
+                  {mfaStatusLoading ? (
                     <div className="space-y-3">
-                      <div>
-                        <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                          Manual Setup Key
+                      <Skeleton className="h-16 w-full rounded-xl" />
+                      <Skeleton className="h-9 w-48 rounded-lg" />
+                    </div>
+                  ) : issuedBackupCodes.length > 0 ? (
+                    <div className="space-y-4">
+                      <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-4 text-sm text-emerald-800 dark:text-emerald-300">
+                        <div className="flex items-center gap-2 font-semibold">
+                          <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          Step 3 of 3: Save your 10 recovery backup codes
+                        </div>
+                        <p className="mt-1 text-xs opacity-90">
+                          Google Authenticator is now active. Store these single-use recovery codes
+                          offline — they will not be shown again in full.
                         </p>
-                        <div className="mt-1.5 flex items-center gap-2">
-                          <code className="numeric flex-1 truncate rounded-md border border-border bg-muted px-2.5 py-1.5 text-xs font-semibold text-foreground">
-                            {mfaSetupData.secret}
-                          </code>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="icon-sm"
-                            aria-label="Copy setup secret"
-                            onClick={() => handleCopyText(mfaSetupData.secret, 'secret')}
-                          >
-                            {copiedSecret ? (
-                              <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                            ) : (
-                              <Copy className="h-3.5 w-3.5" />
-                            )}
-                          </Button>
+                      </div>
+
+                      <div className="rounded-xl border border-border bg-muted/40 p-4">
+                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h4 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                              One-Time Recovery Codes
+                            </h4>
+                            <p className="text-xs text-muted-foreground">
+                              Each 8-character code can only be used once during MFA login.
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() =>
+                                handleCopyText(issuedBackupCodes.join('\n'), 'backup')
+                              }
+                            >
+                              {copiedBackup ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                              Copy All
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => handleDownloadBackupCodes(issuedBackupCodes)}
+                            >
+                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                              Download .txt
+                            </Button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          {issuedBackupCodes.map((code, index) => (
+                            <div
+                              key={code}
+                              className="numeric flex items-center justify-between rounded-md border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground"
+                            >
+                              <span className="text-[10px] text-muted-foreground">
+                                {String(index + 1).padStart(2, '0')}
+                              </span>
+                              <span>{code}</span>
+                            </div>
+                          ))}
                         </div>
                       </div>
 
-                      <form onSubmit={handleConfirmMfa} className="space-y-2.5 pt-1">
-                        <Label htmlFor="mfa-verify-token">Enter 6-Digit Authenticator Code</Label>
-                        <div className="flex flex-wrap gap-2">
-                          <Input
-                            id="mfa-verify-token"
-                            inputMode="numeric"
-                            maxLength={6}
-                            placeholder="123456"
-                            className="numeric w-36 text-center text-base font-semibold tracking-widest"
-                            value={mfaToken}
-                            onChange={(e) => setMfaToken(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                            disabled={confirmMfaMutation.isPending}
-                          />
-                          <Button type="submit" isLoading={confirmMfaMutation.isPending}>
-                            {confirmMfaMutation.isPending ? 'Verifying…' : 'Verify & Enable 2FA'}
-                          </Button>
-                        </div>
-                      </form>
+                      <div className="flex justify-end">
+                        <Button
+                          type="button"
+                          onClick={() => {
+                            setIssuedBackupCodes([]);
+                            void refetchMfaStatus();
+                          }}
+                        >
+                          <Check className="h-4 w-4" aria-hidden="true" />
+                          Done — I saved my codes
+                        </Button>
+                      </div>
                     </div>
-                  </div>
+                  ) : mfaSetupData ? (
+                    <div className="space-y-5">
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-primary/20 bg-primary-subtle/30 px-3.5 py-2.5 text-xs text-foreground">
+                        <span className="flex items-center gap-2 font-medium">
+                          <Smartphone className="h-4 w-4 text-primary" aria-hidden="true" />
+                          Step 1 of 3: Scan this QR code in Google Authenticator
+                        </span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 px-2 text-xs"
+                          onClick={() => {
+                            setMfaSetupData(null);
+                            setMfaToken('');
+                            setMfaTokenError('');
+                          }}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
 
-                  {mfaSetupData.backupCodes?.length > 0 && (
-                    <div className="rounded-xl border border-border bg-muted/40 p-4">
-                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <h4 className="text-xs font-semibold uppercase tracking-wider text-foreground">
-                            One-Time Recovery Backup Codes
-                          </h4>
-                          <p className="text-xs text-muted-foreground">
-                            Store these securely offline. Each code can only be used once.
-                          </p>
+                      <div className="grid grid-cols-1 gap-5 sm:grid-cols-[auto_1fr]">
+                        <div
+                          className="mx-auto flex h-48 w-48 items-center justify-center rounded-xl border border-border p-2.5 shadow-xs sm:mx-0"
+                          style={{ backgroundColor: '#FFFFFF' }}
+                        >
+                          <Image
+                            src={mfaSetupData.qrCodeDataUrl}
+                            alt="Google Authenticator setup QR code"
+                            width={172}
+                            height={172}
+                            unoptimized
+                            className="h-[172px] w-[172px]"
+                          />
                         </div>
+
+                        <div className="space-y-4">
+                          <div className="space-y-2">
+                            <button
+                              type="button"
+                              onClick={() => setShowManualKey((prev) => !prev)}
+                              aria-expanded={showManualKey}
+                              className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              {showManualKey ? (
+                                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                              Can&apos;t scan QR? Enter setup key manually
+                            </button>
+
+                            {showManualKey && (
+                              <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-2.5">
+                                <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                                  Manual Entry Secret
+                                </p>
+                                <div className="flex items-center gap-2">
+                                  <code className="numeric flex-1 truncate rounded-md border border-border bg-card px-2.5 py-1.5 text-xs font-semibold text-foreground">
+                                    {mfaSetupData.manualEntryKey}
+                                  </code>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="icon-sm"
+                                    aria-label="Copy setup secret"
+                                    onClick={() =>
+                                      handleCopyText(mfaSetupData.manualEntryKey, 'secret')
+                                    }
+                                  >
+                                    {copiedSecret ? (
+                                      <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                                    ) : (
+                                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                                    )}
+                                  </Button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          <form onSubmit={handleConfirmMfa} className="space-y-2.5 border-t border-border pt-3">
+                            <Label htmlFor="mfa-verify-token">
+                              Step 2 of 3: Enter 6-Digit Code <span className="text-destructive">*</span>
+                            </Label>
+                            <div className="flex flex-wrap gap-2">
+                              <Input
+                                id="mfa-verify-token"
+                                inputMode="numeric"
+                                maxLength={6}
+                                placeholder="000000"
+                                aria-invalid={!!mfaTokenError}
+                                className="numeric w-36 text-center text-base font-semibold tracking-widest"
+                                value={mfaToken}
+                                onChange={(e) => {
+                                  setMfaToken(e.target.value.replace(/\D/g, '').slice(0, 6));
+                                  if (mfaTokenError) setMfaTokenError('');
+                                }}
+                                disabled={confirmMfaMutation.isPending}
+                              />
+                              <Button type="submit" isLoading={confirmMfaMutation.isPending}>
+                                {confirmMfaMutation.isPending
+                                  ? 'Verifying…'
+                                  : 'Verify & Activate'}
+                              </Button>
+                            </div>
+                            {mfaTokenError && (
+                              <p className="text-xs font-medium text-destructive">
+                                {mfaTokenError}
+                              </p>
+                            )}
+                          </form>
+                        </div>
+                      </div>
+                    </div>
+                  ) : mfaStatus?.mfaEnabled ? (
+                    <div className="space-y-4">
+                      <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-4 text-sm text-emerald-800 dark:text-emerald-300">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 font-semibold">
+                            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                            Two-factor authentication is protecting your Super Admin account
+                          </div>
+                          <Badge
+                            variant={
+                              mfaStatus.backupCodesRemaining <= 2 ? 'warning' : 'secondary'
+                            }
+                            className="numeric"
+                          >
+                            {mfaStatus.backupCodesRemaining} of 10 backup codes remaining
+                          </Badge>
+                        </div>
+                        <p className="mt-1.5 text-xs opacity-90">
+                          Sign-ins require a 6-digit code from Google Authenticator or a valid
+                          recovery backup code.
+                        </p>
+                      </div>
+
+                      {mfaStatus.backupCodesRemaining <= 2 && (
+                        <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>
+                            Low recovery codes remaining. Rotate your authenticator setup to
+                            generate a fresh set of 10 backup codes.
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
-                          onClick={() =>
-                            handleCopyText(mfaSetupData.backupCodes.join('\n'), 'backup')
-                          }
+                          onClick={() => setupMfaMutation.mutate()}
+                          isLoading={setupMfaMutation.isPending}
                         >
-                          {copiedBackup ? (
-                            <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
+                          {!setupMfaMutation.isPending && (
+                            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                           )}
-                          Copy All
+                          Rotate Authenticator
+                        </Button>
+
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          size="sm"
+                          onClick={() => {
+                            setDisablePassword('');
+                            setDisableToken('');
+                            setDisableErrors({});
+                            setIsDisableOpen(true);
+                          }}
+                        >
+                          <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" />
+                          Disable 2FA
                         </Button>
                       </div>
-                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-                        {mfaSetupData.backupCodes.map((code) => (
-                          <div
-                            key={code}
-                            className="numeric rounded-md border border-border bg-card px-2 py-1 text-center text-xs font-semibold text-foreground"
-                          >
-                            {code}
-                          </div>
-                        ))}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-muted/35 p-4">
+                      <div className="space-y-1">
+                        <p className="text-sm font-semibold text-foreground">
+                          Protect Super Admin Sign-In with Google Authenticator
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          Scan a QR code once to require a 6-digit authenticator code and receive 10
+                          emergency recovery codes.
+                        </p>
                       </div>
+                      <Button
+                        type="button"
+                        onClick={() => setupMfaMutation.mutate()}
+                        isLoading={setupMfaMutation.isPending}
+                      >
+                        <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                        {setupMfaMutation.isPending
+                          ? 'Preparing QR…'
+                          : 'Enable Google Authenticator (2FA)'}
+                      </Button>
                     </div>
                   )}
-                </div>
-              ) : (
-                <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-muted/35 p-4">
-                  <div className="space-y-1">
-                    <p className="text-sm font-semibold text-foreground">
-                      Configure or Rotate Authenticator App
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      Generates a fresh TOTP QR code and 10 encrypted recovery backup codes.
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    onClick={() => setupMfaMutation.mutate()}
-                    isLoading={setupMfaMutation.isPending}
-                  >
-                    <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                    {setupMfaMutation.isPending ? 'Preparing 2FA…' : 'Setup / Rotate 2FA'}
-                  </Button>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+                </CardContent>
+              </Card>
+
+              {/* Disable 2FA Confirmation Dialog */}
+              <Dialog
+                open={isDisableOpen}
+                onOpenChange={(open) => {
+                  if (!disableMfaMutation.isPending) {
+                    setIsDisableOpen(open);
+                    if (!open) {
+                      setDisablePassword('');
+                      setDisableToken('');
+                      setShowDisablePassword(false);
+                      setDisableErrors({});
+                    }
+                  }
+                }}
+              >
+                <DialogContent className="sm:max-w-md">
+                  <DialogHeader>
+                    <DialogTitle>Disable Two-Factor Authentication</DialogTitle>
+                    <DialogDescription>
+                      Confirm your Super Admin password and enter a current Google Authenticator or
+                      backup code to turn off 2FA.
+                    </DialogDescription>
+                  </DialogHeader>
+
+                  <form onSubmit={handleDisableMfa} className="space-y-4 pt-1">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="disable-mfa-password">
+                        Current Password <span className="text-destructive">*</span>
+                      </Label>
+                      <div className="relative">
+                        <Input
+                          id="disable-mfa-password"
+                          type={showDisablePassword ? 'text' : 'password'}
+                          autoComplete="current-password"
+                          aria-invalid={!!disableErrors.password}
+                          className="pr-10"
+                          value={disablePassword}
+                          onChange={(e) => {
+                            setDisablePassword(e.target.value);
+                            if (disableErrors.password) {
+                              setDisableErrors((prev) => ({ ...prev, password: undefined }));
+                            }
+                          }}
+                          disabled={disableMfaMutation.isPending}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowDisablePassword((prev) => !prev)}
+                          aria-label={
+                            showDisablePassword ? 'Hide password' : 'Show password'
+                          }
+                          aria-pressed={showDisablePassword}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                        >
+                          {showDisablePassword ? (
+                            <EyeOff className="h-4 w-4" aria-hidden="true" />
+                          ) : (
+                            <Eye className="h-4 w-4" aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
+                      {disableErrors.password && (
+                        <p className="text-xs font-medium text-destructive">
+                          {disableErrors.password}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="disable-mfa-token">
+                        6-Digit Code or 8-Character Backup Code{' '}
+                        <span className="text-destructive">*</span>
+                      </Label>
+                      <Input
+                        id="disable-mfa-token"
+                        autoComplete="off"
+                        spellCheck={false}
+                        maxLength={8}
+                        placeholder="123456 or A1B2C3D4"
+                        aria-invalid={!!disableErrors.token}
+                        className="numeric uppercase tracking-widest"
+                        value={disableToken}
+                        onChange={(e) => {
+                          setDisableToken(
+                            e.target.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 8),
+                          );
+                          if (disableErrors.token) {
+                            setDisableErrors((prev) => ({ ...prev, token: undefined }));
+                          }
+                        }}
+                        disabled={disableMfaMutation.isPending}
+                      />
+                      {disableErrors.token && (
+                        <p className="text-xs font-medium text-destructive">
+                          {disableErrors.token}
+                        </p>
+                      )}
+                    </div>
+
+                    <DialogFooter className="border-t border-border pt-4">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={disableMfaMutation.isPending}
+                        onClick={() => setIsDisableOpen(false)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        type="submit"
+                        variant="destructive"
+                        isLoading={disableMfaMutation.isPending}
+                      >
+                        {disableMfaMutation.isPending ? 'Disabling…' : 'Confirm Disable'}
+                      </Button>
+                    </DialogFooter>
+                  </form>
+                </DialogContent>
+              </Dialog>
             </>
           )}
 
@@ -466,7 +890,9 @@ export default function SettingsPage() {
             <CardContent>
               <form onSubmit={handleChangePassword} className="space-y-4">
                 <div className="space-y-1.5">
-                  <Label htmlFor="current-password">Current Password</Label>
+                  <Label htmlFor="current-password">
+                    Current Password <span className="text-destructive">*</span>
+                  </Label>
                   <div className="relative">
                     <Lock
                       className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
@@ -476,10 +902,16 @@ export default function SettingsPage() {
                       id="current-password"
                       type={showCurrent ? 'text' : 'password'}
                       required
+                      aria-invalid={!!passwordErrors.current}
                       autoComplete="current-password"
                       className="pl-9 pr-10"
                       value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      onChange={(e) => {
+                        setCurrentPassword(e.target.value);
+                        if (passwordErrors.current) {
+                          setPasswordErrors((prev) => ({ ...prev, current: undefined }));
+                        }
+                      }}
                       disabled={changePasswordMutation.isPending}
                     />
                     <button
@@ -492,11 +924,16 @@ export default function SettingsPage() {
                       {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
                   </div>
+                  {passwordErrors.current && (
+                    <p className="text-xs font-medium text-destructive">{passwordErrors.current}</p>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="space-y-1.5">
-                    <Label htmlFor="new-password">New Password</Label>
+                    <Label htmlFor="new-password">
+                      New Password <span className="text-destructive">*</span>
+                    </Label>
                     <div className="relative">
                       <Lock
                         className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
@@ -506,11 +943,17 @@ export default function SettingsPage() {
                         id="new-password"
                         type={showNew ? 'text' : 'password'}
                         required
+                        aria-invalid={!!passwordErrors.next}
                         autoComplete="new-password"
                         placeholder="Minimum 12 characters"
                         className="pl-9 pr-10"
                         value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
+                        onChange={(e) => {
+                          setNewPassword(e.target.value);
+                          if (passwordErrors.next) {
+                            setPasswordErrors((prev) => ({ ...prev, next: undefined }));
+                          }
+                        }}
                         disabled={changePasswordMutation.isPending}
                       />
                       <button
@@ -523,10 +966,15 @@ export default function SettingsPage() {
                         {showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
                     </div>
+                    {passwordErrors.next && (
+                      <p className="text-xs font-medium text-destructive">{passwordErrors.next}</p>
+                    )}
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label htmlFor="confirm-password">Confirm New Password</Label>
+                    <Label htmlFor="confirm-password">
+                      Confirm New Password <span className="text-destructive">*</span>
+                    </Label>
                     <div className="relative">
                       <Lock
                         className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
@@ -538,10 +986,18 @@ export default function SettingsPage() {
                         required
                         autoComplete="new-password"
                         placeholder="Re-enter new password"
-                        aria-invalid={confirmPassword.length > 0 && newPassword !== confirmPassword}
+                        aria-invalid={
+                          !!passwordErrors.confirm ||
+                          (confirmPassword.length > 0 && newPassword !== confirmPassword)
+                        }
                         className="pl-9 pr-10"
                         value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        onChange={(e) => {
+                          setConfirmPassword(e.target.value);
+                          if (passwordErrors.confirm) {
+                            setPasswordErrors((prev) => ({ ...prev, confirm: undefined }));
+                          }
+                        }}
                         disabled={changePasswordMutation.isPending}
                       />
                       <button
@@ -558,6 +1014,11 @@ export default function SettingsPage() {
                         )}
                       </button>
                     </div>
+                    {passwordErrors.confirm && (
+                      <p className="text-xs font-medium text-destructive">
+                        {passwordErrors.confirm}
+                      </p>
+                    )}
                   </div>
                 </div>
 

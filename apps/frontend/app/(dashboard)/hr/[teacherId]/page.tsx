@@ -163,6 +163,7 @@ export default function TeacherProfilePage({
   );
 
   const [isEditOpen, setIsEditOpen] = useState(false);
+  const [editErrors, setEditErrors] = useState<{ name?: string; phone?: string }>({});
   const [editForm, setEditForm] = useState({
     name: '',
     phone: '',
@@ -268,6 +269,7 @@ export default function TeacherProfilePage({
 
   const openEditModal = () => {
     if (!teacher) return;
+    setEditErrors({});
     setEditForm({
       name: teacher.name,
       phone: teacher.phone ?? '',
@@ -281,13 +283,27 @@ export default function TeacherProfilePage({
 
   const handleEditSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editForm.name.trim()) {
-      toast.error('Teacher name is required');
+    const errors: { name?: string; phone?: string } = {};
+    const trimmedName = editForm.name.trim();
+    const trimmedPhone = editForm.phone.trim();
+
+    if (trimmedName.length < 2) {
+      errors.name = 'Teacher name must be at least 2 characters.';
+    }
+    if (trimmedPhone && !/^[+\d\s()-]{7,20}$/.test(trimmedPhone)) {
+      errors.phone = 'Enter a valid phone number (7–20 digits/symbols).';
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setEditErrors(errors);
+      toast.error(Object.values(errors)[0] ?? 'Please check teacher details.');
       return;
     }
+
+    setEditErrors({});
     updateTeacherMutation.mutate({
-      name: editForm.name.trim(),
-      phone: editForm.phone.trim(),
+      name: trimmedName,
+      phone: trimmedPhone,
       address: editForm.address.trim(),
       specialization: editForm.specialization.trim(),
       baseSalary: Math.max(0, Math.round(Number(editForm.baseSalary || 0) * 100)),
@@ -785,14 +801,23 @@ export default function TeacherProfilePage({
           </DialogHeader>
           <form onSubmit={handleEditSubmit} className="space-y-4">
             <div className="space-y-2">
-              <Label htmlFor="edit-teacher-name">Full Name *</Label>
+              <Label htmlFor="edit-teacher-name">
+                Full Name <span className="text-destructive">*</span>
+              </Label>
               <Input
                 id="edit-teacher-name"
                 required
+                aria-invalid={!!editErrors.name}
                 disabled={updateTeacherMutation.isPending}
                 value={editForm.name}
-                onChange={(e) => setEditForm((prev) => ({ ...prev, name: e.target.value }))}
+                onChange={(e) => {
+                  setEditErrors((prev) => ({ ...prev, name: undefined }));
+                  setEditForm((prev) => ({ ...prev, name: e.target.value }));
+                }}
               />
+              {editErrors.name && (
+                <p className="text-xs font-medium text-destructive">{editErrors.name}</p>
+              )}
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -801,10 +826,17 @@ export default function TeacherProfilePage({
                 <Input
                   id="edit-teacher-phone"
                   className="numeric"
+                  aria-invalid={!!editErrors.phone}
                   disabled={updateTeacherMutation.isPending}
                   value={editForm.phone}
-                  onChange={(e) => setEditForm((prev) => ({ ...prev, phone: e.target.value }))}
+                  onChange={(e) => {
+                    setEditErrors((prev) => ({ ...prev, phone: undefined }));
+                    setEditForm((prev) => ({ ...prev, phone: e.target.value }));
+                  }}
                 />
+                {editErrors.phone && (
+                  <p className="text-xs font-medium text-destructive">{editErrors.phone}</p>
+                )}
               </div>
               <div className="space-y-2">
                 <Label htmlFor="edit-teacher-spec">Specialization</Label>

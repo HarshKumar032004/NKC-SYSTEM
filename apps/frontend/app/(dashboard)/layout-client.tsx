@@ -15,6 +15,7 @@ import {
   Building2,
   Calendar,
   CalendarCheck,
+  CalendarRange,
   ChevronDown,
   ClipboardList,
   CreditCard,
@@ -87,6 +88,7 @@ const NAV_GROUPS = [
       { name: 'Attendance', href: '/attendance', icon: CalendarCheck },
       { name: 'Exams', href: '/exams', icon: ClipboardList },
       { name: 'Batches', href: '/batches', icon: Layers },
+      { name: 'Academic Sessions', href: '/sessions', icon: CalendarRange },
     ],
   },
   {
@@ -146,6 +148,7 @@ const PAGE_SEG_MAP = new Map<string, string>([
   ['branches', 'Branches'],
   ['rooms', 'Rooms'],
   ['batches', 'Batches'],
+  ['sessions', 'Academic Sessions'],
   ['new', 'New'],
   ['edit', 'Edit'],
 ]);

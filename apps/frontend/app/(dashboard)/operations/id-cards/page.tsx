@@ -19,6 +19,7 @@ import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
+import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
 import { useAuthStore } from '@/store/auth-store';
 import {
   BatchSearchCombobox,
@@ -37,19 +38,30 @@ interface StudentPreview {
   lastName: string;
   enrollmentNumber: string;
   phone?: string | null;
+  course?: { id: string; name: string } | null;
+  session?: { id: string; name: string } | null;
   enrollments?: Array<{
     status: string;
-    batch?: { id: string; name: string } | null;
+    session?: { id: string; name: string } | null;
+    batch?: {
+      id: string;
+      name: string;
+      course?: { id: string; name: string } | null;
+      session?: { id: string; name: string } | null;
+    } | null;
   }>;
 }
 
 interface BatchPreview {
   id: string;
   name: string;
+  course?: { id: string; name: string } | null;
+  session?: { id: string; name: string } | null;
 }
 
 export default function IdCardPrintCenterPage() {
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
+  const { currentSession } = useAcademicSessions();
   const [studentId, setStudentId] = useState('');
   const [batchId, setBatchId] = useState('');
   const [isGeneratingSingle, setIsGeneratingSingle] = useState(false);
@@ -117,11 +129,23 @@ export default function IdCardPrintCenterPage() {
   };
 
   const selectedBatch = batchesList.find((b) => b.id === batchId);
+  const activeEnrollment =
+    previewStudent?.enrollments?.find((e) => e.status === 'ACTIVE') ??
+    previewStudent?.enrollments?.[0];
   const previewBatchName =
-    previewStudent?.enrollments?.find((e) => e.status === 'ACTIVE')?.batch?.name ??
-    previewStudent?.enrollments?.[0]?.batch?.name ??
-    selectedBatch?.name ??
-    'Batch Unassigned';
+    activeEnrollment?.batch?.name ?? selectedBatch?.name ?? 'Batch Unassigned';
+  const previewCourseName =
+    previewStudent?.course?.name ??
+    activeEnrollment?.batch?.course?.name ??
+    selectedBatch?.course?.name ??
+    'Unassigned Track';
+  const previewSessionName =
+    previewStudent?.session?.name ??
+    activeEnrollment?.session?.name ??
+    activeEnrollment?.batch?.session?.name ??
+    selectedBatch?.session?.name ??
+    currentSession?.name ??
+    `${new Date().getFullYear()}–${new Date().getFullYear() + 1}`;
 
   const previewName = previewStudent
     ? `${previewStudent.firstName} ${previewStudent.lastName}`
@@ -330,6 +354,10 @@ export default function IdCardPrintCenterPage() {
 
                   <div className="w-full space-y-2 rounded-xl border border-border bg-muted/40 p-3 text-left text-xs">
                     <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground">Course</span>
+                      <span className="font-semibold text-foreground">{previewCourseName}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-muted-foreground">Cohort</span>
                       <span className="font-semibold text-foreground">{previewBatchName}</span>
                     </div>
@@ -355,7 +383,7 @@ export default function IdCardPrintCenterPage() {
                         Academic Session
                       </p>
                       <p className="numeric text-xs font-semibold text-foreground">
-                        {new Date().getFullYear()}–{new Date().getFullYear() + 1}
+                        {previewSessionName}
                       </p>
                     </div>
                     <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-muted/50 text-foreground">
