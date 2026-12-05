@@ -5,20 +5,67 @@ import { CreateStudentSchema, StudentFilterQuerySchema } from '@nkc/shared-types
 import { TrimString } from '../../../common/dto/trim.decorator';
 
 const PHONE_REGEX = /^[0-9+\-()\s]{10,20}$/;
+const PHOTO_KEY_REGEX = /^r2\/[a-zA-Z0-9/_\-.]+$/;
 
-const optionalTrimmedStringOrEmpty = (maxLen?: number) =>
-  z.preprocess(
-    (v) => {
-      if (typeof v !== 'string') return v;
-      return v.trim();
-    },
-    maxLen
-      ? z.string().max(maxLen).or(z.literal('')).optional()
-      : z.string().or(z.literal('')).optional(),
-  );
+const blankOrNullToUndefined = (v: unknown): unknown => {
+  if (v === null || v === undefined) return undefined;
+  if (typeof v === 'string') {
+    const trimmed = v.trim();
+    return trimmed === '' ? undefined : trimmed;
+  }
+  return v;
+};
+
+const nullToUndefined = (v: unknown): unknown => (v === null ? undefined : v);
+
+const optionalStudentEmailSchema = z.preprocess(
+  blankOrNullToUndefined,
+  z.string().email('Invalid student email').optional(),
+);
+
+const optionalStudentPhoneSchema = z.preprocess(
+  blankOrNullToUndefined,
+  z.string().regex(PHONE_REGEX, 'Phone must be 10-20 valid phone characters').optional(),
+);
+
+const optionalAadharSchema = z.preprocess(
+  blankOrNullToUndefined,
+  z
+    .string()
+    .min(12, 'Aadhaar number must be 12-20 characters')
+    .max(20, 'Aadhaar number must be 12-20 characters')
+    .optional(),
+);
+
+const optionalPhotoUrlSchema = z.preprocess(
+  blankOrNullToUndefined,
+  z
+    .string()
+    .max(2048, 'Photo URL is too long')
+    .refine((val) => {
+      if (PHOTO_KEY_REGEX.test(val)) return true;
+      try {
+        const parsed = new URL(val);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+      } catch {
+        return false;
+      }
+    }, 'Invalid photo URL or storage key')
+    .optional(),
+);
+
+const optionalBloodGroupSchema = z.preprocess(
+  blankOrNullToUndefined,
+  z.enum(['A_POS', 'A_NEG', 'B_POS', 'B_NEG', 'AB_POS', 'AB_NEG', 'O_POS', 'O_NEG']).optional(),
+);
+
+const optionalDateSchema = z.preprocess((v) => {
+  if (v instanceof Date && Number.isNaN(v.getTime())) return undefined;
+  return blankOrNullToUndefined(v);
+}, z.coerce.date().optional());
 
 const GuardianInputSchema = z.object({
-  id: z.string().uuid().optional(),
+  id: z.preprocess(blankOrNullToUndefined, z.string().uuid().optional()),
   name: z
     .string()
     .trim()
@@ -34,11 +81,14 @@ const GuardianInputSchema = z.object({
     .trim()
     .regex(PHONE_REGEX, 'Guardian phone must be 10-20 valid phone characters'),
   email: z.preprocess(
-    (v) => (typeof v === 'string' ? v.trim() : v),
-    z.string().email('Invalid guardian email').or(z.literal('')).optional(),
+    blankOrNullToUndefined,
+    z.string().email('Invalid guardian email').optional(),
   ),
-  occupation: optionalTrimmedStringOrEmpty(100),
-  isPrimary: z.boolean().default(false),
+  occupation: z.preprocess(blankOrNullToUndefined, z.string().max(100).optional()),
+  isPrimary: z.preprocess(
+    (v) => (v === null || v === undefined ? false : v),
+    z.boolean(),
+  ),
 });
 
 export const BackendCreateStudentSchema = CreateStudentSchema.extend({
@@ -52,24 +102,16 @@ export const BackendCreateStudentSchema = CreateStudentSchema.extend({
     .trim()
     .min(1, 'Last name cannot be empty or whitespace')
     .max(100),
-  email: z.preprocess(
-    (v) => (typeof v === 'string' ? v.trim() : v),
-    z.string().email('Invalid student email').or(z.literal('')).optional(),
-  ),
-  phone: z.preprocess(
-    (v) => (typeof v === 'string' ? v.trim() : v),
-    z
-      .string()
-      .regex(PHONE_REGEX, 'Phone must be 10-20 valid phone characters')
-      .or(z.literal(''))
-      .optional(),
-  ),
-  address: z.preprocess((v) => (typeof v === 'string' ? v.trim() : v), z.string().optional()),
-  aadharNumber: z.preprocess(
-    (v) => (typeof v === 'string' ? v.trim() : v),
-    z.string().min(12).max(20).or(z.literal('')).optional(),
-  ),
-  previousSchool: optionalTrimmedStringOrEmpty(255),
+  photoUrl: optionalPhotoUrlSchema,
+  bloodGroup: optionalBloodGroupSchema,
+  email: optionalStudentEmailSchema,
+  phone: optionalStudentPhoneSchema,
+  address: z.preprocess(blankOrNullToUndefined, z.string().optional()),
+  aadharNumber: optionalAadharSchema,
+  admissionDate: optionalDateSchema,
+  previousSchool: z.preprocess(blankOrNullToUndefined, z.string().max(255).optional()),
+  skills: z.preprocess(nullToUndefined, z.array(z.string()).optional()),
+  leadId: z.preprocess(blankOrNullToUndefined, z.string().uuid().optional()),
   guardians: z.array(GuardianInputSchema).min(1, 'At least one guardian is required'),
   courseId: z.string().uuid('Valid Course (courseId) is required'),
   sessionId: z.string().uuid('Valid Academic Session (sessionId) is required'),
@@ -77,7 +119,30 @@ export const BackendCreateStudentSchema = CreateStudentSchema.extend({
 
 export type BackendCreateStudentDto = z.infer<typeof BackendCreateStudentSchema>;
 
-export const BackendUpdateStudentSchema = BackendCreateStudentSchema.partial();
+export const BackendUpdateStudentSchema = BackendCreateStudentSchema.partial().extend({
+  dob: optionalDateSchema,
+  courseId: z.preprocess(
+    blankOrNullToUndefined,
+    z.string().uuid('Valid Course (courseId) is required').optional(),
+  ),
+  sessionId: z.preprocess(
+    blankOrNullToUndefined,
+    z.string().uuid('Valid Academic Session (sessionId) is required').optional(),
+  ),
+  branchId: z.preprocess(blankOrNullToUndefined, z.string().uuid().optional()),
+  batchId: z.preprocess(blankOrNullToUndefined, z.string().uuid().optional()),
+  feeStructureIds: z.preprocess(nullToUndefined, z.array(z.string().uuid()).optional()),
+  // Omit create-time defaults on PATCH so partial updates (e.g. { photoUrl }) do not overwrite DB fields.
+  isHosteler: z.preprocess(nullToUndefined, z.boolean().optional()),
+  discountPercent: z.preprocess(
+    blankOrNullToUndefined,
+    z.coerce.number().min(0).max(100).optional(),
+  ),
+  paymentType: z.preprocess(
+    blankOrNullToUndefined,
+    z.enum(['LUMP_SUM', 'INSTALLMENT']).optional(),
+  ),
+});
 export type BackendUpdateStudentDto = z.infer<typeof BackendUpdateStudentSchema>;
 
 export const BackendStudentFilterQuerySchema = StudentFilterQuerySchema.extend({

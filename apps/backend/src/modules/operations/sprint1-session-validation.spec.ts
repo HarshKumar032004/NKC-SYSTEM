@@ -8,7 +8,10 @@ import { CreateAcademicSessionDto, CreateBatchDto } from './dto/operations.dto';
 import { CreateLeadDto } from '../admissions/dto/admissions.dto';
 import { CreateFeeStructureDto } from '../fees/dto/fees.dto';
 import { CreateExamDto } from '../exams/dto/exams.dto';
-import { BackendCreateStudentSchema } from '../students/dto/students.dto';
+import {
+  BackendCreateStudentSchema,
+  BackendUpdateStudentSchema,
+} from '../students/dto/students.dto';
 import { AdmissionsService } from '../admissions/admissions.service';
 import { FeesService } from '../fees/fees.service';
 import { ExamsService } from '../exams/exams.service';
@@ -114,6 +117,91 @@ describe('Feature Sprint 1 — Strict Validation & Module Course/Session Wiring'
       assert.strictEqual(validTrimmed.data.lastName, 'Sharma');
       assert.strictEqual(validTrimmed.data.guardians[0].name, 'Rajesh Sharma');
     }
+  });
+
+  it('normalizes blank/null optional fields and accepts R2 photoUrl keys in BackendUpdateStudentSchema without relaxing validation or leaking defaults', () => {
+    // 1. Photo-only PATCH with R2 storage key must succeed and NOT inject create-time defaults
+    const photoPatch = BackendUpdateStudentSchema.safeParse({
+      photoUrl: 'r2/students/11111111-1111-4111-8111-111111111111/photos/22222222-2222-4222-8222-222222222222',
+    });
+    assert.strictEqual(photoPatch.success, true);
+    if (photoPatch.success) {
+      assert.strictEqual(
+        photoPatch.data.photoUrl,
+        'r2/students/11111111-1111-4111-8111-111111111111/photos/22222222-2222-4222-8222-222222222222',
+      );
+      assert.strictEqual(photoPatch.data.isHosteler, undefined);
+      assert.strictEqual(photoPatch.data.discountPercent, undefined);
+      assert.strictEqual(photoPatch.data.paymentType, undefined);
+    }
+
+    // 2. Full edit-form PATCH with blank/null optionals normalizes cleanly to undefined
+    const editPatch = BackendUpdateStudentSchema.safeParse({
+      firstName: '  Aarav  ',
+      lastName: ' Sharma ',
+      dob: '2009-05-10T00:00:00.000Z',
+      gender: 'MALE',
+      bloodGroup: null,
+      email: '   ',
+      phone: null,
+      aadharNumber: '',
+      address: '   ',
+      previousSchool: null,
+      admissionDate: '',
+      courseId: UUID_1,
+      sessionId: UUID_2,
+      photoUrl: '',
+      isHosteler: true,
+      discountPercent: 10,
+      paymentType: 'INSTALLMENT',
+      guardians: [
+        {
+          id: UUID_3,
+          name: '  Rajesh Sharma ',
+          relationship: ' Father ',
+          phone: ' +91 9876543210 ',
+          email: '',
+          occupation: null,
+          isPrimary: true,
+        },
+        {
+          id: null,
+          name: 'Meena Sharma',
+          relationship: 'Mother',
+          phone: '9876543211',
+          email: '  ',
+          occupation: '  Teacher ',
+          isPrimary: false,
+        },
+      ],
+    });
+    assert.strictEqual(editPatch.success, true);
+    if (editPatch.success) {
+      assert.strictEqual(editPatch.data.firstName, 'Aarav');
+      assert.strictEqual(editPatch.data.email, undefined);
+      assert.strictEqual(editPatch.data.phone, undefined);
+      assert.strictEqual(editPatch.data.aadharNumber, undefined);
+      assert.strictEqual(editPatch.data.address, undefined);
+      assert.strictEqual(editPatch.data.previousSchool, undefined);
+      assert.strictEqual(editPatch.data.bloodGroup, undefined);
+      assert.strictEqual(editPatch.data.admissionDate, undefined);
+      assert.strictEqual(editPatch.data.photoUrl, undefined);
+      assert.strictEqual(editPatch.data.guardians?.[0].id, UUID_3);
+      assert.strictEqual(editPatch.data.guardians?.[0].email, undefined);
+      assert.strictEqual(editPatch.data.guardians?.[0].occupation, undefined);
+      assert.strictEqual(editPatch.data.guardians?.[1].id, undefined);
+      assert.strictEqual(editPatch.data.guardians?.[1].occupation, 'Teacher');
+    }
+
+    // 3. Invalid non-empty values and empty required names must still be rejected
+    assert.strictEqual(BackendUpdateStudentSchema.safeParse({ firstName: ' ' }).success, false);
+    assert.strictEqual(BackendUpdateStudentSchema.safeParse({ lastName: '' }).success, false);
+    assert.strictEqual(BackendUpdateStudentSchema.safeParse({ email: 'not-an-email' }).success, false);
+    assert.strictEqual(BackendUpdateStudentSchema.safeParse({ phone: '12345' }).success, false);
+    assert.strictEqual(BackendUpdateStudentSchema.safeParse({ aadharNumber: '12345' }).success, false);
+    assert.strictEqual(BackendUpdateStudentSchema.safeParse({ photoUrl: 'javascript:alert(1)' }).success, false);
+    assert.strictEqual(BackendUpdateStudentSchema.safeParse({ courseId: 'invalid-uuid' }).success, false);
+    assert.strictEqual(BackendUpdateStudentSchema.safeParse({ dob: 'not-a-date' }).success, false);
   });
 
   it('AdmissionsService validates cross-branch courseId/sessionId, filters leads, and copies courseId/sessionId on conversion', async () => {

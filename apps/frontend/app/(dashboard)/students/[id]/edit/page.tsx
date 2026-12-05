@@ -78,11 +78,20 @@ function EditStudentSkeleton() {
   );
 }
 
+const emptyToUndefined = (v: unknown) => {
+  if (v === null || v === undefined) return undefined;
+  if (typeof v === 'string' && v.trim() === '') return undefined;
+  if (v instanceof Date && Number.isNaN(v.getTime())) return undefined;
+  return v;
+};
+
 const EditStudentFormSchema = CreateStudentSchema.omit({
   batchId: true,
   branchId: true,
   feeStructureIds: true,
   leadId: true,
+  photoUrl: true,
+  skills: true,
 }).extend({
   firstName: z
     .string()
@@ -94,6 +103,11 @@ const EditStudentFormSchema = CreateStudentSchema.omit({
     (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
     z.coerce.date({ message: 'Valid date of birth is required' }),
   ),
+  bloodGroup: z
+    .enum(['A_POS', 'A_NEG', 'B_POS', 'B_NEG', 'AB_POS', 'AB_NEG', 'O_POS', 'O_NEG'])
+    .or(z.literal(''))
+    .optional(),
+  admissionDate: z.preprocess(emptyToUndefined, z.coerce.date().optional()),
   email: z
     .string()
     .trim()
@@ -114,12 +128,21 @@ const EditStudentFormSchema = CreateStudentSchema.omit({
     .optional(),
   address: z.string().trim().optional(),
   previousSchool: z.string().trim().max(255).optional(),
+  discountPercent: z.preprocess(
+    (v) => {
+      if (v === null || v === undefined || v === '' || (typeof v === 'number' && Number.isNaN(v))) {
+        return 0;
+      }
+      return v;
+    },
+    z.coerce.number().min(0, 'Discount cannot be negative').max(100, 'Discount cannot exceed 100%'),
+  ),
   courseId: z.string().uuid('Please select a course'),
   sessionId: z.string().uuid('Please select an academic session'),
   guardians: z
     .array(
       z.object({
-        id: z.string().uuid().optional(),
+        id: z.string().uuid().or(z.literal('')).optional(),
         name: z.string().trim().min(2, 'Guardian name is required').max(150),
         relationship: z.string().trim().min(2, 'Relationship is required').max(50),
         phone: z
@@ -140,6 +163,20 @@ const EditStudentFormSchema = CreateStudentSchema.omit({
     )
     .min(1, 'At least one guardian is required'),
 });
+
+function trimToUndefined(value?: string | null): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function resolvePhotoMimeType(file: File): string {
+  if (file.type) return file.type;
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  return 'image/jpeg';
+}
 
 type EditStudentInput = z.input<typeof EditStudentFormSchema>;
 type EditStudentOutput = z.infer<typeof EditStudentFormSchema>;
@@ -177,6 +214,7 @@ export default function EditStudentPage() {
         const fullName = `${student.firstName || ''} ${student.lastName || ''}`.trim();
         if (fullName) setStudentDisplayName(fullName);
 
+        const parsedDiscount = Number.parseFloat(formatDecimal(student.discountPercent));
         form.reset({
           firstName: student.firstName || '',
           lastName: student.lastName || '',
@@ -184,7 +222,7 @@ export default function EditStudentPage() {
           phone: student.phone || '',
           dob: student.dob ? (new Date(student.dob).toISOString().split('T')[0] as unknown as Date) : undefined,
           gender: student.gender || 'MALE',
-          bloodGroup: student.bloodGroup || 'O_POS',
+          bloodGroup: student.bloodGroup || undefined,
           address: student.address || '',
           aadharNumber: student.aadharNumber || '',
           admissionDate: student.admissionDate
@@ -193,15 +231,15 @@ export default function EditStudentPage() {
           previousSchool: student.previousSchool || '',
           courseId: student.courseId || student.course?.id || '',
           sessionId: student.sessionId || student.session?.id || '',
-          isHosteler: student.isHosteler || false,
-          discountPercent: formatDecimal(student.discountPercent),
+          isHosteler: Boolean(student.isHosteler),
+          discountPercent: Number.isFinite(parsedDiscount) ? parsedDiscount : 0,
           paymentType: student.paymentType || 'LUMP_SUM',
           guardians:
             student.guardians?.map((g: LoadedGuardian) => ({
-              id: g.id,
-              name: g.name,
-              relationship: g.relationship,
-              phone: g.phone,
+              ...(g.id ? { id: g.id } : {}),
+              name: g.name || '',
+              relationship: g.relationship || '',
+              phone: g.phone || '',
               email: g.email || '',
               occupation: g.occupation || '',
               isPrimary: Boolean(g.isPrimary),
@@ -220,15 +258,16 @@ export default function EditStudentPage() {
   const onSubmit = async (data: EditStudentOutput) => {
     try {
       setIsUploading(true);
-      let photoUrl = currentPhotoUrl;
+      let uploadedPhotoKey: string | undefined;
 
       if (photoFile) {
+        const photoMime = resolvePhotoMimeType(photoFile);
         const intentRes = await apiClient.post<{ uploadUrl: string; fileKey: string }>(
           `/students/${id}/photo/upload-intent`,
           {
-            mimeType: photoFile.type,
+            mimeType: photoMime,
             sizeBytes: photoFile.size,
-          }
+          },
         );
 
         const { uploadUrl, fileKey } = intentRes.data;
@@ -236,36 +275,50 @@ export default function EditStudentPage() {
         const uploadRes = await fetch(uploadUrl, {
           method: 'PUT',
           body: photoFile,
-          headers: { 'Content-Type': photoFile.type },
+          headers: { 'Content-Type': photoMime },
         });
 
-        if (!uploadRes.ok) throw new Error('Failed to upload photo');
+        if (!uploadRes.ok) {
+          throw new Error(`Failed to upload photo (${uploadRes.status})`);
+        }
 
-        photoUrl = fileKey;
+        uploadedPhotoKey = fileKey;
       }
 
       const payload: Record<string, unknown> = {
-        ...data,
         firstName: data.firstName.trim(),
         lastName: data.lastName.trim(),
+        dob: data.dob.toISOString(),
+        gender: data.gender,
+        bloodGroup: data.bloodGroup || undefined,
         courseId: data.courseId,
         sessionId: data.sessionId,
-        email: data.email?.trim() || undefined,
-        phone: data.phone?.trim() || undefined,
-        aadharNumber: data.aadharNumber?.trim() || undefined,
-        address: data.address?.trim() || undefined,
-        previousSchool: data.previousSchool?.trim() || undefined,
+        email: trimToUndefined(data.email),
+        phone: trimToUndefined(data.phone),
+        aadharNumber: trimToUndefined(data.aadharNumber),
+        address: trimToUndefined(data.address),
+        previousSchool: trimToUndefined(data.previousSchool),
+        admissionDate:
+          data.admissionDate instanceof Date && !Number.isNaN(data.admissionDate.getTime())
+            ? data.admissionDate.toISOString()
+            : undefined,
+        isHosteler: Boolean(data.isHosteler),
+        discountPercent: Number.isFinite(data.discountPercent) ? data.discountPercent : 0,
+        paymentType: data.paymentType,
+        guardians: data.guardians.map((g) => ({
+          ...(g.id ? { id: g.id } : {}),
+          name: g.name.trim(),
+          relationship: g.relationship.trim(),
+          phone: g.phone.trim(),
+          email: trimToUndefined(g.email),
+          occupation: trimToUndefined(g.occupation),
+          isPrimary: Boolean(g.isPrimary),
+        })),
       };
-      const dobVal = payload.dob;
-      if (!dobVal || dobVal === '' || Number.isNaN(new Date(String(dobVal)).getTime())) {
-        delete payload.dob;
-      }
-      const admVal = payload.admissionDate;
-      if (!admVal || admVal === '' || Number.isNaN(new Date(String(admVal)).getTime())) {
-        delete payload.admissionDate;
-      }
 
-      payload.photoUrl = photoUrl || undefined;
+      if (uploadedPhotoKey) {
+        payload.photoUrl = uploadedPhotoKey;
+      }
 
       await apiClient.patch(`/students/${id}`, payload);
       await Promise.all([
@@ -279,6 +332,15 @@ export default function EditStudentPage() {
       setIsUploading(false);
       toast.error(getApiErrorMessage(error, 'Failed to update student. Please check inputs.'));
     }
+  };
+
+  const onInvalid = (errors: Record<string, unknown>) => {
+    const errorFields = Object.keys(errors);
+    toast.error(
+      errorFields.length > 0
+        ? `Please fix required fields: ${errorFields.join(', ')}`
+        : 'Please fix all highlighted required fields before saving.',
+    );
   };
 
   if (isLoading) return <EditStudentSkeleton />;
@@ -322,9 +384,7 @@ export default function EditStudentPage() {
 
       <form
         id="edit-student-form"
-        onSubmit={form.handleSubmit(onSubmit, () =>
-          toast.error('Please fix all highlighted required fields before saving.'),
-        )}
+        onSubmit={form.handleSubmit(onSubmit, onInvalid)}
         className="space-y-6"
       >
         {/* ── SECTION 01: PERSONAL IDENTITY ── */}
@@ -543,11 +603,12 @@ export default function EditStudentPage() {
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="admissionDate">Admission Date</Label>
-                <Input
-                  type="date"
-                  id="admissionDate"
-                  {...form.register('admissionDate', { valueAsDate: true })}
-                />
+                <Input type="date" id="admissionDate" {...form.register('admissionDate')} />
+                {form.formState.errors.admissionDate && (
+                  <p role="alert" className="text-xs font-medium text-destructive">
+                    {form.formState.errors.admissionDate.message as string}
+                  </p>
+                )}
               </div>
               <div className="space-y-2">
                 <Label htmlFor="previousSchool">Previous School (if any)</Label>
@@ -608,12 +669,30 @@ export default function EditStudentPage() {
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="discountPercent">Fee Discount (%)</Label>
-                <Input
-                  type="number"
-                  id="discountPercent"
-                  className="numeric"
-                  {...form.register('discountPercent', { valueAsNumber: true })}
+                <Controller
+                  control={form.control}
+                  name="discountPercent"
+                  render={({ field }) => (
+                    <Input
+                      id="discountPercent"
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="any"
+                      className="numeric"
+                      value={(field.value as string | number) ?? 0}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        field.onChange(raw === '' ? 0 : Number.parseFloat(raw));
+                      }}
+                    />
+                  )}
                 />
+                {form.formState.errors.discountPercent && (
+                  <p role="alert" className="text-xs font-medium text-destructive">
+                    {form.formState.errors.discountPercent.message as string}
+                  </p>
+                )}
               </div>
               <div className="space-y-2">
                 <Label htmlFor="paymentType">Payment Type</Label>
@@ -755,6 +834,11 @@ export default function EditStudentPage() {
                       {...form.register(`guardians.${index}.email` as const)}
                       placeholder="Guardian Email (optional)"
                     />
+                    {guardianError?.email && (
+                      <p role="alert" className="text-xs font-medium text-destructive">
+                        {guardianError.email.message}
+                      </p>
+                    )}
                   </div>
                   <div className="space-y-2 md:col-span-2">
                     <Label>Occupation</Label>
@@ -763,6 +847,11 @@ export default function EditStudentPage() {
                       {...form.register(`guardians.${index}.occupation` as const)}
                       placeholder="e.g. Engineer, Business"
                     />
+                    {guardianError?.occupation && (
+                      <p role="alert" className="text-xs font-medium text-destructive">
+                        {guardianError.occupation.message}
+                      </p>
+                    )}
                   </div>
                 </div>
 

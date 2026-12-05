@@ -4,6 +4,7 @@ import { NotFoundException, BadRequestException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import { S3Client } from '@aws-sdk/client-s3';
 import { StudentsService, addMonthsClamped } from './students.service';
+import { BackendUpdateStudentSchema } from './dto/students.dto';
 import { resolveR2StorageConfig } from '../storage/storage.module';
 import type { EnvVars } from '../../config/env.schema';
 import { AuditAction } from '@prisma/client';
@@ -1499,6 +1500,114 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
       assert.strictEqual(parsed.searchParams.has('x-amz-checksum-crc32'), false);
       assert.strictEqual(parsed.searchParams.has('x-amz-sdk-checksum-algorithm'), false);
       assert.strictEqual(parsed.searchParams.get('X-Amz-SignedHeaders'), 'host');
+    });
+
+    it('update accepts BackendUpdateStudentSchema-parsed edit payload with R2 photoUrl and normalized optionals', async () => {
+      let persistedData: Record<string, unknown> | null = null;
+      const validGuardianUuid = '33333333-3333-4333-8333-333333333333';
+      const validCourseUuid = '11111111-1111-4111-8111-111111111111';
+      const validSessionUuid = '22222222-2222-4222-8222-222222222222';
+
+      const parsedDto = BackendUpdateStudentSchema.parse({
+        firstName: '  Aarav  ',
+        lastName: 'Sharma',
+        dob: '2008-05-12T00:00:00.000Z',
+        gender: 'MALE',
+        bloodGroup: '',
+        courseId: validCourseUuid,
+        sessionId: validSessionUuid,
+        email: '',
+        phone: null,
+        aadharNumber: '',
+        address: '  45 MG Road  ',
+        previousSchool: '',
+        admissionDate: null,
+        photoUrl: `r2/students/${studentId}/photos/44444444-4444-4444-8444-444444444444`,
+        isHosteler: false,
+        discountPercent: 5,
+        paymentType: 'LUMP_SUM',
+        guardians: [
+          {
+            id: validGuardianUuid,
+            name: 'Rajesh Sharma',
+            relationship: 'Father',
+            phone: '+91 9876543210',
+            email: '',
+            occupation: null,
+            isPrimary: true,
+          },
+        ],
+      });
+
+      const s3Client = new S3Client(
+        resolveR2StorageConfig({
+          get: (key: keyof EnvVars) => {
+            if (key === 'R2_ACCOUNT_ID') return 'acct-test-999';
+            if (key === 'R2_ACCESS_KEY_ID') return 'test-access';
+            if (key === 'R2_SECRET_ACCESS_KEY') return 'test-secret';
+            if (key === 'S3_REGION') return 'auto';
+            return undefined;
+          },
+        } as unknown as Pick<ConfigService<EnvVars, true>, 'get'>),
+      );
+
+      const service = new StudentsService(
+        {
+          $queryRaw: async () => [{ locked: 1 }],
+          $transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
+            fn({
+              student: {
+                update: async ({ data }: { data: Record<string, unknown> }) => {
+                  persistedData = data;
+                  return { id: studentId, ...data, guardians: [], enrollments: [] };
+                },
+              },
+              guardian: {
+                findMany: async () => [{ id: validGuardianUuid, name: 'Rajesh Sharma' }],
+                update: async ({ data }: { data: Record<string, unknown> }) => ({ id: validGuardianUuid, ...data }),
+                deleteMany: async () => ({ count: 0 }),
+              },
+              auditLog: { create: async () => ({ id: 'audit-1' }) },
+            }),
+        } as unknown as ConstructorParameters<typeof StudentsService>[0],
+        s3Client,
+        { get: (k: string) => (k === 'R2_BUCKET_NAME' ? 'nkc-ims-vault' : null) } as unknown as ConstructorParameters<typeof StudentsService>[2],
+        {} as unknown as ConstructorParameters<typeof StudentsService>[3],
+        { emit: () => true } as unknown as ConstructorParameters<typeof StudentsService>[4],
+      );
+      // Stub initial lookup methods on prisma for service.update pre-checks
+      (service as unknown as {
+        prisma: {
+          student: { findFirst: () => Promise<unknown> };
+          course: { findFirst: () => Promise<unknown> };
+          academicSession: { findFirst: () => Promise<unknown> };
+        };
+      }).prisma.student = {
+        findFirst: async () => ({ id: studentId, branchId, isHosteler: false, guardians: [] }),
+      };
+      (service as unknown as {
+        prisma: {
+          course: { findFirst: () => Promise<unknown> };
+          academicSession: { findFirst: () => Promise<unknown> };
+        };
+      }).prisma.course = { findFirst: async () => ({ id: validCourseUuid, branchId }) };
+      (service as unknown as {
+        prisma: {
+          academicSession: { findFirst: () => Promise<unknown> };
+        };
+      }).prisma.academicSession = { findFirst: async () => ({ id: validSessionUuid, branchId }) };
+
+      const updated = await service.update(studentId, parsedDto, branchId, mockUser);
+
+      assert.ok(persistedData);
+      assert.strictEqual(persistedData['firstName'], 'Aarav');
+      assert.strictEqual(persistedData['address'], '45 MG Road');
+      assert.strictEqual('email' in persistedData ? persistedData['email'] : undefined, undefined);
+      assert.strictEqual('bloodGroup' in persistedData ? persistedData['bloodGroup'] : undefined, undefined);
+      assert.ok(
+        typeof updated.photoUrl === 'string' &&
+          updated.photoUrl.includes(`r2/students/${studentId}/photos/44444444-4444-4444-8444-444444444444`),
+      );
     });
   });
 });
