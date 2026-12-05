@@ -1,123 +1,129 @@
 import axios from 'axios';
 import type { AxiosError, InternalAxiosRequestConfig } from 'axios';
-import { useAuthStore } from '@/store/auth-store';
+import { useAuthStore, type UserProfile } from '@/store/auth-store';
+
+export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || '/api/v1').replace(/\/+$/, '');
 
 export const apiClient = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_API_URL || '/api/v1',
+  baseURL: API_BASE_URL,
   withCredentials: true, // Necessary to send and receive HttpOnly cookies
 });
 
-// Flag to track if a refresh request is currently active
-let isRefreshing = false;
-// Queue to hold pending requests while token is refreshing
-let failedQueue: Array<{
-  resolve: (value?: unknown) => void;
-  reject: (reason?: unknown) => void;
-}> = [];
-
-const processQueue = (error: unknown, token: string | null = null) => {
-  failedQueue.forEach((prom) => {
-    if (error) {
-      prom.reject(error);
-    } else {
-      prom.resolve(token);
-    }
-  });
-  failedQueue = [];
+type RequestConfigWithMeta = InternalAxiosRequestConfig & {
+  _retry?: boolean;
+  _startedAt?: number;
 };
+
+// Single-flight refresh promise shared across all concurrent 401 requests
+let refreshPromise: Promise<void> | null = null;
+// Epoch timestamp (ms) when the last token refresh succeeded
+let lastRefreshCompletedAt = 0;
+
+function isAuthFlowEndpoint(url?: string): boolean {
+  if (!url) return false;
+  const pathOnly = url.split('?')[0].toLowerCase();
+  return (
+    pathOnly.endsWith('/auth/refresh') ||
+    pathOnly.endsWith('/auth/login') ||
+    pathOnly.endsWith('/auth/logout') ||
+    pathOnly.endsWith('/auth/mfa/verify') ||
+    pathOnly.endsWith('/auth/forgot-password') ||
+    pathOnly.endsWith('/auth/reset-password')
+  );
+}
+
+async function performTokenRefresh(): Promise<void> {
+  try {
+    const { data } = await axios.post<{ user?: UserProfile }>(
+      `${API_BASE_URL}/auth/refresh`,
+      {},
+      { withCredentials: true },
+    );
+
+    if (data?.user) {
+      useAuthStore.getState().syncRefreshedUser(data.user);
+    }
+
+    lastRefreshCompletedAt = Date.now();
+  } catch (refreshError) {
+    lastRefreshCompletedAt = 0;
+    useAuthStore.getState().clearAuth();
+
+    if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+      window.location.href = '/login';
+    }
+    throw refreshError;
+  }
+}
 
 // Request Interceptor
 apiClient.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
+    const trackedConfig = config as RequestConfigWithMeta;
+    if (trackedConfig._startedAt === undefined) {
+      trackedConfig._startedAt = Date.now();
+    }
+    trackedConfig.withCredentials = true;
+
     // Append x-branch-id header and branchId param if user is SUPER_ADMIN
     const state = useAuthStore.getState();
     const isSuperAdmin = state.user?.role === 'SUPER_ADMIN';
     const activeBranchId = state.activeBranchId;
-    
+
     if (isSuperAdmin && activeBranchId) {
-      if (!config.headers) {
-        config.headers = new axios.AxiosHeaders();
+      if (!trackedConfig.headers) {
+        trackedConfig.headers = new axios.AxiosHeaders();
       }
-      config.headers.set('x-branch-id', activeBranchId);
+      trackedConfig.headers.set('x-branch-id', activeBranchId);
 
       // Check if it's already in params
-      const hasInParams = config.params && config.params.branchId;
+      const hasInParams = Boolean(trackedConfig.params && trackedConfig.params.branchId);
       // Check if it's already in url
-      const hasInUrl = config.url && config.url.includes('branchId=');
-      
+      const hasInUrl = Boolean(trackedConfig.url && trackedConfig.url.includes('branchId='));
+
       if (!hasInParams && !hasInUrl) {
-        if (!config.params) {
-          config.params = {};
+        if (!trackedConfig.params) {
+          trackedConfig.params = {};
         }
-        config.params.branchId = activeBranchId;
+        trackedConfig.params.branchId = activeBranchId;
       }
     }
-    return config;
+    return trackedConfig;
   },
-  (error) => Promise.reject(error)
+  (error) => Promise.reject(error),
 );
 
-// Response Interceptor: Handle 401 and Token Rotation
+// Response Interceptor: Single-flight 401 Token Refresh & Retry
 apiClient.interceptors.response.use(
   (response) => response,
   async (error: AxiosError) => {
-    const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
+    const originalRequest = error.config as RequestConfigWithMeta | undefined;
 
-    // If 401, not a retry, and not trying to hit the refresh or login endpoint itself
     if (
       error.response?.status === 401 &&
       originalRequest &&
       !originalRequest._retry &&
-      originalRequest.url !== '/auth/refresh' &&
-      originalRequest.url !== '/auth/login'
+      !isAuthFlowEndpoint(originalRequest.url)
     ) {
-
-      if (isRefreshing) {
-        // If already refreshing, queue this request
-        return new Promise((resolve, reject) => {
-          failedQueue.push({ resolve, reject });
-        })
-          .then(() => {
-            originalRequest._retry = true;
-            return apiClient(originalRequest);
-          })
-          .catch((err) => Promise.reject(err));
-      }
-
       originalRequest._retry = true;
-      isRefreshing = true;
+      const requestStartedAt = originalRequest._startedAt ?? 0;
 
-      try {
-        const { data } = await axios.post<{ user: any }>('/api/v1/auth/refresh', {}, {
-          withCredentials: true,
+      if (refreshPromise) {
+        await refreshPromise;
+      } else if (requestStartedAt > 0 && requestStartedAt < lastRefreshCompletedAt) {
+        // Request was dispatched before the latest refresh completed with stale cookies;
+        // retry directly using the newly refreshed cookies without triggering a duplicate refresh.
+      } else {
+        refreshPromise = performTokenRefresh().finally(() => {
+          refreshPromise = null;
         });
-
-        // Update the Zustand store with the user profile
-        if (data.user) {
-          useAuthStore.getState().setAuth(data.user);
-        }
-
-        // Process queued requests
-        processQueue(null, null);
-
-        // Retry the original request
-        return apiClient(originalRequest);
-
-      } catch (refreshError) {
-        // If refresh fails, process queue with error and clear auth state
-        processQueue(refreshError, null);
-        useAuthStore.getState().logout();
-
-        // Redirect to login (handled smoothly in client-side router or via window)
-        if (typeof window !== 'undefined') {
-          window.location.href = '/login';
-        }
-        return Promise.reject(refreshError);
-      } finally {
-        isRefreshing = false;
+        await refreshPromise;
       }
+
+      originalRequest._startedAt = Date.now();
+      return apiClient(originalRequest);
     }
 
     return Promise.reject(error);
-  }
+  },
 );

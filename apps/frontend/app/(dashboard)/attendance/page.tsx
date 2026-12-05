@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { io } from 'socket.io-client';
+import { createAppSocket } from '@/lib/socket';
 import {
   ArrowRight,
   Calendar,
@@ -112,14 +112,12 @@ export default function AttendanceDashboardPage() {
       return;
     }
 
-    const socketBaseUrl =
-      process.env.NEXT_PUBLIC_API_URL?.replace('/api/v1', '') || 'http://localhost:3001';
-
-    const socket = io(`${socketBaseUrl}/attendance`, {
-      path: '/socket.io',
-      withCredentials: true,
-      transports: ['websocket'],
-    });
+    const socket = createAppSocket('/attendance');
+    if (!socket) {
+      setWsConnected(false);
+      setWsRoomJoined(false);
+      return;
+    }
 
     socket.on('connect', () => {
       setWsConnected(true);

@@ -30,7 +30,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { io } from 'socket.io-client';
+import { createAppSocket } from '@/lib/socket';
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
@@ -205,6 +205,7 @@ function AttendanceTooltip({
 }
 
 export default function ReportsDashboard() {
+  const user = useAuthStore((s) => s.user);
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const { resolvedTheme, mounted } = useTheme();
   const isDark = mounted && resolvedTheme === 'dark';
@@ -228,13 +229,10 @@ export default function ReportsDashboard() {
   });
 
   useEffect(() => {
-    const baseUrl =
-      process.env.NEXT_PUBLIC_API_URL?.replace('/api/v1', '') || 'http://localhost:3001';
-    const socket = io(`${baseUrl}/notifications`, {
-      path: '/socket.io',
-      withCredentials: true,
-      transports: ['websocket'],
-    });
+    if (!user || !activeBranchId) return;
+
+    const socket = createAppSocket('/notifications');
+    if (!socket) return;
 
     socket.on(
       'notification.received',
@@ -284,7 +282,7 @@ export default function ReportsDashboard() {
     return () => {
       socket.disconnect();
     };
-  }, []);
+  }, [activeBranchId, user]);
 
   const handleExport = async (type: ExportType) => {
     try {

@@ -16,7 +16,9 @@ interface AuthState {
   
   // Actions
   setAuth: (user: UserProfile) => void;
+  syncRefreshedUser: (user: UserProfile) => void;
   setBranchId: (branchId: string) => void;
+  clearAuth: () => void;
   logout: () => Promise<void>;
 }
 
@@ -39,6 +41,16 @@ export const useAuthStore = create<AuthState>()(
         syncActiveBranchCookie(user.branchId);
         set({ user, activeBranchId: user.branchId });
       },
+      syncRefreshedUser: (user) =>
+        set((state) => {
+          const keepActiveBranch =
+            state.user?.id === user.id &&
+            user.role === 'SUPER_ADMIN' &&
+            Boolean(state.activeBranchId);
+          const nextBranchId = keepActiveBranch ? state.activeBranchId : user.branchId;
+          syncActiveBranchCookie(nextBranchId);
+          return { user, activeBranchId: nextBranchId };
+        }),
       setBranchId: (branchId) => {
         syncActiveBranchCookie(branchId);
         set({ activeBranchId: branchId });
@@ -49,6 +61,19 @@ export const useAuthStore = create<AuthState>()(
             qc.clear();
           } catch (e) {
             console.warn('Failed to clear query cache on branch change:', e);
+          }
+        }
+      },
+      clearAuth: () => {
+        syncActiveBranchCookie(null);
+        set({ user: null, activeBranchId: null });
+        if (typeof window !== 'undefined') {
+          try {
+            const qc = getQueryClient();
+            qc.cancelQueries();
+            qc.clear();
+          } catch {
+            /* silent */
           }
         }
       },

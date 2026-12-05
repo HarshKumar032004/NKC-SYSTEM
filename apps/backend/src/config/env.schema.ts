@@ -85,10 +85,11 @@ export const envValidationSchema = Joi.object({
       otherwise: Joi.string().required(),
     }),
   COOKIE_SECRET: Joi.string().optional(),
-  // Storage (Cloudflare R2 or Supabase/AWS S3)
-  S3_ENDPOINT: Joi.string().optional(),
-  S3_REGION: Joi.string().default('auto'),
-  R2_ACCOUNT_ID: Joi.string().optional(),
+  // Storage (Cloudflare R2 primary, optional custom S3 endpoint override)
+  R2_ENDPOINT: Joi.string().uri({ scheme: ['http', 'https'] }).allow('').optional(),
+  S3_ENDPOINT: Joi.string().allow('').optional(),
+  S3_REGION: Joi.string().allow('').default('auto'),
+  R2_ACCOUNT_ID: Joi.string().allow('').optional(),
   R2_ACCESS_KEY_ID: Joi.string().required(),
   R2_SECRET_ACCESS_KEY: Joi.string().required(),
   R2_BUCKET_NAME: Joi.string().default('nkc-ims-vault'),
@@ -127,6 +128,7 @@ export interface EnvVars {
   JWT_ACCESS_SECRET: string;
   JWT_REFRESH_SECRET: string;
   COOKIE_SECRET?: string;
+  R2_ENDPOINT?: string;
   S3_ENDPOINT?: string;
   S3_REGION: string;
   R2_ACCOUNT_ID?: string;

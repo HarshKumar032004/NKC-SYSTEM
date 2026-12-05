@@ -3,7 +3,7 @@
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { io } from 'socket.io-client';
+import { createAppSocket } from '@/lib/socket';
 import { Bell, CheckCheck, ExternalLink, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -97,13 +97,8 @@ export function NotificationBell() {
   useEffect(() => {
     if (!user || !activeBranchId) return;
 
-    const wsBase =
-      process.env.NEXT_PUBLIC_API_URL?.replace('/api/v1', '') || 'http://localhost:3001';
-    const socket = io(`${wsBase}/notifications`, {
-      path: '/socket.io',
-      withCredentials: true,
-      transports: ['websocket'],
-    });
+    const socket = createAppSocket('/notifications');
+    if (!socket) return;
 
     socket.on('notification.received', () => {
       queryClient.invalidateQueries({ queryKey: ['notifications', activeBranchId, user.id] });

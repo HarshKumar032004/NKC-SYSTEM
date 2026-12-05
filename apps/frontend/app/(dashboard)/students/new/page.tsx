@@ -3,6 +3,7 @@
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
 import { Controller, useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -157,8 +158,19 @@ interface FeeStructureItem {
   session?: { id: string; name: string } | null;
 }
 
+function resolveUploadMimeType(file: File): string {
+  if (file.type) return file.type;
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  return 'application/octet-stream';
+}
+
 function NewStudentPageContent() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [step, setStep] = useState(1);
   const [maxValidatedStep, setMaxValidatedStep] = useState(1);
   const { user, activeBranchId } = useAuthStore();
@@ -305,10 +317,10 @@ function NewStudentPageContent() {
   };
 
   const onSubmit = async (data: WizardFormOutput) => {
-    let createdStudentId: string | null = null;
-    try {
-      setIsUploading(true);
+    setIsUploading(true);
+    let createdStudentId: string;
 
+    try {
       const res = await apiClient.post<{ id: string }>('/students', {
         ...data,
         firstName: data.firstName.trim(),
@@ -323,13 +335,25 @@ function NewStudentPageContent() {
         leadId: leadId || undefined,
       });
       createdStudentId = res.data.id;
+    } catch (error: unknown) {
+      console.error('Failed to create student:', error);
+      setIsUploading(false);
+      toast.error(getApiErrorMessage(error, 'Failed to enroll student. Please review your entries.'));
+      return;
+    }
 
-      if (photoFile) {
-        try {
+    // Student record is persisted; upload photo and documents concurrently via Promise.allSettled
+    // so submission is fast and partial upload failures never leave the user stuck on /students/new.
+    const uploadTasks: Promise<void>[] = [];
+
+    if (photoFile) {
+      const photoMime = resolveUploadMimeType(photoFile);
+      uploadTasks.push(
+        (async () => {
           const intentRes = await apiClient.post<{ uploadUrl: string; fileKey: string }>(
             `/students/${createdStudentId}/photo/upload-intent`,
             {
-              mimeType: photoFile.type,
+              mimeType: photoMime,
               sizeBytes: photoFile.size,
             },
           );
@@ -338,62 +362,74 @@ function NewStudentPageContent() {
           const uploadRes = await fetch(uploadUrl, {
             method: 'PUT',
             body: photoFile,
-            headers: { 'Content-Type': photoFile.type },
+            headers: { 'Content-Type': photoMime },
           });
 
-          if (!uploadRes.ok) throw new Error('Failed to upload photo');
+          if (!uploadRes.ok) {
+            throw new Error(`Failed to upload photo (${uploadRes.status})`);
+          }
 
           await apiClient.patch(`/students/${createdStudentId}`, { photoUrl: fileKey });
-        } catch (e) {
-          console.error('Failed to upload photo:', e);
-          toast.error('Student created, but photo upload failed.');
-        }
-      }
+        })(),
+      );
+    }
 
-      if (documents.length > 0) {
-        await Promise.all(
-          documents.map(async (doc) => {
-            try {
-              const intentRes = await apiClient.post<{ uploadUrl: string; fileKey: string }>(
-                `/students/${createdStudentId}/documents/upload-intent`,
-                {
-                  fileName: doc.file.name,
-                  mimeType: doc.file.type,
-                  sizeBytes: doc.file.size,
-                },
-              );
+    for (const doc of documents) {
+      const docMime = resolveUploadMimeType(doc.file);
+      uploadTasks.push(
+        (async () => {
+          const intentRes = await apiClient.post<{ uploadUrl: string; fileKey: string }>(
+            `/students/${createdStudentId}/documents/upload-intent`,
+            {
+              fileName: doc.file.name,
+              mimeType: docMime,
+              sizeBytes: doc.file.size,
+            },
+          );
 
-              const { uploadUrl, fileKey } = intentRes.data;
-              const uploadRes = await fetch(uploadUrl, {
-                method: 'PUT',
-                body: doc.file,
-                headers: { 'Content-Type': doc.file.type },
-              });
+          const { uploadUrl, fileKey } = intentRes.data;
+          const uploadRes = await fetch(uploadUrl, {
+            method: 'PUT',
+            body: doc.file,
+            headers: { 'Content-Type': docMime },
+          });
 
-              if (!uploadRes.ok) throw new Error('Failed to upload document');
+          if (!uploadRes.ok) {
+            throw new Error(`Failed to upload document ${doc.name} (${uploadRes.status})`);
+          }
 
-              await apiClient.post(`/students/${createdStudentId}/documents/confirm`, {
-                fileKey,
-                documentType: doc.name,
-              });
-            } catch (e) {
-              console.error(`Failed to upload ${doc.name}:`, e);
-              throw new Error(`Failed to upload document ${doc.name}.`);
-            }
-          }),
-        );
-      }
+          await apiClient.post(`/students/${createdStudentId}/documents/confirm`, {
+            fileKey,
+            documentType: doc.name,
+          });
+        })(),
+      );
+    }
 
-      toast.success('Student admitted and enrolled.');
-      router.push(`/students/${createdStudentId}`);
-    } catch (error: unknown) {
-      console.error('Failed to create student:', error);
-      setIsUploading(false);
-      toast.error(getApiErrorMessage(error, 'Failed to enroll student. Please review your entries.'));
-      if (createdStudentId) {
-        router.push(`/students/${createdStudentId}`);
+    let hasUploadFailures = false;
+    if (uploadTasks.length > 0) {
+      const results = await Promise.allSettled(uploadTasks);
+      const failures = results.filter(
+        (result): result is PromiseRejectedResult => result.status === 'rejected',
+      );
+      if (failures.length > 0) {
+        hasUploadFailures = true;
+        failures.forEach((failure) => console.error('Post-create upload failed:', failure.reason));
       }
     }
+
+    queryClient.invalidateQueries({ queryKey: ['students'] });
+    setIsUploading(false);
+
+    if (hasUploadFailures) {
+      toast.warning(
+        'Student created, but photo/document upload failed. You can upload files from the student profile.',
+      );
+    } else {
+      toast.success('Student admitted and enrolled.');
+    }
+
+    router.push(`/students/${createdStudentId}`);
   };
 
   const onInvalid = (errors: Record<string, unknown>) => {

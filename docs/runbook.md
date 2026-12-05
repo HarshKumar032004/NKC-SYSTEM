@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-01
+> Last verified against codebase: 2026-12-05
 > Update this file when: new environment variables are added, the local setup changes, or a new manual step is required.
 
 # NKC IMS — Operations Runbook
@@ -71,11 +71,12 @@ After startup:
 | `JWT_ACCESS_SECRET` | **Yes** | — | Signs access tokens — keep long and random |
 | `JWT_REFRESH_SECRET` | **Yes** | — | Signs refresh tokens — **must match frontend value exactly** |
 | `COOKIE_SECRET` | No | — | Configured but **currently unused** in code |
-| `R2_ACCOUNT_ID` | No | — | Cloudflare account ID — used to build endpoint if `S3_ENDPOINT` not set |
+| `R2_ACCOUNT_ID` | No | — | Cloudflare account ID — defaults endpoint strictly to `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com` when `R2_ENDPOINT` and `S3_ENDPOINT` are omitted |
+| `R2_ENDPOINT` | No | — | Optional explicit Cloudflare R2 endpoint URL (`https://<accountId>.r2.cloudflarestorage.com`) |
 | `R2_ACCESS_KEY_ID` | **Yes** (if using R2) | — | R2 access key |
 | `R2_SECRET_ACCESS_KEY` | **Yes** (if using R2) | — | R2 secret key |
 | `R2_BUCKET_NAME` | No | `nkc-ims-vault` | R2 bucket name |
-| `S3_ENDPOINT` | No | — | Override endpoint (use for Supabase/MinIO instead of R2); also enables `forcePathStyle` |
+| `S3_ENDPOINT` | No | — | Override endpoint (use for MinIO/custom S3 instead of R2); enables `forcePathStyle` for non-R2 endpoints |
 | `S3_REGION` | No | `auto` | S3 region (use `auto` for R2) |
 | `RESEND_API_KEY` | **Yes** (in `production`) | — | Resend API key for transactional email delivery (optional in dev/test; missing or `mock_` logs dev preview) |
 | `MAIL_FROM` | No | `noreply@nkcims.com` | Verified sender address; also used as admin alert recipient |
@@ -88,8 +89,9 @@ After startup:
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `NEXT_PUBLIC_API_URL` | **Yes** | Public API base URL, e.g. `http://localhost:3001/api/v1` |
-| `BACKEND_URL` | No | Server-side API URL for SSR (usually same as above) |
+| `NEXT_PUBLIC_API_URL` | No | Public API base URL (leave unset on Vercel/local dev to proxy via `/api/v1` rewrites; or set `https://.../api/v1`) |
+| `NEXT_PUBLIC_WS_URL` | No | Optional WebSocket backend origin (`https://...` or `wss://...`) used by `lib/socket.ts`; defaults to `NEXT_PUBLIC_API_URL` origin or `wss://<host>` on HTTPS |
+| `BACKEND_URL` | **Yes** (for proxy) | Server-side API URL for Next.js `/api/v1/*` rewrites & SSR (e.g. `https://your-backend.onrender.com`) |
 | `JWT_REFRESH_SECRET` | **Yes** | Must **exactly match** backend — used by Next.js Edge middleware to verify cookie |
 | `NEXT_PUBLIC_SUPABASE_URL` | **Yes** (if using Supabase docs) | Supabase project URL |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | **Yes** (if using Supabase docs) | Supabase anon key |

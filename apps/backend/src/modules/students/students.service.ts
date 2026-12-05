@@ -874,7 +874,6 @@ export class StudentsService {
       Bucket: this.bucketName,
       Key: fileKey,
       ContentType: fileMeta.mimeType,
-      ContentLength: fileMeta.sizeBytes,
     });
 
     const uploadUrl = await getSignedUrl(this.s3Client, command, { expiresIn: 300 });

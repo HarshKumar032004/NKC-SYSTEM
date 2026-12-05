@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-02
+> Last verified against codebase: 2026-12-05
 > Update this file when: a new page is added, an endpoint is added/changed, or a business rule changes.
 
 # NKC IMS — Frontend & Backend Reference
@@ -92,7 +92,7 @@ Standard email-submission / token-consumption pages. Call `POST /auth/forgot-pas
 
 ### `/students/new`
 
-5-step zero-skip validated admission wizard (`Personal`, `Guardians`, `Enrollment & Session`, `Fee Setup`, `Review`) → `POST /students` with strict Course (`courseId`) & Academic Session (`sessionId`, defaulted to current session), batch filtering by selected course & session, fee structures filtered by selected session, and full per-step Zod `trigger()` gating.
+5-step zero-skip validated admission wizard (`Personal`, `Guardians`, `Enrollment & Session`, `Fee Setup`, `Review`) → `POST /students` with strict Course (`courseId`) & Academic Session (`sessionId`, defaulted to current session), batch filtering by selected course & session, fee structures filtered by selected session, and full per-step Zod `trigger()` gating. After `POST /students` succeeds, photo and document R2 uploads execute concurrently via `Promise.allSettled`; if any upload fails, a warning toast is shown and navigation still proceeds to `/students/[id]`.
 
 ### `/students/[id]`
 
@@ -623,7 +623,7 @@ Queues a BullMQ `data-export` job. Requests are validated via `ZodValidationPipe
 ### Realtime Gateways — Socket.IO WebSockets
 
 **Base Path:** `/socket.io`  
-**Transport:** WebSocket (with polling fallback)  
+**Transport:** WebSocket (`transports: ['websocket']`; frontend resolves `wss://` via `lib/socket.ts` when on HTTPS or `https://` API URLs and stops auto-reconnect on `401`/`4001` auth rejections)  
 **CORS:** Configured with origins from `CORS_ORIGIN` / `FRONTEND_URL` and `credentials: true`.  
 **Handshake Authentication:**
 - All namespaces enforce HttpOnly cookie authentication via namespace middleware (`server.use(createWsAuthMiddleware(jwtService, logger))`).

@@ -1,7 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { NotFoundException, BadRequestException } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
+import { S3Client } from '@aws-sdk/client-s3';
 import { StudentsService, addMonthsClamped } from './students.service';
+import { resolveR2StorageConfig } from '../storage/storage.module';
+import type { EnvVars } from '../../config/env.schema';
 import { AuditAction } from '@prisma/client';
 
 describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', () => {
@@ -1450,6 +1454,51 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
           err instanceof NotFoundException &&
           err.message.includes('academic session does not exist in this branch'),
       );
+    });
+
+    it('generateUploadIntent produces R2 presigned PUT URL with no checksum params and only host signed', async () => {
+      const mockR2Config: Pick<ConfigService<EnvVars, true>, 'get'> = {
+        get: ((key: keyof EnvVars) => {
+          if (key === 'R2_ACCOUNT_ID') return 'acct-test-999';
+          if (key === 'R2_ACCESS_KEY_ID') return 'test-access';
+          if (key === 'R2_SECRET_ACCESS_KEY') return 'test-secret';
+          if (key === 'S3_REGION') return 'auto';
+          return undefined;
+        }) as ConfigService<EnvVars, true>['get'],
+      };
+      const s3Client = new S3Client(resolveR2StorageConfig(mockR2Config));
+
+      const mockPrisma = {
+        student: {
+          findFirst: async () => ({ id: studentId, branchId, deletedAt: null }),
+        },
+      } as unknown as ConstructorParameters<typeof StudentsService>[0];
+
+      const mockStudentConfig = {
+        get: (k: string) => (k === 'R2_BUCKET_NAME' ? 'nkc-ims-vault' : null),
+      } as unknown as ConstructorParameters<typeof StudentsService>[2];
+
+      const service = new StudentsService(
+        mockPrisma,
+        s3Client,
+        mockStudentConfig,
+        {} as unknown as ConstructorParameters<typeof StudentsService>[3],
+        { emit: () => true } as unknown as ConstructorParameters<typeof StudentsService>[4],
+      );
+
+      const { uploadUrl, fileKey } = await service.generateUploadIntent(
+        studentId,
+        { fileName: 'photo.jpg', mimeType: 'image/jpeg', sizeBytes: 12345 },
+        branchId,
+        true,
+      );
+
+      assert.ok(fileKey.startsWith(`r2/students/${studentId}/photos/`));
+      const parsed = new URL(uploadUrl);
+      assert.strictEqual(parsed.hostname, 'nkc-ims-vault.acct-test-999.r2.cloudflarestorage.com');
+      assert.strictEqual(parsed.searchParams.has('x-amz-checksum-crc32'), false);
+      assert.strictEqual(parsed.searchParams.has('x-amz-sdk-checksum-algorithm'), false);
+      assert.strictEqual(parsed.searchParams.get('X-Amz-SignedHeaders'), 'host');
     });
   });
 });
