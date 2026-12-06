@@ -3,6 +3,14 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
 
+const ROUTE_PROGRESS_EVENT = 'nkc:route-progress-start';
+
+export function startRouteProgress(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(ROUTE_PROGRESS_EVENT));
+  }
+}
+
 function RouteProgressInner() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -51,7 +59,7 @@ function RouteProgressInner() {
   const startProgress = useCallback(() => {
     clearTimers();
     setVisible(true);
-    setProgress(20);
+    setProgress(22);
 
     trickleTimerRef.current = setInterval(() => {
       setProgress((prev) => {
@@ -107,9 +115,21 @@ function RouteProgressInner() {
       }
     };
 
+    const handleProgrammaticStart = () => {
+      startProgress();
+    };
+
+    const handlePopState = () => {
+      startProgress();
+    };
+
     document.addEventListener('click', handleDocumentClick, { capture: true });
+    window.addEventListener(ROUTE_PROGRESS_EVENT, handleProgrammaticStart);
+    window.addEventListener('popstate', handlePopState);
     return () => {
       document.removeEventListener('click', handleDocumentClick, { capture: true });
+      window.removeEventListener(ROUTE_PROGRESS_EVENT, handleProgrammaticStart);
+      window.removeEventListener('popstate', handlePopState);
       clearTimers();
     };
   }, [clearTimers, startProgress]);

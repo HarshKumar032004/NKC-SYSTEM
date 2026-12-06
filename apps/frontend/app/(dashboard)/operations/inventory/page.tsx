@@ -35,6 +35,7 @@ import {
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
 import {
   Select,
@@ -89,13 +90,13 @@ export default function InventoryDashboardPage() {
 
   // Issue Material State
   const [studentId, setStudentId] = useState('');
-  const [issueQuantity, setIssueQuantity] = useState(1);
+  const [issueQuantity, setIssueQuantity] = useState('1');
   const [issueRemarks, setIssueRemarks] = useState('');
   const [issueErrors, setIssueErrors] = useState<{ studentId?: string; quantity?: string }>({});
 
   // Add Stock State
   const [restockItemId, setRestockItemId] = useState('');
-  const [restockQty, setRestockQty] = useState(10);
+  const [restockQty, setRestockQty] = useState('10');
   const [restockRemarks, setRestockRemarks] = useState('');
   const [restockErrors, setRestockErrors] = useState<{ itemId?: string; quantity?: string }>({});
 
@@ -104,16 +105,16 @@ export default function InventoryDashboardPage() {
     name: string;
     category: InventoryCategory;
     sku: string;
-    price: number;
-    minStockThreshold: number;
-    initialStock: number;
+    price: string;
+    minStockThreshold: string;
+    initialStock: string;
   }>({
     name: '',
     category: 'BOOK',
     sku: '',
-    price: 0,
-    minStockThreshold: 10,
-    initialStock: 0,
+    price: '0',
+    minStockThreshold: '10',
+    initialStock: '0',
   });
   const [addErrors, setAddErrors] = useState<{
     name?: string;
@@ -153,7 +154,7 @@ export default function InventoryDashboardPage() {
       setIssueModalOpen(false);
       setSelectedItem(null);
       setStudentId('');
-      setIssueQuantity(1);
+      setIssueQuantity('1');
       setIssueRemarks('');
       toast.success('Material issued to student.');
     },
@@ -171,7 +172,7 @@ export default function InventoryDashboardPage() {
       queryClient.invalidateQueries({ queryKey: ['inventory', activeBranchId] });
       setRestockModalOpen(false);
       setRestockItemId('');
-      setRestockQty(10);
+      setRestockQty('10');
       setRestockRemarks('');
       toast.success('Stock replenished.');
     },
@@ -181,7 +182,14 @@ export default function InventoryDashboardPage() {
   });
 
   const addMutation = useMutation({
-    mutationFn: async (payload: typeof newItemData) => {
+    mutationFn: async (payload: {
+      name: string;
+      category: InventoryCategory;
+      sku: string;
+      price: number;
+      minStockThreshold: number;
+      initialStock: number;
+    }) => {
       const { data } = await apiClient.post('/operations/inventory', payload);
       return data;
     },
@@ -193,9 +201,9 @@ export default function InventoryDashboardPage() {
         name: '',
         category: 'BOOK',
         sku: '',
-        price: 0,
-        minStockThreshold: 10,
-        initialStock: 0,
+        price: '0',
+        minStockThreshold: '10',
+        initialStock: '0',
       });
     },
     onError: (err: unknown) => {
@@ -239,7 +247,7 @@ export default function InventoryDashboardPage() {
   const openIssueModal = (item: InventoryItem) => {
     setSelectedItem(item);
     setStudentId('');
-    setIssueQuantity(1);
+    setIssueQuantity('1');
     setIssueRemarks('');
     setIssueErrors({});
     setIssueModalOpen(true);
@@ -247,7 +255,7 @@ export default function InventoryDashboardPage() {
 
   const openRestockModal = (item?: InventoryItem) => {
     setRestockItemId(item?.id ?? inventory.at(0)?.id ?? '');
-    setRestockQty(10);
+    setRestockQty('10');
     setRestockRemarks('');
     setRestockErrors({});
     setRestockModalOpen(true);
@@ -256,12 +264,13 @@ export default function InventoryDashboardPage() {
   const handleIssue = (e: React.FormEvent) => {
     e.preventDefault();
     const errors: { studentId?: string; quantity?: string } = {};
+    const parsedQuantity = Number(issueQuantity);
     if (!selectedItem || !studentId) {
       errors.studentId = 'Please select a student before issuing material.';
     }
-    if (!Number.isInteger(issueQuantity) || issueQuantity < 1) {
+    if (issueQuantity.trim() === '' || !Number.isInteger(parsedQuantity) || parsedQuantity < 1) {
       errors.quantity = 'Enter a whole quantity of at least 1.';
-    } else if (selectedItem && issueQuantity > selectedItem.stockQuantity) {
+    } else if (selectedItem && parsedQuantity > selectedItem.stockQuantity) {
       errors.quantity = `Cannot exceed available stock (${selectedItem.stockQuantity}).`;
     }
     if (Object.keys(errors).length > 0) {
@@ -273,7 +282,7 @@ export default function InventoryDashboardPage() {
     issueMutation.mutate({
       studentId,
       itemId: selectedItem!.id,
-      quantity: issueQuantity,
+      quantity: parsedQuantity,
       remarks: issueRemarks.trim() || undefined,
     });
   };
@@ -281,10 +290,11 @@ export default function InventoryDashboardPage() {
   const handleRestock = (e: React.FormEvent) => {
     e.preventDefault();
     const errors: { itemId?: string; quantity?: string } = {};
+    const parsedQuantity = Number(restockQty);
     if (!restockItemId) {
       errors.itemId = 'Please select an inventory item.';
     }
-    if (!Number.isInteger(restockQty) || restockQty < 1) {
+    if (restockQty.trim() === '' || !Number.isInteger(parsedQuantity) || parsedQuantity < 1) {
       errors.quantity = 'Enter a positive whole quantity.';
     }
     if (Object.keys(errors).length > 0) {
@@ -295,7 +305,7 @@ export default function InventoryDashboardPage() {
     setRestockErrors({});
     restockMutation.mutate({
       itemId: restockItemId,
-      quantity: restockQty,
+      quantity: parsedQuantity,
       remarks: restockRemarks.trim() || undefined,
     });
   };
@@ -312,6 +322,9 @@ export default function InventoryDashboardPage() {
 
     const trimmedName = newItemData.name.trim();
     const trimmedSku = newItemData.sku.trim().toUpperCase();
+    const parsedPriceRupees = Number.parseFloat(newItemData.price);
+    const parsedInitialStock = Number(newItemData.initialStock);
+    const parsedMinThreshold = Number(newItemData.minStockThreshold);
 
     if (trimmedName.length < 2) {
       errors.name = 'Item name must be at least 2 characters.';
@@ -319,14 +332,26 @@ export default function InventoryDashboardPage() {
     if (trimmedSku.length < 2) {
       errors.sku = 'SKU / code must be at least 2 characters.';
     }
-    if (!Number.isFinite(newItemData.price) || newItemData.price < 0) {
-      errors.price = 'Unit price cannot be negative.';
+    if (
+      newItemData.price.trim() === '' ||
+      !Number.isFinite(parsedPriceRupees) ||
+      parsedPriceRupees < 0
+    ) {
+      errors.price = 'Unit price must be zero or positive.';
     }
-    if (!Number.isFinite(newItemData.initialStock) || newItemData.initialStock < 0) {
-      errors.initialStock = 'Initial stock cannot be negative.';
+    if (
+      newItemData.initialStock.trim() === '' ||
+      !Number.isInteger(parsedInitialStock) ||
+      parsedInitialStock < 0
+    ) {
+      errors.initialStock = 'Initial stock must be a non-negative whole number.';
     }
-    if (!Number.isFinite(newItemData.minStockThreshold) || newItemData.minStockThreshold < 0) {
-      errors.minStockThreshold = 'Threshold cannot be negative.';
+    if (
+      newItemData.minStockThreshold.trim() === '' ||
+      !Number.isInteger(parsedMinThreshold) ||
+      parsedMinThreshold < 0
+    ) {
+      errors.minStockThreshold = 'Threshold must be a non-negative whole number.';
     }
 
     if (Object.keys(errors).length > 0) {
@@ -337,9 +362,12 @@ export default function InventoryDashboardPage() {
 
     setAddErrors({});
     addMutation.mutate({
-      ...newItemData,
       name: trimmedName,
+      category: newItemData.category,
       sku: trimmedSku,
+      price: Math.round(parsedPriceRupees * 100),
+      initialStock: parsedInitialStock,
+      minStockThreshold: parsedMinThreshold,
     });
   };
 
@@ -684,19 +712,17 @@ export default function InventoryDashboardPage() {
               <Label htmlFor="quantity">
                 Quantity <span className="text-destructive">*</span>
               </Label>
-              <Input
+              <NumericInput
                 id="quantity"
-                type="number"
-                min={1}
-                max={selectedItem?.stockQuantity || undefined}
+                allowDecimal={false}
+                placeholder="1"
                 required
                 aria-invalid={!!issueErrors.quantity}
-                className="numeric"
                 disabled={issueMutation.isPending}
                 value={issueQuantity}
-                onChange={(e) => {
+                onValueChange={(value) => {
                   setIssueErrors((prev) => ({ ...prev, quantity: undefined }));
-                  setIssueQuantity(Number(e.target.value));
+                  setIssueQuantity(value);
                 }}
               />
               {issueErrors.quantity && (
@@ -782,17 +808,16 @@ export default function InventoryDashboardPage() {
               <Label htmlFor="restock-qty">
                 Units Received <span className="text-destructive">*</span>
               </Label>
-              <Input
+              <NumericInput
                 id="restock-qty"
-                type="number"
-                min={1}
+                allowDecimal={false}
+                placeholder="10"
                 required
                 aria-invalid={!!restockErrors.quantity}
-                className="numeric"
                 value={restockQty}
-                onChange={(e) => {
+                onValueChange={(value) => {
                   setRestockErrors((prev) => ({ ...prev, quantity: undefined }));
-                  setRestockQty(Number(e.target.value));
+                  setRestockQty(value);
                 }}
               />
               {restockErrors.quantity && (
@@ -918,21 +943,21 @@ export default function InventoryDashboardPage() {
                   <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
                     ₹
                   </span>
-                  <Input
+                  <NumericInput
                     id="price"
-                    type="number"
-                    min="0"
-                    step="0.01"
+                    allowDecimal
+                    maxDecimals={2}
+                    placeholder="0.00"
                     required
                     aria-invalid={!!addErrors.price}
-                    className="numeric pl-7"
+                    className="pl-7"
                     disabled={addMutation.isPending}
-                    value={newItemData.price / 100}
-                    onChange={(e) => {
+                    value={newItemData.price}
+                    onValueChange={(value) => {
                       setAddErrors((prev) => ({ ...prev, price: undefined }));
                       setNewItemData({
                         ...newItemData,
-                        price: Math.round((Number.parseFloat(e.target.value) || 0) * 100),
+                        price: value,
                       });
                     }}
                   />
@@ -947,18 +972,17 @@ export default function InventoryDashboardPage() {
                 <Label htmlFor="initialStock">
                   Initial Stock <span className="text-destructive">*</span>
                 </Label>
-                <Input
+                <NumericInput
                   id="initialStock"
-                  type="number"
-                  min={0}
+                  allowDecimal={false}
+                  placeholder="0"
                   required
                   aria-invalid={!!addErrors.initialStock}
-                  className="numeric"
                   disabled={addMutation.isPending}
                   value={newItemData.initialStock}
-                  onChange={(e) => {
+                  onValueChange={(value) => {
                     setAddErrors((prev) => ({ ...prev, initialStock: undefined }));
-                    setNewItemData({ ...newItemData, initialStock: Number(e.target.value) });
+                    setNewItemData({ ...newItemData, initialStock: value });
                   }}
                 />
                 {addErrors.initialStock && (
@@ -969,20 +993,19 @@ export default function InventoryDashboardPage() {
                 <Label htmlFor="minThreshold">
                   Low Stock Alert Threshold <span className="text-destructive">*</span>
                 </Label>
-                <Input
+                <NumericInput
                   id="minThreshold"
-                  type="number"
-                  min={0}
+                  allowDecimal={false}
+                  placeholder="10"
                   required
                   aria-invalid={!!addErrors.minStockThreshold}
-                  className="numeric"
                   disabled={addMutation.isPending}
                   value={newItemData.minStockThreshold}
-                  onChange={(e) => {
+                  onValueChange={(value) => {
                     setAddErrors((prev) => ({ ...prev, minStockThreshold: undefined }));
                     setNewItemData({
                       ...newItemData,
-                      minStockThreshold: Number(e.target.value),
+                      minStockThreshold: value,
                     });
                   }}
                 />

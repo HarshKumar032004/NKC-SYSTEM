@@ -10,6 +10,7 @@ interface ApiErrorPayload {
   statusCode?: number;
   message?: string | string[];
   error?: string;
+  fieldErrors?: Record<string, string>;
   errors?: Array<string | ApiValidationErrorItem>;
 }
 
@@ -42,6 +43,28 @@ function isUsefulMessage(text: string): boolean {
   if (isRawTransportMessage(trimmed)) return false;
   if (GENERIC_STATUS_MESSAGES.has(trimmed.toLowerCase())) return false;
   return true;
+}
+
+function formatFieldErrorsRecord(fieldErrors: unknown): string | null {
+  if (!fieldErrors || typeof fieldErrors !== 'object' || Array.isArray(fieldErrors)) {
+    return null;
+  }
+
+  const formatted: string[] = [];
+  for (const [field, rawMsg] of Object.entries(fieldErrors as Record<string, unknown>)) {
+    if (typeof rawMsg !== 'string' || !isUsefulMessage(rawMsg)) continue;
+    const msg = rawMsg.trim();
+    if (field === '_error' || field === 'root') {
+      formatted.push(msg);
+    } else if (msg.toLowerCase().includes(field.toLowerCase())) {
+      formatted.push(msg);
+    } else {
+      formatted.push(`${field}: ${msg}`);
+    }
+  }
+
+  const unique = Array.from(new Set(formatted)).slice(0, 3);
+  return unique.length > 0 ? unique.join('; ') : null;
 }
 
 function formatValidationErrors(errors: unknown): string | null {
@@ -105,6 +128,13 @@ function extractPayloadMessage(payload: unknown): string | null {
   if (typeof payload !== 'object') return null;
   const data = payload as ApiErrorPayload;
 
+  if (typeof data.message === 'string' && isUsefulMessage(data.message)) {
+    return data.message.trim();
+  }
+
+  const formattedFieldRecord = formatFieldErrorsRecord(data.fieldErrors);
+  if (formattedFieldRecord) return formattedFieldRecord;
+
   const formattedErrors = formatValidationErrors(data.errors);
   if (formattedErrors) return formattedErrors;
 
@@ -116,15 +146,33 @@ function extractPayloadMessage(payload: unknown): string | null {
     if (unique.length > 0) return unique.join('; ');
   }
 
-  if (typeof data.message === 'string' && isUsefulMessage(data.message)) {
-    return data.message.trim();
-  }
-
   if (typeof data.error === 'string' && isUsefulMessage(data.error)) {
     return data.error.trim();
   }
 
   return null;
+}
+
+export function extractApiFieldErrors(error: unknown): Record<string, string> {
+  const payload = isAxiosError(error)
+    ? error.response?.data
+    : typeof error === 'object' && error !== null
+      ? (error as { response?: { data?: unknown }; data?: unknown }).response?.data ??
+        (error as { data?: unknown }).data ??
+        error
+      : null;
+
+  if (!payload || typeof payload !== 'object') return {};
+  const record = (payload as ApiErrorPayload).fieldErrors;
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return {};
+
+  const entries = new Map<string, string>();
+  for (const [key, value] of Object.entries(record)) {
+    if (typeof value === 'string' && isUsefulMessage(value)) {
+      entries.set(key, value.trim());
+    }
+  }
+  return Object.fromEntries(entries);
 }
 
 export function extractApiErrorStatus(error: unknown): number | undefined {
@@ -152,7 +200,7 @@ export function extractApiErrorStatus(error: unknown): number | undefined {
  */
 export function getApiErrorMessage(
   error: unknown,
-  fallback = 'Unable to complete the request. Please try again.'
+  fallback = 'Unable to complete the request. Please try again.',
 ): string {
   if (!error) return fallback;
 

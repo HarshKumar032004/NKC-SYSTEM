@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-01
+> Last verified against codebase: 2026-12-06
 > Update this file when: a significant architectural choice is made or changed.
 
 # NKC IMS — Architectural Decisions
@@ -81,5 +81,17 @@
   4. Guardian updates in `PATCH /students/:id` validate that supplied guardian IDs belong to the target student (rejecting foreign IDs with `400 Bad Request`), enforce a single primary guardian invariant, update existing records in-place to preserve database UUIDs, create new guardians without client-supplied IDs, and atomically remove omitted guardians within a single transaction.
 - **Reason:**
   Overwriting or deleting historical enrollments corrupts academic progression audits and violates the database `@@unique([studentId, batchId])` constraint if a student returns to a previous batch. Financial immutability is legally mandated: suspending or withdrawing a student must never delete or mutate fee invoices, installments, or ledger payments. Coupling asynchronous BullMQ/Redis queue operations directly inside ACID PostgreSQL transactions creates distributed failure modes where transient Redis latency or connection blips roll back critical student database state changes. Just-in-time status verification at the worker level closes the distributed race window between database status changes and queued reminder dispatches. Preserving guardian UUIDs prevents breaking foreign key references in communication and emergency contact subsystems.
+
+## 19. Why Browser Session Cookies with Multi-Tab Sync, Async-Awaited ALS Tenant Boundaries, Structured `fieldErrors`, Strict Staff RBAC, and `<NumericInput />`?
+- **Decision:**
+  1. **Browser-session authentication cookies & multi-tab guard:** Auth cookies (`accessToken`, `refreshToken`, `activeBranchId`) omit persistent `maxAge`/`expires` attributes so browsers clear them upon full browser shutdown, paired with `lib/session-guard.ts` (`sessionStorage` per-tab ID, `localStorage` heartbeats, and `BroadcastChannel('nkc_session_sync')` PING/PONG) so same-tab refreshes and duplicate tabs remain signed in while reopening after closing all tabs triggers a clean `POST /auth/logout`.
+  2. **Async-awaited `tenantAls.run` + Branch-creation transaction scoping:** Every `tenantAls.run(...)` callback executing Prisma queries uses `async () => await ...`, and `BranchesService.create` wraps branch creation + `'2026-27'` `AcademicSession` creation inside global bypass ALS context while applying `SET LOCAL app.current_branch_id = <newBranchId>` inside the transaction.
+  3. **Strict staff RBAC & `STUDENT` exclusion:** `User` adds staff profile columns (`name`, `phone`, `designation`), `STUDENT` is excluded from portal login, refresh, `/users/roles`, and staff UI, `SUPER_ADMIN` cross-branch staff assignment uses `@AllowTargetBranchOverride()`, and `lib/rbac.ts` mirrors backend CASL rules across middleware, sidebar nav, `⌘K` palette, and client route guards.
+  4. **Human-readable `fieldErrors` contract:** `AllExceptionsFilter`, `ValidationPipe`, `ZodValidationPipe`, and frontend `getApiErrorMessage()` standardize `{ statusCode, error, message, fieldErrors? }` across Prisma (`P2002`, `P2003`, `P2025`) and PostgreSQL RLS (`42501`) failures.
+  5. **Universal `<NumericInput />` primitive:** Replaced all `<Input type="number">` controls with `components/ui/numeric-input.tsx` (`type="text"`, `inputMode="decimal" | "numeric"`).
+- **Reason:**
+  1. Persistent `maxAge` cookies keep staff logged in across closed browser windows on shared reception/admin desktops; `sessionStorage` alone survives `F5` refreshes, and `BroadcastChannel` + heartbeats distinguish new sibling tabs from reopening after full close.
+  2. Prisma model queries return lazy `PrismaPromise` thenables; returning a `PrismaPromise` synchronously from `tenantAls.run` exits the `AsyncLocalStorage` context before `.then()` executes, causing silent `undefined` ALS stores (`ctx === undefined`) under real PostgreSQL `nkc_app` RLS. Using `async () => await ...` guarantees `.then()` runs inside the ALS boundary.
+  3. Native HTML `<input type="number">` suffers from sticky leading zeros (`05` on controlled fields / empty-string `0` snap-back) and scroll-wheel accidental increments. Sanitized text mode eliminates leading-zero and decimal truncation bugs completely.
 
 

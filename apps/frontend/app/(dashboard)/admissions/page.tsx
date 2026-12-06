@@ -55,6 +55,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PageHeader } from '@/components/ui/page-header';
+import { startRouteProgress } from '@/components/ui/route-progress';
 import {
   Select,
   SelectContent,
@@ -497,6 +498,7 @@ export default function AdmissionsPage() {
     const resolvedSessionId = lead.sessionId || lead.session?.id;
     if (resolvedCourseId) params.set('courseId', resolvedCourseId);
     if (resolvedSessionId) params.set('sessionId', resolvedSessionId);
+    startRouteProgress();
     router.push(`/students/new?${params.toString()}`);
   };
 

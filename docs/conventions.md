@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-01
+> Last verified against codebase: 2026-12-06
 > Update this file when: a new codebase-wide pattern is adopted or a new module type is introduced.
 
 # NKC IMS — Conventions
@@ -55,6 +55,7 @@ To add a new page fetching data:
   1. CASL policies generated per-request (blocks unauthorized operations).
   2. Service layer `where` clauses (defense-in-depth, strictly filters data).
   3. API payload constraints (branchId is injected from `req.user.branchId`, not trusted from client DTOs unless user is SUPER_ADMIN).
+- **AsyncLocalStorage Rule (`tenantAls.run`):** Always pass an `async () => await ...` function when executing Prisma queries inside `tenantAls.run(...)`. Never return an unawaited lazy `PrismaPromise` synchronously from `tenantAls.run`, because doing so exits the `AsyncLocalStorage` frame before `.then()` initiates execution.
 
 ### Monetary Values (Integers)
 - **Pattern:** Money is always calculated, stored, and transported via API as integers (paise).
@@ -86,7 +87,8 @@ To add a new page fetching data:
 - **Status:** Use semantic status variants and text labels; color is never the only status signal. Numeric values should use the `.numeric` utility for tabular alignment.
 - **Motion and accessibility:** Prefer explicit transition properties over `transition-all`, preserve visible `focus-visible` states, provide names for icon-only controls, and honor `prefers-reduced-motion`.
 - **Responsive behavior:** Shared overlays constrain viewport height and contain scrolling. Tables remain data tables and may use horizontal scrolling or a page-specific mobile strategy rather than being automatically converted to cards.
-- **Application shell:** The dashboard layout owns the primary navigation groups, branch context selector, command-palette trigger, theme toggle, notification control, breadcrumbs, and account menu. Keep business authorization decisions in the existing backend/CASL flow; shell navigation must not invent a role matrix.
+- **Application shell:** The dashboard layout owns the primary navigation groups, role-scoped visibility (`lib/rbac.ts` `canAccessRoute` / `PORTAL_STAFF_ROLES` mirroring backend CASL policies while backend CASL remains the authoritative enforcement layer), locked branch badge for non-`SUPER_ADMIN` staff vs switcher for `SUPER_ADMIN`, command-palette trigger, theme toggle, notification control, breadcrumbs, `<RouteProgress />` (`startRouteProgress()` triggered before programmatic `router.push`), App Router `loading.tsx` skeletons, and account menu.
+- **Numeric inputs & errors:** Never use `<Input type="number">` — always use `<NumericInput />` (`components/ui/numeric-input.tsx`) with `allowDecimal` / `maxDecimals` to prevent sticky leading zeros (`05`) and `"" -> 0` snap-back. Surface all mutation errors via `getApiErrorMessage(err, fallback)` without generic strings or exclamation marks.
 - **Shell navigation:** Use the shared sidebar primitives with semantic active states (`aria-current="page"`) and an icon rail on desktop collapse. Mobile navigation uses the existing Radix Sheet behavior and must retain a visible/keyboard-accessible close control.
 - **Account actions:** Reuse the shared account menu for identity display, Settings navigation, and logout. Do not add unsupported profile/account actions without a product decision.
 

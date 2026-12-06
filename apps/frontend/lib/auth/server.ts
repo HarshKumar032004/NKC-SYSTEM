@@ -1,11 +1,15 @@
 import { cookies } from 'next/headers';
-import { jwtVerify, JWTPayload } from 'jose';
+import { jwtVerify, type JWTPayload } from 'jose';
 
 export interface UserSession extends JWTPayload {
   sub?: string;
   email?: string;
+  name?: string | null;
+  phone?: string | null;
+  designation?: string | null;
   role?: string;
   branchId?: string;
+  branchName?: string | null;
 }
 
 export async function getSession(): Promise<UserSession | null> {
@@ -23,7 +27,7 @@ export async function getSession(): Promise<UserSession | null> {
     }
     const secret = new TextEncoder().encode(secretKey);
     const { payload } = await jwtVerify(refreshToken, secret);
-    
+
     return payload as UserSession;
   } catch (e) {
     console.error('Server-side token validation failed:', e);

@@ -31,6 +31,7 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
+import { NumericInput } from '@/components/ui/numeric-input';
 import {
   Select,
   SelectContent,
@@ -42,8 +43,20 @@ import {
 const subjectSchema = z
   .object({
     name: z.string().trim().min(1, 'Subject name is required'),
-    maxMarks: z.number().min(1, 'Max marks must be greater than 0'),
-    passingMarks: z.number().min(0, 'Passing marks cannot be negative'),
+    maxMarks: z.preprocess(
+      (val) => (val === '' || val === null || val === undefined ? undefined : val),
+      z.coerce
+        .number({ message: 'Enter valid max marks' })
+        .int('Max marks must be a whole number')
+        .min(1, 'Max marks must be greater than 0'),
+    ),
+    passingMarks: z.preprocess(
+      (val) => (val === '' || val === null || val === undefined ? undefined : val),
+      z.coerce
+        .number({ message: 'Enter valid passing marks' })
+        .int('Passing marks must be a whole number')
+        .min(0, 'Passing marks cannot be negative'),
+    ),
   })
   .refine((sub) => sub.passingMarks <= sub.maxMarks, {
     message: 'Passing marks cannot exceed max marks',
@@ -59,6 +72,7 @@ const formSchema = z.object({
   subjects: z.array(subjectSchema).min(1, 'At least one subject is required'),
 });
 
+type FormInput = z.input<typeof formSchema>;
 type FormValues = z.infer<typeof formSchema>;
 
 interface ScheduleExamModalProps {
@@ -101,7 +115,7 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
     staleTime: 5 * 60 * 1000,
   });
 
-  const form = useForm<FormValues>({
+  const form = useForm<FormInput, unknown, FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
       name: '',
@@ -385,19 +399,18 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
                             Max Marks <span className="text-destructive">*</span>
                           </FormLabel>
                           <FormControl>
-                            <Input
-                              type="number"
-                              min={1}
-                              className="numeric bg-card"
+                            <NumericInput
+                              allowDecimal={false}
+                              className="bg-card"
                               name={subField.name}
                               ref={subField.ref}
                               onBlur={subField.onBlur}
-                              value={Number.isNaN(subField.value) ? '' : subField.value}
-                              onChange={(e) =>
-                                subField.onChange(
-                                  e.target.value === '' ? 0 : Number(e.target.value),
-                                )
+                              value={
+                                subField.value === undefined || subField.value === null
+                                  ? ''
+                                  : (subField.value as string | number)
                               }
+                              onValueChange={(value) => subField.onChange(value)}
                             />
                           </FormControl>
                           <FormMessage />
@@ -413,19 +426,18 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
                             Passing Marks <span className="text-destructive">*</span>
                           </FormLabel>
                           <FormControl>
-                            <Input
-                              type="number"
-                              min={0}
-                              className="numeric bg-card"
+                            <NumericInput
+                              allowDecimal={false}
+                              className="bg-card"
                               name={subField.name}
                               ref={subField.ref}
                               onBlur={subField.onBlur}
-                              value={Number.isNaN(subField.value) ? '' : subField.value}
-                              onChange={(e) =>
-                                subField.onChange(
-                                  e.target.value === '' ? 0 : Number(e.target.value),
-                                )
+                              value={
+                                subField.value === undefined || subField.value === null
+                                  ? ''
+                                  : (subField.value as string | number)
                               }
+                              onValueChange={(value) => subField.onChange(value)}
                             />
                           </FormControl>
                           <FormMessage />

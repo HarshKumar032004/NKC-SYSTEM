@@ -45,9 +45,11 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { NumericInput } from '@/components/ui/numeric-input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { MultiSelect } from '@/components/ui/multi-select';
 import { PageHeader } from '@/components/ui/page-header';
+import { startRouteProgress } from '@/components/ui/route-progress';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 
@@ -102,6 +104,15 @@ const WizardStudentSchema = CreateStudentSchema.extend({
     .optional(),
   previousSchool: z.string().trim().max(255).optional(),
   address: z.string().trim().optional(),
+  discountPercent: z.preprocess(
+    (v) => {
+      if (v === null || v === undefined || v === '' || (typeof v === 'number' && Number.isNaN(v))) {
+        return 0;
+      }
+      return v;
+    },
+    z.coerce.number().min(0, 'Discount cannot be negative').max(100, 'Discount cannot exceed 100%'),
+  ),
   courseId: z.string().uuid('Please select a course'),
   sessionId: z.string().uuid('Please select an academic session'),
   batchId: z.string().uuid('Please select a batch'),
@@ -429,6 +440,7 @@ function NewStudentPageContent() {
       toast.success('Student admitted and enrolled.');
     }
 
+    startRouteProgress();
     router.push(`/students/${createdStudentId}`);
   };
 
@@ -1099,18 +1111,20 @@ function NewStudentPageContent() {
                     control={form.control}
                     name="discountPercent"
                     render={({ field }) => (
-                      <Input
+                      <NumericInput
                         id="discountPercent"
-                        type="number"
+                        allowDecimal
+                        maxDecimals={2}
                         placeholder="e.g. 10"
-                        min="0"
-                        max="100"
-                        className="numeric"
-                        value={(field.value as string | number) ?? 0}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          field.onChange(raw === '' ? 0 : Number.parseFloat(raw));
-                        }}
+                        name={field.name}
+                        ref={field.ref}
+                        onBlur={field.onBlur}
+                        value={
+                          field.value === undefined || field.value === null
+                            ? ''
+                            : (field.value as string | number)
+                        }
+                        onValueChange={(value) => field.onChange(value)}
                       />
                     )}
                   />

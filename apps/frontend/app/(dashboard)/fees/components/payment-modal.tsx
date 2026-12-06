@@ -38,6 +38,7 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
+import { NumericInput } from '@/components/ui/numeric-input';
 import { cn } from '@/lib/utils';
 
 const PAYMENT_METHODS = [
@@ -212,12 +213,12 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
                         <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm font-semibold text-muted-foreground">
                           ₹
                         </span>
-                        <Input
-                          type="number"
-                          step="0.01"
+                        <NumericInput
+                          allowDecimal
+                          maxDecimals={2}
                           readOnly
                           value={field.value}
-                          className="numeric cursor-not-allowed bg-muted pl-7 font-semibold text-foreground"
+                          className="cursor-not-allowed bg-muted pl-7 font-semibold text-foreground"
                         />
                       </div>
                     </FormControl>

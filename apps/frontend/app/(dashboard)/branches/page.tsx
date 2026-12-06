@@ -56,6 +56,7 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
+import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
 import { KpiCardSkeleton, Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
@@ -106,6 +107,7 @@ export default function BranchesPage() {
       const res = await apiClient.get<BranchRecord[]>('/branches');
       return res.data;
     },
+    enabled: Boolean(user) && isSuperAdmin,
     staleTime: 5 * 60 * 1000,
     placeholderData: keepPreviousData,
   });
@@ -688,13 +690,19 @@ export default function BranchesPage() {
                     <FormItem>
                       <FormLabel>Hostel Fee (₹/year)</FormLabel>
                       <FormControl>
-                        <Input
-                          type="number"
+                        <NumericInput
+                          allowDecimal
+                          maxDecimals={2}
                           placeholder="50000"
-                          className="numeric"
-                          {...field}
-                          value={field.value as string | number}
-                          onChange={(e) => field.onChange(Number.parseFloat(e.target.value) || 0)}
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                          value={
+                            field.value === undefined || field.value === null
+                              ? ''
+                              : (field.value as string | number)
+                          }
+                          onValueChange={(value) => field.onChange(value)}
                         />
                       </FormControl>
                       <FormMessage />
@@ -708,13 +716,19 @@ export default function BranchesPage() {
                     <FormItem>
                       <FormLabel>Mess Fee (₹/year)</FormLabel>
                       <FormControl>
-                        <Input
-                          type="number"
+                        <NumericInput
+                          allowDecimal
+                          maxDecimals={2}
                           placeholder="30000"
-                          className="numeric"
-                          {...field}
-                          value={field.value as string | number}
-                          onChange={(e) => field.onChange(Number.parseFloat(e.target.value) || 0)}
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                          value={
+                            field.value === undefined || field.value === null
+                              ? ''
+                              : (field.value as string | number)
+                          }
+                          onValueChange={(value) => field.onChange(value)}
                         />
                       </FormControl>
                       <FormMessage />
@@ -905,12 +919,19 @@ export default function BranchesPage() {
                     <FormItem>
                       <FormLabel>Hostel Fee (₹/year)</FormLabel>
                       <FormControl>
-                        <Input
-                          type="number"
-                          className="numeric"
-                          {...field}
-                          value={field.value as string | number}
-                          onChange={(e) => field.onChange(Number.parseFloat(e.target.value) || 0)}
+                        <NumericInput
+                          allowDecimal
+                          maxDecimals={2}
+                          placeholder="50000"
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                          value={
+                            field.value === undefined || field.value === null
+                              ? ''
+                              : (field.value as string | number)
+                          }
+                          onValueChange={(value) => field.onChange(value)}
                         />
                       </FormControl>
                       <FormMessage />
@@ -924,12 +945,19 @@ export default function BranchesPage() {
                     <FormItem>
                       <FormLabel>Mess Fee (₹/year)</FormLabel>
                       <FormControl>
-                        <Input
-                          type="number"
-                          className="numeric"
-                          {...field}
-                          value={field.value as string | number}
-                          onChange={(e) => field.onChange(Number.parseFloat(e.target.value) || 0)}
+                        <NumericInput
+                          allowDecimal
+                          maxDecimals={2}
+                          placeholder="30000"
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                          value={
+                            field.value === undefined || field.value === null
+                              ? ''
+                              : (field.value as string | number)
+                          }
+                          onValueChange={(value) => field.onChange(value)}
                         />
                       </FormControl>
                       <FormMessage />

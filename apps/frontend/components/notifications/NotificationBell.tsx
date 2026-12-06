@@ -16,6 +16,7 @@ import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
+import { startRouteProgress } from '@/components/ui/route-progress';
 import { useAuthStore } from '@/store/auth-store';
 import { cn } from '@/lib/utils';
 
@@ -143,6 +144,7 @@ export function NotificationBell() {
       if (actionTarget.external) {
         window.open(actionTarget.href, '_blank', 'noopener,noreferrer');
       } else {
+        startRouteProgress();
         router.push(actionTarget.href);
       }
     }

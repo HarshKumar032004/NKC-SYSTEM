@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { startRouteProgress } from '@/components/ui/route-progress';
 import { TableSkeleton } from '@/components/ui/skeleton';
 import {
   Table,
@@ -139,6 +140,7 @@ export default function RapidFireAttendancePage() {
       queryClient.invalidateQueries({ queryKey: ['attendance-records', batchId, date] });
       queryClient.invalidateQueries({ queryKey: ['attendance-rollup', activeBranchId, batchId, date] });
       queryClient.invalidateQueries({ queryKey: ['attendance-rollups-batch', activeBranchId] });
+      startRouteProgress();
       router.push('/attendance');
     },
     onError: (err: unknown) => {
@@ -308,7 +310,10 @@ export default function RapidFireAttendancePage() {
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() => router.push('/attendance')}
+              onClick={() => {
+                startRouteProgress();
+                router.push('/attendance');
+              }}
             >
               Cancel
             </Button>

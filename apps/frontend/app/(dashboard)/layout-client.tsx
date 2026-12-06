@@ -3,12 +3,15 @@
 import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import { useAuthStore } from '@/store/auth-store';
 import type { UserProfile } from '@/store/auth-store';
 import { apiClient } from '@/lib/api/client';
-import { RouteProgress } from '@/components/ui/route-progress';
+import { canAccessRoute, getDefaultRouteForRole, isStudentRole } from '@/lib/rbac';
+import { initializeSessionGuard } from '@/lib/session-guard';
+import { RouteProgress, startRouteProgress } from '@/components/ui/route-progress';
 import { cn } from '@/lib/utils';
 
 import {
@@ -23,6 +26,7 @@ import {
   GraduationCap,
   Layers,
   LayoutDashboard,
+  Loader2,
   MapPin,
   Package,
   Search,
@@ -32,6 +36,7 @@ import {
   UserPlus,
   Users,
   Wrench,
+  type LucideIcon,
 } from 'lucide-react';
 import {
   Sidebar,
@@ -71,8 +76,20 @@ import { CommandPalette } from '@/components/ui/command-palette';
 import { AccountMenu } from '@/components/shell/account-menu';
 import { ThemeToggle } from '@/components/theme/theme-toggle';
 
+interface NavItem {
+  name: string;
+  href: string;
+  icon: LucideIcon;
+  onlyWhenCannotAccess?: string;
+}
+
+interface NavGroup {
+  label: string;
+  items: NavItem[];
+}
+
 // ── Navigation groups ──────────────────────────────────────────────────────
-const NAV_GROUPS = [
+const NAV_GROUPS: readonly NavGroup[] = [
   {
     label: 'Overview',
     items: [
@@ -95,6 +112,7 @@ const NAV_GROUPS = [
     label: 'Finance',
     items: [
       { name: 'Fees & Payments', href: '/fees', icon: CreditCard },
+      { name: 'Payroll Runs', href: '/hr/payroll', icon: UserCheck, onlyWhenCannotAccess: '/hr' },
     ],
   },
   {
@@ -116,9 +134,7 @@ const NAV_GROUPS = [
   },
   {
     label: 'System',
-    items: [
-      { name: 'Settings', href: '/settings', icon: Settings },
-    ],
+    items: [{ name: 'Settings', href: '/settings', icon: Settings }],
   },
 ];
 
@@ -203,6 +219,14 @@ export default function DashboardLayout({
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const setBranchId = useAuthStore((s) => s.setBranchId);
   const logout = useAuthStore((s) => s.logout);
+  const clearAuth = useAuthStore((s) => s.clearAuth);
+
+  const [isSigningOut, setIsSigningOut] = useState(false);
+  const deniedToastPathRef = useRef<string | null>(null);
+
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const defaultHref = getDefaultRouteForRole(user?.role);
+  const isRouteAuthorized = !user?.role || canAccessRoute(user.role, pathname);
 
   const { data: branches = [] } = useQuery<{ id: string; name: string }[]>({
     queryKey: ['branches'],
@@ -210,19 +234,22 @@ export default function DashboardLayout({
       const res = await apiClient.get<{ id: string; name: string }[]>('/branches', { signal });
       return res.data;
     },
-    enabled: Boolean(user),
+    enabled: Boolean(user) && isSuperAdmin,
     staleTime: 5 * 60 * 1000,
   });
 
   useEffect(() => {
-    if (branches.length > 0 && !activeBranchId) {
+    if (isSuperAdmin && branches.length > 0 && !activeBranchId) {
       setBranchId(branches[0].id);
       router.refresh();
     }
-  }, [branches, activeBranchId, setBranchId, router]);
+  }, [isSuperAdmin, branches, activeBranchId, setBranchId, router]);
 
   useEffect(() => {
-    if (initialUser && (!useAuthStore.getState().user || useAuthStore.getState().user?.id !== initialUser.id)) {
+    if (
+      initialUser &&
+      (!useAuthStore.getState().user || useAuthStore.getState().user?.id !== initialUser.id)
+    ) {
       useAuthStore.getState().setAuth(initialUser);
     }
   }, [initialUser]);
@@ -232,10 +259,83 @@ export default function DashboardLayout({
     const expectedCookie = `activeBranchId=${encodeURIComponent(activeBranchId)}`;
     const hasCookie = document.cookie.split('; ').some((cookie) => cookie === expectedCookie);
     if (!hasCookie) {
-      document.cookie = `${expectedCookie}; Path=/; SameSite=Lax; Max-Age=2592000`;
+      document.cookie = `${expectedCookie}; Path=/; SameSite=Lax`;
       router.refresh();
     }
   }, [activeBranchId, router]);
+
+  // Enforce tab-close / browser-session logout while preserving F5 reload and multi-tab sessions
+  useEffect(() => {
+    return initializeSessionGuard({
+      enabled: Boolean(user),
+      onSessionExpired: async () => {
+        try {
+          await apiClient.post('/auth/logout');
+        } catch {
+          // Proceed cleanly even if backend cookie was already cleared
+        }
+        clearAuth();
+        if (typeof window !== 'undefined') {
+          window.location.href = '/login?reason=session_ended';
+        }
+      },
+      onRemoteLogout: () => {
+        clearAuth();
+        if (typeof window !== 'undefined') {
+          window.location.href = '/login';
+        }
+      },
+    });
+  }, [user, clearAuth]);
+
+  // Surface unauthorized middleware redirect toast once and clean URL query parameter
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('unauthorized') === '1') {
+      toast.error('You do not have permission to view that page.');
+      params.delete('unauthorized');
+      const nextSearch = params.toString();
+      router.replace(nextSearch ? `${pathname}?${nextSearch}` : pathname);
+    }
+  }, [pathname, router]);
+
+  // Client-side SPA route guard for restricted routes or portal-ineligible roles
+  useEffect(() => {
+    if (!user?.role) return;
+
+    if (isStudentRole(user.role)) {
+      clearAuth();
+      if (typeof window !== 'undefined') {
+        window.location.href = '/login?error=portal_restricted';
+      }
+      return;
+    }
+
+    if (!canAccessRoute(user.role, pathname)) {
+      if (deniedToastPathRef.current !== pathname) {
+        deniedToastPathRef.current = pathname;
+        toast.error('You do not have permission to view that page.');
+      }
+      startRouteProgress();
+      router.replace(defaultHref);
+    } else {
+      deniedToastPathRef.current = null;
+    }
+  }, [user?.role, pathname, defaultHref, router, clearAuth]);
+
+  const visibleNavGroups = useMemo(() => {
+    return NAV_GROUPS.map((group) => ({
+      ...group,
+      items: group.items.filter((item) => {
+        if (!canAccessRoute(user?.role, item.href)) return false;
+        if (item.onlyWhenCannotAccess && canAccessRoute(user?.role, item.onlyWhenCannotAccess)) {
+          return false;
+        }
+        return true;
+      }),
+    })).filter((group) => group.items.length > 0);
+  }, [user?.role]);
 
   const handleBranchChange = (branchId: string) => {
     setBranchId(branchId);
@@ -244,18 +344,16 @@ export default function DashboardLayout({
 
   const handleLogout = async (e?: React.MouseEvent) => {
     e?.preventDefault();
-    try {
-      await apiClient.post('/auth/logout');
-    } catch {
-      /* silent */
-    }
+    if (isSigningOut) return;
+    setIsSigningOut(true);
     await logout();
-    if (typeof window !== 'undefined') window.location.href = '/login';
   };
 
   const parent = getParentLabel(pathname);
   const pageLabel = getPageLabel(pathname);
-  const activeBranchName = branches.find((b) => b.id === activeBranchId)?.name;
+  const activeBranchName = isSuperAdmin
+    ? branches.find((b) => b.id === activeBranchId)?.name ?? user?.branchName ?? 'Select branch'
+    : user?.branchName ?? 'Assigned branch';
 
   return (
     <>
@@ -271,7 +369,7 @@ export default function DashboardLayout({
             {/* Brand Header */}
             <SidebarHeader className="border-b border-sidebar-border px-3 py-3 group-data-[collapsible=icon]:px-2">
               <Link
-                href="/"
+                href={defaultHref}
                 className="flex min-h-9 items-center gap-2.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:justify-center"
               >
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-sidebar-primary/30 bg-sidebar-primary/15 text-sidebar-primary shadow-xs">
@@ -288,10 +386,10 @@ export default function DashboardLayout({
               </Link>
             </SidebarHeader>
 
-            {/* Navigation */}
+            {/* Role-Filtered Navigation */}
             <SidebarContent className="px-2 py-3 pb-20">
               <nav aria-label="Primary navigation">
-                {NAV_GROUPS.map((group) => (
+                {visibleNavGroups.map((group) => (
                   <SidebarGroup key={group.label} className="mb-2 px-1 py-1">
                     <SidebarGroupLabel className="mb-1 h-6 px-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-sidebar-foreground/45">
                       {group.label}
@@ -318,7 +416,7 @@ export default function DashboardLayout({
                                         'border-l-2 border-sidebar-primary bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-xs',
                                         'group-data-[collapsible=icon]:border-l-0 group-data-[collapsible=icon]:bg-sidebar-primary/15 group-data-[collapsible=icon]:text-sidebar-primary',
                                       ].join(' ')
-                                    : 'text-sidebar-foreground/75 hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground'
+                                    : 'text-sidebar-foreground/75 hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground',
                                 )}
                               >
                                 <Link
@@ -331,7 +429,7 @@ export default function DashboardLayout({
                                       'h-4 w-4 shrink-0 transition-colors',
                                       isActive
                                         ? 'text-sidebar-primary'
-                                        : 'text-sidebar-foreground/60 group-hover/nav:text-sidebar-accent-foreground'
+                                        : 'text-sidebar-foreground/60 group-hover/nav:text-sidebar-accent-foreground',
                                     )}
                                     aria-hidden="true"
                                   />
@@ -353,9 +451,12 @@ export default function DashboardLayout({
             {/* User Profile / Logout Footer */}
             <SidebarFooter className="border-t border-sidebar-border p-3 group-data-[collapsible=icon]:p-2">
               <AccountMenu
+                name={user?.name}
                 email={user?.email}
                 role={user?.role}
+                designation={user?.designation}
                 onLogout={handleLogout}
+                isSigningOut={isSigningOut}
                 tone="sidebar"
               />
             </SidebarFooter>
@@ -384,13 +485,13 @@ export default function DashboardLayout({
                       <BreadcrumbList>
                         <BreadcrumbItem>
                           <BreadcrumbLink
-                            href="/"
+                            href={defaultHref}
                             className="text-muted-foreground hover:text-foreground"
                           >
                             Home
                           </BreadcrumbLink>
                         </BreadcrumbItem>
-                        {parent && (
+                        {parent && canAccessRoute(user?.role, parent.href) && (
                           <>
                             <BreadcrumbSeparator />
                             <BreadcrumbItem>
@@ -449,16 +550,16 @@ export default function DashboardLayout({
                     <Search className="h-4 w-4" aria-hidden="true" />
                   </button>
 
-                  {/* Branch Switcher (SUPER_ADMIN) */}
-                  {user?.role === 'SUPER_ADMIN' && (
+                  {/* Interactive Branch Switcher for SUPER_ADMIN, read-only branch badge for branch staff */}
+                  {isSuperAdmin ? (
                     <DropdownMenu>
                       <DropdownMenuTrigger
                         className="flex min-h-9 items-center gap-1.5 rounded-lg border border-border/80 bg-card px-2.5 text-sm text-foreground shadow-xs transition-[background-color,border-color,color] duration-150 hover:border-border-strong hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        aria-label={`Switch branch. Current branch: ${activeBranchName ?? 'Not selected'}`}
+                        aria-label={`Switch branch. Current branch: ${activeBranchName}`}
                       >
                         <MapPin className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
                         <span className="hidden max-w-[130px] truncate text-xs font-medium sm:inline">
-                          {activeBranchName ?? 'Select branch'}
+                          {activeBranchName}
                         </span>
                         <ChevronDown
                           className="ml-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground"
@@ -484,6 +585,18 @@ export default function DashboardLayout({
                         </DropdownMenuRadioGroup>
                       </DropdownMenuContent>
                     </DropdownMenu>
+                  ) : (
+                    user && (
+                      <div
+                        className="flex min-h-9 items-center gap-1.5 rounded-lg border border-border/80 bg-muted/40 px-2.5 text-xs font-medium text-foreground"
+                        title={`Assigned branch: ${activeBranchName}`}
+                      >
+                        <MapPin className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+                        <span className="hidden max-w-[140px] truncate sm:inline">
+                          {activeBranchName}
+                        </span>
+                      </div>
+                    )
                   )}
 
                   {/* Theme Toggle */}
@@ -494,9 +607,12 @@ export default function DashboardLayout({
 
                   {/* User Avatar Menu */}
                   <AccountMenu
+                    name={user?.name}
                     email={user?.email}
                     role={user?.role}
+                    designation={user?.designation}
                     onLogout={handleLogout}
+                    isSigningOut={isSigningOut}
                     compact
                     tone="header"
                   />
@@ -508,7 +624,20 @@ export default function DashboardLayout({
                 className="min-w-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6 lg:px-8 lg:py-8"
                 tabIndex={-1}
               >
-                <div className="mx-auto w-full max-w-[1600px]">{children}</div>
+                <div className="mx-auto w-full max-w-[1600px]">
+                  {isRouteAuthorized ? (
+                    children
+                  ) : (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="flex min-h-[240px] items-center justify-center gap-2 text-sm text-muted-foreground"
+                    >
+                      <Loader2 className="h-4 w-4 animate-spin text-primary" aria-hidden="true" />
+                      <span>Redirecting to your workspace…</span>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </SidebarInset>

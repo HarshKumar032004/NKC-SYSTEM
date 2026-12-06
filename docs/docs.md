@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-05
+> Last verified against codebase: 2026-12-06
 > Update this file when: a new page is added, an endpoint is added/changed, or a business rule changes.
 
 # NKC IMS — Frontend & Backend Reference
@@ -13,7 +13,9 @@ All authenticated pages live under `apps/frontend/app/(dashboard)/`. The shared 
 
 **Global data flow pattern:**
 
-- API calls go through `lib/api/client.ts` (Axios) — always use this, not raw fetch.
+- API calls go through `lib/api/client.ts` (Axios) — always use this, not raw fetch. Errors are normalized cleanly via `lib/api-error.ts` (`getApiErrorMessage`, `extractApiFieldErrors`) surfacing structured `{ statusCode, error, message, fieldErrors? }` responses into Sonner toasts without raw status codes.
+- Auth tokens are held in HttpOnly browser-session cookies (omitting `maxAge`/`expires`), coordinated across tabs by `lib/session-guard.ts` (`sessionStorage` tab ID + `localStorage` heartbeat + `BroadcastChannel('nkc_session_sync')`) so refreshes and sibling tabs remain authenticated while reopening after all browser tabs closed invokes `POST /auth/logout` cleanly.
+- Numeric form fields use `<NumericInput />` (`components/ui/numeric-input.tsx`, text input with `inputMode="decimal" | "numeric"`) everywhere — `<Input type="number">` is eliminated across the frontend.
 - Auth token automatically attached via request interceptor.
 - For `SUPER_ADMIN`, `x-branch-id` header is automatically attached across all HTTP requests (GET, POST, PUT, PATCH, DELETE) when `activeBranchId` is set.
 - On 401: interceptor calls `POST /auth/refresh`, updates Zustand store, retries original request.
@@ -44,7 +46,7 @@ Standard email-submission / token-consumption pages. Call `POST /auth/forgot-pas
 
 ### `(dashboard)/layout.tsx` & `layout-client.tsx` — Sidebar Shell
 
-**Branch switcher:** `GET /branches` via React Query (`staleTime: 5m`); sets first branch if `activeBranchId` is null. Changing branch calls `setBranchId()` → React Query clears and refetches branch-scoped queries. Includes `<RouteProgress />` top transition indicator and App Router `loading.tsx` route skeletons across dashboard sections.  
+**Branch switcher & Role Shell:** `GET /branches` via React Query (`staleTime: 5m`, enabled only for `SUPER_ADMIN`); non-`SUPER_ADMIN` staff see a locked read-only branch pill (`user.branchName`). Navigation groups, Command Palette (`⌘K`) items, and fail-closed client/middleware route guards follow `lib/rbac.ts` (`canAccessRoute`, `getDefaultRouteForRole`, excluding `STUDENT`). Changing branch for `SUPER_ADMIN` calls `setBranchId()` → React Query clears and refetches branch-scoped queries. Includes `<RouteProgress />` (with `startRouteProgress()` triggered on `<a>` clicks, `popstate`, and programmatic `router.push` calls), App Router `loading.tsx` skeletons across 19 dashboard routes, and `<AccountMenu />` with a `Signing out…` transition state calling `POST /auth/logout` once cleanly.  
 **Sidebar nav groups:** Overview (Dashboard, Reports) / Academics (Admissions, Students, Attendance, Exams, Batches, Academic Sessions) / Finance (Fees) / Operations (Timetable, Rooms, Inventory, Branches) / Human Resources (Staff, HR, Maintenance) / System (Settings).  
 **Logout:** `POST /auth/logout` → clear Zustand → `window.location.href = '/login'`.
 
@@ -167,8 +169,8 @@ Standard CRUD / analytics pages (`batches` includes Course & Academic Session fi
 5. Device fingerprint: `device:<userId>` Redis key — if IP+UA changed → `alertsService.sendSecurityAlert()` async
 6. SUPER_ADMIN: additional security alert email on every login
 7. If `user.role.name === 'SUPER_ADMIN'` AND `user.mfaEnabled === true` AND `user.mfaSecret` set → generate random `mfaChallengeToken`, store `mfa_challenge:<token> → userId` in Redis (TTL 300s), return `{ mfa_required: true, mfaChallengeToken }` (no tokens issued; `last_login_at` remains unchanged). All non-`SUPER_ADMIN` roles (or SuperAdmins with `mfaEnabled === false`) bypass MFA on login and receive tokens directly. Otherwise, atomically update `users.last_login_at = now()`.
-8. `generateTokens()` → mint `accessToken` + `refreshToken` (both with `jti`), set HttpOnly cookies (`accessToken` 15m, `refreshToken` 7d, `maxAge` in seconds, sameSite: lax, secure in prod)  
-   **Response:** `{ user: { id, email, role, branchId } }` OR `{ mfa_required: true, mfaChallengeToken }`
+8. `generateTokens()` → mint `accessToken` + `refreshToken` (both with `jti`), set HttpOnly **session cookies** (omitting `maxAge`/`expires` so cookies clear on browser exit, `sameSite: lax`, `secure` in prod; `refresh` validates `role !== 'STUDENT'` with `403 Forbidden`)
+   **Response:** `{ user: { id, email, name, phone, designation, role, branchId, branchName } }` OR `{ mfa_required: true, mfaChallengeToken }`
    **DB:** `users`, `roles`
 
 ### Auth — `POST /auth/refresh`
@@ -520,7 +522,7 @@ No policy check. SUPER_ADMIN: all branches. Others: only their own branch. Cache
 
 ### Branches — `POST`, `GET /:id`, `PATCH /:id`, `DELETE /:id`
 
-Standard CRUD with strict trimmed string validation. Creation/mutation requires `Manage` on `Branch`; `POST /branches` transactionally auto-provisions the default `'2026-27'` (`isCurrent: true`) `AcademicSession` for the new branch.
+Standard CRUD with strict trimmed string validation. Creation/mutation requires `Manage` on `Branch`; `POST /branches` checks case-insensitive duplicate `code`/`name` (`409 ConflictException`), binds global bypass RLS via `async () => await ...` inside `tenantAls.run`, sets `SET LOCAL app.current_branch_id = <newBranchId>` inside the transaction, and auto-provisions the default `'2026-27'` (`isCurrent: true`) `AcademicSession` for the new branch.
 
 ---
 
@@ -570,10 +572,12 @@ Sets `status: RESOLVED`, `resolvedAt: now()`, creates audit log.
 
 ---
 
-### Users — `GET /users`, `GET /users/roles`, `POST /users`, `PATCH /users/:id/status`
+### Users — `GET /users`, `GET /users/roles`, `POST /users`, `PATCH /users/:id`, `PATCH /users/:id/status`
 
-Standard user management. Create forces `branchId = req.user.branchId`. Toggle active status.
-`GET /users/roles` is decorated with `@AllowGlobalBranchAccess()`, permitting `SUPER_ADMIN` to query all system roles without specifying an active branch (`bypassRls: true`). Non-SuperAdmin staff requesting this endpoint remain strictly bound to their assigned branch (`bypassRls: false`).
+Staff directory and management (`name`, `phone`, `designation`, `email`, `roleName`, mandatory `branchId` for non-`SUPER_ADMIN`).
+- `GET /users` filters out legacy `STUDENT` accounts; `SUPER_ADMIN` may pass `?allBranches=true` (`?allBranches=true` returns resolved branch summaries across campuses).
+- `GET /users/roles` is decorated with `@AllowGlobalBranchAccess()`, permitting `SUPER_ADMIN` to query staff roles (`STUDENT` excluded) without specifying an active branch (`bypassRls: true`), while non-`SUPER_ADMIN` callers stay bound to their assigned branch (`bypassRls: false`).
+- `POST /users` and `PATCH /users/:id` are decorated with `@AllowTargetBranchOverride()` so `SUPER_ADMIN` can assign or reassign staff across branches cleanly, whereas `BRANCH_ADMIN` is restricted to their own branch, cannot assign `SUPER_ADMIN` or `STUDENT`, and cannot alter their own role or deactivate themselves (`toggleStatus` / `update`). Duplicate email conflicts return explicit `409 ConflictException`.
 
 ---
 
@@ -774,7 +778,7 @@ The backend exposes dual-path health endpoints accessible at both root (`/health
   - Response headers (`x-request-id`).
   - AsyncLocalStorage tenant context (`tenantAls.getStore()?.requestId`).
   - Structured application logs (`[${request.id}]`).
-  - Global error responses via `AllExceptionsFilter` (`{ statusCode, message, error, timestamp, path, requestId }`).
+  - Global error responses via `AllExceptionsFilter` and `ZodValidationPipe` (`{ statusCode, message, error, fieldErrors?, timestamp, path, requestId }`), mapping Prisma `P2002` (unique constraint with field targets), `P2003` (foreign key), `P2025` (not found), PostgreSQL `42501` RLS violations (`403 Forbidden`), and DTO/`ValidationPipe` errors into crisp user-facing messages and structured per-field errors.
 
 ### Graceful Shutdown
 - NestJS shutdown hooks (`app.enableShutdownHooks()`) handle `SIGTERM` / `SIGINT`:

@@ -47,6 +47,7 @@ import {
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
 import {
   Select,
@@ -169,8 +170,8 @@ export default function TeacherProfilePage({
     phone: '',
     address: '',
     specialization: '',
-    baseSalary: 0,
-    hourlyRate: 0,
+    baseSalary: '',
+    hourlyRate: '',
   });
 
   const {
@@ -275,8 +276,8 @@ export default function TeacherProfilePage({
       phone: teacher.phone ?? '',
       address: teacher.address ?? '',
       specialization: teacher.specialization ?? '',
-      baseSalary: Number((teacher.baseSalary / 100).toFixed(2)),
-      hourlyRate: Number((teacher.hourlyRate / 100).toFixed(2)),
+      baseSalary: (teacher.baseSalary / 100).toFixed(2),
+      hourlyRate: (teacher.hourlyRate / 100).toFixed(2),
     });
     setIsEditOpen(true);
   };
@@ -868,18 +869,18 @@ export default function TeacherProfilePage({
                   <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
                     ₹
                   </span>
-                  <Input
+                  <NumericInput
                     id="edit-teacher-salary"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    className="numeric pl-7"
+                    allowDecimal
+                    maxDecimals={2}
+                    placeholder="0.00"
+                    className="pl-7"
                     disabled={updateTeacherMutation.isPending}
                     value={editForm.baseSalary}
-                    onChange={(e) =>
+                    onValueChange={(value) =>
                       setEditForm((prev) => ({
                         ...prev,
-                        baseSalary: Number(e.target.value),
+                        baseSalary: value,
                       }))
                     }
                   />
@@ -891,18 +892,18 @@ export default function TeacherProfilePage({
                   <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
                     ₹
                   </span>
-                  <Input
+                  <NumericInput
                     id="edit-teacher-rate"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    className="numeric pl-7"
+                    allowDecimal
+                    maxDecimals={2}
+                    placeholder="0.00"
+                    className="pl-7"
                     disabled={updateTeacherMutation.isPending}
                     value={editForm.hourlyRate}
-                    onChange={(e) =>
+                    onValueChange={(value) =>
                       setEditForm((prev) => ({
                         ...prev,
-                        hourlyRate: Number(e.target.value),
+                        hourlyRate: value,
                       }))
                     }
                   />

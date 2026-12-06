@@ -53,6 +53,7 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
+import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
 import {
   Select,
@@ -950,13 +951,16 @@ export default function FeesGlobalLedgerPage() {
                                       <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
                                         ₹
                                       </span>
-                                      <Input
-                                        type="number"
-                                        min="1"
-                                        step="0.01"
+                                      <NumericInput
+                                        allowDecimal
+                                        maxDecimals={2}
                                         placeholder="45000"
-                                        className="numeric pl-7"
-                                        {...field}
+                                        className="pl-7"
+                                        name={field.name}
+                                        ref={field.ref}
+                                        onBlur={field.onBlur}
+                                        value={field.value}
+                                        onValueChange={field.onChange}
                                       />
                                     </div>
                                   </FormControl>

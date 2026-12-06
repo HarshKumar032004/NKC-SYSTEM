@@ -49,6 +49,7 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
+import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
 import { KpiCardSkeleton, Skeleton } from '@/components/ui/skeleton';
 
@@ -60,12 +61,16 @@ interface RoomRecord {
 
 const roomSchema = z.object({
   name: z.string().trim().min(1, 'Room name is required'),
-  capacity: z
-    .number({ message: 'Seating capacity is required' })
-    .int('Seating capacity must be a whole number')
-    .min(1, 'Capacity must be greater than 0'),
+  capacity: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? undefined : v),
+    z.coerce
+      .number({ message: 'Seating capacity is required' })
+      .int('Seating capacity must be a whole number')
+      .min(1, 'Capacity must be greater than 0'),
+  ),
 });
 
+type RoomFormInput = z.input<typeof roomSchema>;
 type RoomFormValues = z.infer<typeof roomSchema>;
 
 function inferRoomTier(capacity: number) {
@@ -138,7 +143,7 @@ export default function RoomsPage() {
     },
   });
 
-  const createForm = useForm<RoomFormValues>({
+  const createForm = useForm<RoomFormInput, unknown, RoomFormValues>({
     resolver: zodResolver(roomSchema),
     defaultValues: {
       name: '',
@@ -146,7 +151,7 @@ export default function RoomsPage() {
     },
   });
 
-  const editForm = useForm<RoomFormValues>({
+  const editForm = useForm<RoomFormInput, unknown, RoomFormValues>({
     resolver: zodResolver(roomSchema),
     defaultValues: {
       name: '',
@@ -456,12 +461,18 @@ export default function RoomsPage() {
                       Seating Capacity <span className="text-destructive">*</span>
                     </FormLabel>
                     <FormControl>
-                      <Input
-                        type="number"
-                        min={1}
-                        className="numeric"
-                        {...field}
-                        onChange={(e) => field.onChange(Number.parseInt(e.target.value, 10) || 0)}
+                      <NumericInput
+                        allowDecimal={false}
+                        placeholder="30"
+                        name={field.name}
+                        ref={field.ref}
+                        onBlur={field.onBlur}
+                        value={
+                          field.value === undefined || field.value === null
+                            ? ''
+                            : (field.value as string | number)
+                        }
+                        onValueChange={(value) => field.onChange(value)}
                       />
                     </FormControl>
                     <FormMessage />
@@ -520,12 +531,18 @@ export default function RoomsPage() {
                       Seating Capacity <span className="text-destructive">*</span>
                     </FormLabel>
                     <FormControl>
-                      <Input
-                        type="number"
-                        min={1}
-                        className="numeric"
-                        {...field}
-                        onChange={(e) => field.onChange(Number.parseInt(e.target.value, 10) || 0)}
+                      <NumericInput
+                        allowDecimal={false}
+                        placeholder="30"
+                        name={field.name}
+                        ref={field.ref}
+                        onBlur={field.onBlur}
+                        value={
+                          field.value === undefined || field.value === null
+                            ? ''
+                            : (field.value as string | number)
+                        }
+                        onValueChange={(value) => field.onChange(value)}
                       />
                     </FormControl>
                     <FormMessage />

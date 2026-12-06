@@ -2,18 +2,23 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { apiClient } from '@/lib/api/client';
 import { getQueryClient } from '@/lib/query-client';
+import { clearTabSessionActive } from '@/lib/session-guard';
 
 export interface UserProfile {
   id: string;
   email: string;
+  name?: string | null;
+  phone?: string | null;
+  designation?: string | null;
   role: string;
   branchId: string;
+  branchName?: string | null;
 }
 
 interface AuthState {
   user: UserProfile | null;
   activeBranchId: string | null;
-  
+
   // Actions
   setAuth: (user: UserProfile) => void;
   syncRefreshedUser: (user: UserProfile) => void;
@@ -25,7 +30,8 @@ interface AuthState {
 function syncActiveBranchCookie(branchId: string | null) {
   if (typeof document === 'undefined') return;
   if (branchId) {
-    document.cookie = `activeBranchId=${encodeURIComponent(branchId)}; Path=/; SameSite=Lax; Max-Age=2592000`;
+    // Emit as an HTTP session cookie so ending the browser session clears branch state too
+    document.cookie = `activeBranchId=${encodeURIComponent(branchId)}; Path=/; SameSite=Lax`;
   } else {
     document.cookie = 'activeBranchId=; Path=/; SameSite=Lax; Max-Age=0';
   }
@@ -65,6 +71,7 @@ export const useAuthStore = create<AuthState>()(
         }
       },
       clearAuth: () => {
+        clearTabSessionActive(false);
         syncActiveBranchCookie(null);
         set({ user: null, activeBranchId: null });
         if (typeof window !== 'undefined') {
@@ -83,6 +90,7 @@ export const useAuthStore = create<AuthState>()(
         } catch (error) {
           console.warn('Logout API call failed:', error);
         } finally {
+          clearTabSessionActive(true);
           syncActiveBranchCookie(null);
           set({ user: null, activeBranchId: null });
           if (typeof window !== 'undefined') {
@@ -90,7 +98,9 @@ export const useAuthStore = create<AuthState>()(
               const qc = getQueryClient();
               qc.cancelQueries();
               qc.clear();
-            } catch { /* silent */ }
+            } catch {
+              /* silent */
+            }
             window.location.href = '/login';
           }
         }
@@ -101,6 +111,6 @@ export const useAuthStore = create<AuthState>()(
       onRehydrateStorage: () => (state) => {
         syncActiveBranchCookie(state?.activeBranchId ?? null);
       },
-    }
-  )
+    },
+  ),
 );

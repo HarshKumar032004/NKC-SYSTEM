@@ -40,6 +40,7 @@ import {
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
 import {
   isStrongPassword,
@@ -87,8 +88,8 @@ const DEFAULT_FORM_DATA = {
   email: '',
   password: '',
   specialization: '',
-  baseSalary: 0,
-  hourlyRate: 0,
+  baseSalary: '',
+  hourlyRate: '',
 };
 
 function getInitials(name: string): string {
@@ -136,7 +137,17 @@ export default function TeacherDirectoryPage() {
   });
 
   const createMutation = useMutation({
-    mutationFn: async (data: typeof formData) => {
+    mutationFn: async (data: {
+      name: string;
+      phone: string;
+      address: string;
+      createAccount: boolean;
+      email: string;
+      password: string;
+      specialization: string;
+      baseSalary: number;
+      hourlyRate: number;
+    }) => {
       return apiClient.post('/hr/teachers', data);
     },
     onSuccess: () => {
@@ -361,16 +372,14 @@ export default function TeacherDirectoryPage() {
                           <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
                             ₹
                           </span>
-                          <Input
+                          <NumericInput
                             id="teacher-salary"
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            className="numeric bg-card pl-7"
-                            value={formData.baseSalary === 0 ? '' : formData.baseSalary}
-                            onChange={(e) =>
-                              setFormData({ ...formData, baseSalary: Number(e.target.value) })
-                            }
+                            allowDecimal
+                            maxDecimals={2}
+                            placeholder="0"
+                            className="bg-card pl-7"
+                            value={formData.baseSalary}
+                            onValueChange={(value) => setFormData({ ...formData, baseSalary: value })}
                           />
                         </div>
                       </div>
@@ -380,16 +389,14 @@ export default function TeacherDirectoryPage() {
                           <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
                             ₹
                           </span>
-                          <Input
+                          <NumericInput
                             id="teacher-hourly"
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            className="numeric bg-card pl-7"
-                            value={formData.hourlyRate === 0 ? '' : formData.hourlyRate}
-                            onChange={(e) =>
-                              setFormData({ ...formData, hourlyRate: Number(e.target.value) })
-                            }
+                            allowDecimal
+                            maxDecimals={2}
+                            placeholder="0"
+                            className="bg-card pl-7"
+                            value={formData.hourlyRate}
+                            onValueChange={(value) => setFormData({ ...formData, hourlyRate: value })}
                           />
                         </div>
                       </div>

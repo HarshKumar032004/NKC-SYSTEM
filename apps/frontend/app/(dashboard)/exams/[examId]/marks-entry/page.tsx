@@ -27,8 +27,9 @@ import {
 } from '@/components/ui/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
-import { Input } from '@/components/ui/input';
+import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
+import { startRouteProgress } from '@/components/ui/route-progress';
 import { TableSkeleton } from '@/components/ui/skeleton';
 import {
   Table,
@@ -187,18 +188,17 @@ export default function MarksEntryPage() {
 
           return (
             <div className="flex items-center gap-1.5">
-              <Input
-                type="number"
+              <NumericInput
+                allowDecimal
+                maxDecimals={2}
                 value={val}
-                onChange={(e) => handleMarkChange(row.original.studentId, sub.id, e.target.value)}
+                onValueChange={(value) => handleMarkChange(row.original.studentId, sub.id, value)}
                 aria-invalid={isInvalid}
                 className={cn(
-                  'numeric h-8 w-24 bg-background text-center',
+                  'h-8 w-24 bg-background text-center',
                   isInvalid &&
                     'border-destructive bg-destructive-subtle/40 text-destructive focus-visible:border-destructive',
                 )}
-                max={sub.maxMarks}
-                min={0}
                 aria-label={`Marks for ${row.original.student.firstName} in ${sub.name}`}
               />
             </div>
@@ -254,6 +254,7 @@ export default function MarksEntryPage() {
     },
     onSuccess: () => {
       toast.success('Marks saved.');
+      startRouteProgress();
       router.push('/exams');
     },
     onError: (err: unknown) => {
@@ -300,7 +301,10 @@ export default function MarksEntryPage() {
         <Button
           variant="outline"
           size="sm"
-          onClick={() => router.push('/exams')}
+          onClick={() => {
+            startRouteProgress();
+            router.push('/exams');
+          }}
           aria-label="Go back to exams list"
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />

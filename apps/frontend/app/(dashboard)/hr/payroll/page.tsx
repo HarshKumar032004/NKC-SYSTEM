@@ -44,8 +44,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
 import {
   Select,
@@ -106,7 +106,8 @@ export default function PayrollProcessingPage() {
     userRole === 'SUPER_ADMIN' ||
     userRole === 'BRANCH_ADMIN' ||
     userRole === 'HR_ADMIN' ||
-    userRole === 'BRANCH_MANAGER';
+    userRole === 'BRANCH_MANAGER' ||
+    userRole === 'ACCOUNTANT';
 
   const queryClient = useQueryClient();
   const currentYear = new Date().getFullYear();
@@ -233,7 +234,7 @@ export default function PayrollProcessingPage() {
           <EmptyState
             type="permission"
             title="Restricted Payroll Access"
-            description="Only branch administrators and HR managers can inspect or process payroll."
+            description="Only branch administrators, accountants, and HR managers can inspect or process payroll."
             action={{ label: 'Return to Faculty Directory', href: '/hr' }}
           />
         </CardContent>
@@ -632,14 +633,14 @@ export default function PayrollProcessingPage() {
                     <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-emerald-700 dark:text-emerald-400">
                       +₹
                     </span>
-                    <Input
+                    <NumericInput
                       id="payroll-bonus"
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      className="numeric pl-9"
+                      allowDecimal
+                      maxDecimals={2}
+                      placeholder="0.00"
+                      className="pl-9"
                       value={bonusInput}
-                      onChange={(e) => setBonusInput(e.target.value)}
+                      onValueChange={setBonusInput}
                     />
                   </div>
                 </div>
@@ -650,14 +651,14 @@ export default function PayrollProcessingPage() {
                     <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-rose-700 dark:text-rose-400">
                       −₹
                     </span>
-                    <Input
+                    <NumericInput
                       id="payroll-deductions"
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      className="numeric pl-9"
+                      allowDecimal
+                      maxDecimals={2}
+                      placeholder="0.00"
+                      className="pl-9"
                       value={deductionsInput}
-                      onChange={(e) => setDeductionsInput(e.target.value)}
+                      onValueChange={setDeductionsInput}
                     />
                   </div>
                 </div>

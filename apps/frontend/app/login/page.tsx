@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { AlertCircle, Eye, EyeOff, Lock, Mail } from 'lucide-react';
@@ -9,8 +9,11 @@ import { AuthShell } from '@/components/auth/auth-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { startRouteProgress } from '@/components/ui/route-progress';
 import { apiClient } from '@/lib/api/client';
-import { useAuthStore } from '@/store/auth-store';
+import { getDefaultRouteForRole, isStudentRole } from '@/lib/rbac';
+import { markTabSessionActive } from '@/lib/session-guard';
+import { useAuthStore, type UserProfile } from '@/store/auth-store';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -22,6 +25,18 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string }>({});
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const urlError = params.get('error');
+    const reason = params.get('reason');
+    if (urlError === 'portal_restricted') {
+      setError('Student accounts cannot access the staff ERP portal. Please sign in with a staff account.');
+    } else if (reason === 'session_ended') {
+      setError('Your previous browser session ended. Sign in again to continue.');
+    }
+  }, []);
 
   const validateForm = () => {
     const nextErrors: { email?: string; password?: string } = {};
@@ -40,26 +55,40 @@ export default function LoginPage() {
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!validateForm()) return;
+    if (loading || !validateForm()) return;
 
     setLoading(true);
     try {
       setError('');
-      const response = await apiClient.post('/auth/login', {
+      const response = await apiClient.post<{
+        user?: UserProfile;
+        mfa_required?: boolean;
+        mfaChallengeToken?: string;
+      }>('/auth/login', {
         email: email.trim(),
         password,
       });
 
       if (response.data.user) {
+        if (isStudentRole(response.data.user.role)) {
+          setError('Student accounts cannot access the staff ERP portal.');
+          setLoading(false);
+          return;
+        }
+        markTabSessionActive();
         useAuthStore.getState().setAuth(response.data.user);
-        router.push('/');
+        startRouteProgress();
+        router.push(getDefaultRouteForRole(response.data.user.role));
         router.refresh();
-      } else if (response.data.mfa_required) {
+      } else if (response.data.mfa_required && response.data.mfaChallengeToken) {
+        startRouteProgress();
         router.push(`/login/mfa?challenge=${encodeURIComponent(response.data.mfaChallengeToken)}`);
+      } else {
+        setError('Unexpected response from server. Please try again.');
+        setLoading(false);
       }
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, 'Invalid credentials. Please check your email and password.'));
-    } finally {
       setLoading(false);
     }
   };

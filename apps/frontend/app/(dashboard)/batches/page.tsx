@@ -52,6 +52,7 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
+import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
 import {
   Select,
@@ -96,10 +97,13 @@ interface CourseRecord {
 const batchSchema = z
   .object({
     name: z.string().trim().min(2, 'Batch name must be at least 2 characters'),
-    capacity: z
-      .number({ message: 'Capacity must be a valid number' })
-      .int('Capacity must be a whole number')
-      .min(1, 'Capacity must be at least 1'),
+    capacity: z.preprocess(
+      (v) => (v === '' || v === null || v === undefined ? undefined : v),
+      z.coerce
+        .number({ message: 'Capacity is required' })
+        .int('Capacity must be a whole number')
+        .min(1, 'Capacity must be at least 1'),
+    ),
     courseId: z.string().uuid('Course is required'),
     sessionId: z.string().uuid('Academic session is required'),
     startDate: z.string().min(1, 'Start date is required'),
@@ -116,6 +120,7 @@ const batchSchema = z
     },
   );
 
+type BatchFormInput = z.input<typeof batchSchema>;
 type BatchFormValues = z.infer<typeof batchSchema>;
 
 function formatDateBadge(value?: string | null): string {
@@ -238,7 +243,7 @@ export default function BatchesPage() {
     },
   });
 
-  const createForm = useForm<BatchFormValues>({
+  const createForm = useForm<BatchFormInput, unknown, BatchFormValues>({
     resolver: zodResolver(batchSchema),
     defaultValues: {
       name: '',
@@ -252,7 +257,7 @@ export default function BatchesPage() {
     },
   });
 
-  const editForm = useForm<BatchFormValues>({
+  const editForm = useForm<BatchFormInput, unknown, BatchFormValues>({
     resolver: zodResolver(batchSchema),
     defaultValues: {
       name: '',
@@ -660,12 +665,18 @@ export default function BatchesPage() {
                       Capacity <span className="text-destructive">*</span>
                     </FormLabel>
                     <FormControl>
-                      <Input
-                        type="number"
-                        min={1}
-                        className="numeric"
-                        {...field}
-                        onChange={(e) => field.onChange(Number.parseInt(e.target.value, 10) || 0)}
+                      <NumericInput
+                        allowDecimal={false}
+                        placeholder="60"
+                        name={field.name}
+                        ref={field.ref}
+                        onBlur={field.onBlur}
+                        value={
+                          field.value === undefined || field.value === null
+                            ? ''
+                            : (field.value as string | number)
+                        }
+                        onValueChange={(value) => field.onChange(value)}
                       />
                     </FormControl>
                     <FormMessage />
@@ -811,12 +822,18 @@ export default function BatchesPage() {
                       Capacity <span className="text-destructive">*</span>
                     </FormLabel>
                     <FormControl>
-                      <Input
-                        type="number"
-                        min={1}
-                        className="numeric"
-                        {...field}
-                        onChange={(e) => field.onChange(Number.parseInt(e.target.value, 10) || 0)}
+                      <NumericInput
+                        allowDecimal={false}
+                        placeholder="60"
+                        name={field.name}
+                        ref={field.ref}
+                        onBlur={field.onBlur}
+                        value={
+                          field.value === undefined || field.value === null
+                            ? ''
+                            : (field.value as string | number)
+                        }
+                        onValueChange={(value) => field.onChange(value)}
                       />
                     </FormControl>
                     <FormMessage />

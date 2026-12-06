@@ -9,8 +9,11 @@ import { AuthShell } from '@/components/auth/auth-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { startRouteProgress } from '@/components/ui/route-progress';
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
+import { getDefaultRouteForRole, isStudentRole } from '@/lib/rbac';
+import { markTabSessionActive } from '@/lib/session-guard';
 import { useAuthStore } from '@/store/auth-store';
 import { cn } from '@/lib/utils';
 
@@ -73,13 +76,21 @@ function MFAVerificationForm() {
         });
 
         if (response.data?.user) {
+          if (isStudentRole(response.data.user.role)) {
+            setError('Student accounts cannot access the staff ERP portal.');
+            isSubmittingRef.current = false;
+            setLoading(false);
+            return;
+          }
+          markTabSessionActive();
           useAuthStore.getState().setAuth(response.data.user);
         }
 
         queryClient.clear();
 
         // Keep button & input locked while Next.js completes navigation
-        router.push('/');
+        startRouteProgress();
+        router.push(getDefaultRouteForRole(response.data?.user?.role));
         router.refresh();
       } catch (err: unknown) {
         setError(getApiErrorMessage(err, 'Invalid verification code. Please try again.'));

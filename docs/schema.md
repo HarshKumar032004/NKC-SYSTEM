@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-02
+> Last verified against codebase: 2026-12-06
 > Update this file when: any Prisma migration runs, a column is added/changed/removed, or a new enum value is introduced.
 
 # NKC IMS — Database Schema Reference
@@ -64,7 +64,7 @@
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | |
-| `name` | VarChar(50) | UNIQUE — known values: `SUPER_ADMIN`, `BRANCH_ADMIN`, `FACULTY` |
+| `name` | VarChar(50) | UNIQUE — portal roles: `SUPER_ADMIN`, `BRANCH_ADMIN`, `FACULTY`, `TEACHER`, `COUNSELOR`, `ACCOUNTANT`, `RECEPTIONIST`, `STAFF` (+ legacy `STUDENT` excluded from portal/staff UI) |
 | `description` | Text? | |
 | `is_system` | Boolean | System roles cannot be deleted |
 
@@ -98,6 +98,9 @@
 |---|---|---|
 | `id` | UUID PK | |
 | `email` | VarChar(255) | UNIQUE |
+| `name` | VarChar(150)? | Staff display name (backfilled from teacher profiles / email) |
+| `phone` | VarChar(20)? | Staff contact phone |
+| `designation` | VarChar(100)? | Staff title / designation |
 | `password_hash` | Text | argon2id |
 | `role_id` | UUID FK → `roles` | |
 | `branch_id` | UUID FK → `branches` | |
@@ -523,6 +526,7 @@ Each view has a **UNIQUE index** required for `REFRESH MATERIALIZED VIEW CONCURR
 | `prisma/migrations/20261020_enable_snake_case_rls/` | Corrective PostgreSQL RLS policies on 31 snake_case tables with multi-parent anti-stitching and fail-closed NULLIF casting |
 | `prisma/migrations/20261201160800_add_composite_indexes/` | Additive branch-scoped and query-covering composite indexes across `students`, `enrollments`, `attendance_records`, `exams`, `fee_invoices`, `fee_installments`, `payment_transactions`, `leads`, `notices`, `notifications`, `timetable_sessions`, and `audit_logs` |
 | `prisma/migrations/20261202121500_add_academic_sessions_and_mfa_enabled/` | Added `academic_sessions` table with PostgreSQL FORCE RLS (`tenant_isolation` + `nkc_app` grants), default `'2026-27'` current session backfill per branch, `users.mfa_enabled` (backfilled for active SuperAdmins), and nullable `course_id`/`session_id` FKs + indexes on `students`, `batches`, `enrollments`, `exams`, `fee_invoices`, `leads`, and `fee_structures` |
+| `prisma/migrations/20261206150000_add_user_profile_fields_and_staff_roles/` | Added additive `users` profile columns (`name`, `phone`, `designation`) with backfill, idempotently seeded all 9 role rows + canonical resource permissions (`nkc_app` grants intact), and excluded `STUDENT` from ERP portal/staff workflows |
 | `prisma/migrations/materialized_views.sql` | **Manual SQL** — not a Prisma migration; must be run separately |
 
 ---

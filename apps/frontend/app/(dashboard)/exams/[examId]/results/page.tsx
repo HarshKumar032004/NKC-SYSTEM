@@ -44,6 +44,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
+import { startRouteProgress } from '@/components/ui/route-progress';
 import { KpiCardSkeleton, Skeleton, TableSkeleton } from '@/components/ui/skeleton';
 import {
   Table,
@@ -250,7 +251,14 @@ export default function ExamResultsPage() {
             : 'Score analytics, cohort distribution, and downloadable PDF report cards.'
         }
       >
-        <Button variant="outline" size="sm" onClick={() => router.push('/exams')}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            startRouteProgress();
+            router.push('/exams');
+          }}
+        >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
           Back to Exams
         </Button>

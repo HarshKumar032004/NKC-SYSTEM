@@ -33,6 +33,7 @@ import {
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
 import {
   Select,
@@ -328,19 +329,18 @@ export default function MaintenanceExpensesPage() {
                   <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
                     ₹
                   </span>
-                  <Input
+                  <NumericInput
                     id="expense-amount"
-                    type="number"
+                    allowDecimal
+                    maxDecimals={2}
                     required
-                    min="1"
-                    step="0.01"
                     aria-invalid={!!expenseErrors.amount}
                     placeholder="5000"
-                    className="numeric pl-7"
+                    className="pl-7"
                     value={newExpense.amount}
-                    onChange={(e) => {
+                    onValueChange={(value) => {
                       setExpenseErrors((prev) => ({ ...prev, amount: undefined }));
-                      setNewExpense({ ...newExpense, amount: e.target.value });
+                      setNewExpense({ ...newExpense, amount: value });
                     }}
                   />
                 </div>

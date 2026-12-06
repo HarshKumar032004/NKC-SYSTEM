@@ -26,6 +26,7 @@ import {
   UserCheck,
   Users,
   Wrench,
+  type LucideIcon,
 } from 'lucide-react';
 
 import {
@@ -38,11 +39,50 @@ import {
   CommandSeparator,
   CommandShortcut,
 } from '@/components/ui/command';
+import { startRouteProgress } from '@/components/ui/route-progress';
 import { useTheme } from '@/components/theme/theme-provider';
+import { canAccessRoute } from '@/lib/rbac';
+import { useAuthStore } from '@/store/auth-store';
+
+interface PaletteRouteItem {
+  label: string;
+  href: string;
+  icon: LucideIcon;
+}
+
+const NAVIGATION_ITEMS: readonly PaletteRouteItem[] = [
+  { label: 'Dashboard', href: '/', icon: LayoutDashboard },
+  { label: 'Reports', href: '/reports', icon: Activity },
+  { label: 'Admissions', href: '/admissions', icon: GraduationCap },
+  { label: 'Students', href: '/students', icon: Users },
+  { label: 'Attendance', href: '/attendance', icon: CalendarCheck },
+  { label: 'Exams', href: '/exams', icon: ClipboardList },
+  { label: 'Batches', href: '/batches', icon: Layers },
+  { label: 'Academic Sessions', href: '/sessions', icon: CalendarRange },
+  { label: 'Fees & Payments', href: '/fees', icon: IndianRupee },
+  { label: 'Timetable', href: '/timetable', icon: Calendar },
+  { label: 'Rooms', href: '/rooms', icon: DoorOpen },
+  { label: 'Inventory', href: '/operations/inventory', icon: Package },
+  { label: 'ID Cards', href: '/operations/id-cards', icon: IdCard },
+  { label: 'Branches', href: '/branches', icon: Building },
+  { label: 'Staff & Access', href: '/staff', icon: Users },
+  { label: 'HR & Payroll', href: '/hr', icon: UserCheck },
+  { label: 'Payroll Runs', href: '/hr/payroll', icon: CreditCard },
+  { label: 'Maintenance', href: '/maintenance', icon: Wrench },
+  { label: 'Settings', href: '/settings', icon: Settings },
+  { label: 'Notification Templates', href: '/settings/notifications', icon: Bell },
+];
+
+const QUICK_ACTION_ITEMS: readonly PaletteRouteItem[] = [
+  { label: 'Add New Student', href: '/students/new', icon: User },
+  { label: 'Create New Lead', href: '/admissions', icon: FileText },
+  { label: 'Report Maintenance Issue', href: '/maintenance', icon: Wrench },
+];
 
 export function CommandPalette() {
   const [open, setOpen] = React.useState(false);
   const router = useRouter();
+  const userRole = useAuthStore((s) => s.user?.role);
   const { resolvedTheme, toggleTheme, mounted } = useTheme();
   const isDark = mounted && resolvedTheme === 'dark';
 
@@ -63,110 +103,58 @@ export function CommandPalette() {
     command();
   }, []);
 
+  const navigateTo = React.useCallback(
+    (href: string) => {
+      runCommand(() => {
+        startRouteProgress();
+        router.push(href);
+      });
+    },
+    [router, runCommand],
+  );
+
+  const visibleNavItems = React.useMemo(
+    () => NAVIGATION_ITEMS.filter((item) => canAccessRoute(userRole, item.href)),
+    [userRole],
+  );
+
+  const visibleQuickActions = React.useMemo(
+    () => QUICK_ACTION_ITEMS.filter((item) => canAccessRoute(userRole, item.href)),
+    [userRole],
+  );
+
   return (
     <CommandDialog open={open} onOpenChange={setOpen}>
       <CommandInput placeholder="Type a command, page, or action…" />
       <CommandList>
         <CommandEmpty>No matching pages or actions found.</CommandEmpty>
 
-        <CommandGroup heading="Navigation">
-          <CommandItem onSelect={() => runCommand(() => router.push('/'))}>
-            <LayoutDashboard aria-hidden="true" />
-            <span>Dashboard</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/reports'))}>
-            <Activity aria-hidden="true" />
-            <span>Reports</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/admissions'))}>
-            <GraduationCap aria-hidden="true" />
-            <span>Admissions</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/students'))}>
-            <Users aria-hidden="true" />
-            <span>Students</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/attendance'))}>
-            <CalendarCheck aria-hidden="true" />
-            <span>Attendance</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/exams'))}>
-            <ClipboardList aria-hidden="true" />
-            <span>Exams</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/batches'))}>
-            <Layers aria-hidden="true" />
-            <span>Batches</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/sessions'))}>
-            <CalendarRange aria-hidden="true" />
-            <span>Academic Sessions</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/fees'))}>
-            <IndianRupee aria-hidden="true" />
-            <span>Fees &amp; Payments</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/timetable'))}>
-            <Calendar aria-hidden="true" />
-            <span>Timetable</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/rooms'))}>
-            <DoorOpen aria-hidden="true" />
-            <span>Rooms</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/operations/inventory'))}>
-            <Package aria-hidden="true" />
-            <span>Inventory</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/operations/id-cards'))}>
-            <IdCard aria-hidden="true" />
-            <span>ID Cards</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/branches'))}>
-            <Building aria-hidden="true" />
-            <span>Branches</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/staff'))}>
-            <Users aria-hidden="true" />
-            <span>Staff &amp; Access</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/hr'))}>
-            <UserCheck aria-hidden="true" />
-            <span>HR &amp; Payroll</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/hr/payroll'))}>
-            <CreditCard aria-hidden="true" />
-            <span>Payroll Runs</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/maintenance'))}>
-            <Wrench aria-hidden="true" />
-            <span>Maintenance</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/settings'))}>
-            <Settings aria-hidden="true" />
-            <span>Settings</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/settings/notifications'))}>
-            <Bell aria-hidden="true" />
-            <span>Notification Templates</span>
-          </CommandItem>
-        </CommandGroup>
+        {visibleNavItems.length > 0 && (
+          <CommandGroup heading="Navigation">
+            {visibleNavItems.map((item) => {
+              const Icon = item.icon;
+              return (
+                <CommandItem key={item.href} onSelect={() => navigateTo(item.href)}>
+                  <Icon aria-hidden="true" />
+                  <span>{item.label}</span>
+                </CommandItem>
+              );
+            })}
+          </CommandGroup>
+        )}
 
         <CommandSeparator />
 
         <CommandGroup heading="Quick Actions">
-          <CommandItem onSelect={() => runCommand(() => router.push('/students/new'))}>
-            <User aria-hidden="true" />
-            <span>Add New Student</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/admissions'))}>
-            <FileText aria-hidden="true" />
-            <span>Create New Lead</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => router.push('/maintenance'))}>
-            <Wrench aria-hidden="true" />
-            <span>Report Maintenance Issue</span>
-          </CommandItem>
+          {visibleQuickActions.map((item) => {
+            const Icon = item.icon;
+            return (
+              <CommandItem key={`${item.href}-${item.label}`} onSelect={() => navigateTo(item.href)}>
+                <Icon aria-hidden="true" />
+                <span>{item.label}</span>
+              </CommandItem>
+            );
+          })}
           <CommandItem
             value="Toggle Light Dark Mode Theme Appearance"
             onSelect={() => runCommand(toggleTheme)}
