@@ -72,16 +72,18 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       throw new UnauthorizedException('User is not active or deleted');
     }
 
-    if (user.role.name !== 'SUPER_ADMIN') {
+    let branchName: string | null = null;
+    if (user.branchId && (this.prisma as any).branch?.findUnique) {
       const branch = await tenantAls.run(
         { branchId: user.branchId, bypassRls: false },
-        () =>
-          this.prisma.branch.findUnique({
+        async () =>
+          await this.prisma.branch.findUnique({
             where: { id: user.branchId },
-            select: { isActive: true },
+            select: { name: true, isActive: true },
           }),
       );
-      if (!branch?.isActive) {
+      branchName = branch?.name ?? null;
+      if (user.role.name !== 'SUPER_ADMIN' && !branch?.isActive) {
         throw new UnauthorizedException('User branch is deactivated');
       }
     }
@@ -90,8 +92,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       id: user.id,
       sub: user.id,
       email: user.email,
+      name: user.name ?? null,
+      phone: user.phone ?? null,
+      designation: user.designation ?? null,
       role: user.role.name,
       branchId: user.branchId,
+      branchName,
       isSystemRole: user.role.isSystem,
       jti: payload.jti,
     };

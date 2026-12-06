@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { ApiErrorResponse } from '@nkc/shared-types';
 
 const HTTP_ERROR_NAMES: Record<number, string> = {
   400: 'Bad Request',
@@ -33,6 +34,8 @@ const FIELD_LABELS: Record<string, string> = {
   phone: 'phone number',
   enrollment_number: 'enrollment number',
   enrollmentNumber: 'enrollment number',
+  roll_number: 'roll number',
+  rollNumber: 'roll number',
   aadhar_number: 'Aadhaar number',
   aadharNumber: 'Aadhaar number',
   receipt_number: 'receipt number',
@@ -84,22 +87,16 @@ function formatFieldName(raw: string): string {
     .toLowerCase();
 }
 
-function formatUniqueTarget(target: unknown): string | null {
+function extractUniqueFields(target: unknown): string[] {
   if (Array.isArray(target) && target.length > 0) {
     const stringFields = target
       .filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
-    if (stringFields.length === 0) return null;
+    if (stringFields.length === 0) return [];
 
     // Strip redundant tenant branch_id when paired with a domain uniqueness column
-    const scopedFields =
-      stringFields.length > 1
-        ? stringFields.filter((f) => f !== 'branch_id' && f !== 'branchId')
-        : stringFields;
-    const finalFields = (scopedFields.length > 0 ? scopedFields : stringFields).map(formatFieldName);
-
-    if (finalFields.length === 1) return finalFields[0];
-    if (finalFields.length === 2) return `${finalFields[0]} and ${finalFields[1]}`;
-    return `${finalFields.slice(0, -1).join(', ')}, and ${finalFields[finalFields.length - 1]}`;
+    return stringFields.length > 1
+      ? stringFields.filter((f) => f !== 'branch_id' && f !== 'branchId')
+      : stringFields;
   }
 
   if (typeof target === 'string' && target.trim().length > 0) {
@@ -110,10 +107,55 @@ function formatUniqueTarget(target: unknown): string | null {
         break;
       }
     }
-    return formatFieldName(cleaned);
+    return [cleaned];
   }
 
-  return null;
+  return [];
+}
+
+function formatUniqueTarget(target: unknown): string | null {
+  const fields = extractUniqueFields(target);
+  if (fields.length === 0) return null;
+
+  const finalFields = fields.map(formatFieldName);
+  if (finalFields.length === 1) return finalFields[0];
+  if (finalFields.length === 2) return `${finalFields[0]} and ${finalFields[1]}`;
+  return `${finalFields.slice(0, -1).join(', ')}, and ${finalFields[finalFields.length - 1]}`;
+}
+
+function buildUniqueConflictDetails(target: unknown): {
+  message: string;
+  fieldErrors?: Record<string, string>;
+} {
+  const fields = extractUniqueFields(target);
+  const primary = fields[0];
+
+  if (primary === 'email') {
+    const msg = 'This email address is already registered.';
+    return { message: msg, fieldErrors: { email: msg } };
+  }
+  if (primary === 'code') {
+    const msg = 'Branch code already exists.';
+    return { message: msg, fieldErrors: { code: msg } };
+  }
+  if (primary === 'roll_number' || primary === 'rollNumber') {
+    const msg = 'Roll number already exists in this branch.';
+    return { message: msg, fieldErrors: { rollNumber: msg } };
+  }
+  if (primary === 'enrollment_number' || primary === 'enrollmentNumber') {
+    const msg = 'A student with this enrollment number already exists.';
+    return { message: msg, fieldErrors: { enrollmentNumber: msg } };
+  }
+
+  const fieldLabel = formatUniqueTarget(target);
+  const msg = fieldLabel
+    ? `A record with this ${fieldLabel} already exists.`
+    : 'A record with these details already exists.';
+
+  if (fields.length === 1 && primary) {
+    return { message: msg, fieldErrors: { [primary]: msg } };
+  }
+  return { message: msg };
 }
 
 function cleanValidationString(msg: string): string {
@@ -123,6 +165,59 @@ function cleanValidationString(msg: string): string {
     return `Field '${nonWhitelistMatch[1]}' is not allowed.`;
   }
   return trimmed;
+}
+
+function extractFieldErrors(respObj: Record<string, unknown>): Record<string, string> | undefined {
+  const collected: Record<string, string> = {};
+
+  if (respObj.fieldErrors && typeof respObj.fieldErrors === 'object' && !Array.isArray(respObj.fieldErrors)) {
+    for (const [key, val] of Object.entries(respObj.fieldErrors as Record<string, unknown>)) {
+      if (typeof val === 'string' && val.trim().length > 0 && key.trim().length > 0) {
+        collected[key.trim()] = val.trim();
+      }
+    }
+  }
+
+  if (Array.isArray(respObj.errors)) {
+    for (const item of respObj.errors) {
+      if (typeof item === 'object' && item !== null) {
+        const issue = item as { path?: unknown; field?: unknown; message?: unknown };
+        const msg = typeof issue.message === 'string' ? issue.message.trim() : '';
+        if (!msg) continue;
+
+        let fieldKey = '';
+        if (Array.isArray(issue.path) && issue.path.length > 0) {
+          fieldKey = issue.path.join('.');
+        } else if (typeof issue.path === 'string' && issue.path.trim().length > 0) {
+          fieldKey = issue.path.trim();
+        } else if (typeof issue.field === 'string' && issue.field.trim().length > 0) {
+          fieldKey = issue.field.trim();
+        }
+
+        if (fieldKey && !collected[fieldKey]) {
+          collected[fieldKey] = cleanValidationString(msg);
+        }
+      }
+    }
+  }
+
+  return Object.keys(collected).length > 0 ? collected : undefined;
+}
+
+function isRlsPermissionError(exception: unknown): boolean {
+  if (!exception || typeof exception !== 'object') return false;
+  const err = exception as { code?: unknown; meta?: { code?: unknown }; message?: unknown };
+  if (err.code === '42501' || err.meta?.code === '42501') {
+    return true;
+  }
+  if (typeof err.message === 'string') {
+    return (
+      /row-level security policy/i.test(err.message) ||
+      /\b42501\b/.test(err.message) ||
+      /permission denied for (table|schema|relation)/i.test(err.message)
+    );
+  }
+  return false;
 }
 
 @Catch()
@@ -136,8 +231,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const isProd = process.env.NODE_ENV === 'production';
 
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
-    let message = 'An internal server error occurred.';
+    let message = 'An unexpected server error occurred. Please try again shortly.';
     let errorName = HTTP_ERROR_NAMES[HttpStatus.INTERNAL_SERVER_ERROR];
+    let fieldErrors: Record<string, string> | undefined;
 
     if (exception instanceof HttpException) {
       status = exception.getStatus();
@@ -154,6 +250,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
         if (typeof respObj.error === 'string' && respObj.error.trim().length > 0) {
           errorName = respObj.error;
         }
+        fieldErrors = extractFieldErrors(respObj);
+
         if (Array.isArray(respObj.message)) {
           const cleaned = Array.from(
             new Set(
@@ -169,18 +267,26 @@ export class AllExceptionsFilter implements ExceptionFilter {
             respObj.message.startsWith('ThrottlerException:')
               ? 'Too many requests. Please slow down and try again later.'
               : respObj.message;
+        } else if (fieldErrors) {
+          message = Object.values(fieldErrors).join('; ');
         } else {
           message = errorName;
         }
       }
+    } else if (isRlsPermissionError(exception)) {
+      status = HttpStatus.FORBIDDEN;
+      errorName = HTTP_ERROR_NAMES[HttpStatus.FORBIDDEN];
+      message = 'You do not have permission to perform this action in this branch.';
+      this.logger.warn(
+        `PostgreSQL permission/RLS violation blocked: ${(exception as Error)?.message ?? '42501'}`,
+      );
     } else if (exception instanceof Prisma.PrismaClientKnownRequestError) {
       switch (exception.code) {
         case 'P2002': {
           status = HttpStatus.CONFLICT;
-          const fieldLabel = formatUniqueTarget(exception.meta?.target);
-          message = fieldLabel
-            ? `A record with this ${fieldLabel} already exists.`
-            : 'A record with these details already exists.';
+          const uniqueDetails = buildUniqueConflictDetails(exception.meta?.target);
+          message = uniqueDetails.message;
+          fieldErrors = uniqueDetails.fieldErrors;
           break;
         }
         case 'P2025': {
@@ -190,7 +296,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
         }
         case 'P2003': {
           status = HttpStatus.BAD_REQUEST;
-          message = 'Related record not found or still in use.';
+          message =
+            'Selected reference (course, batch, session, or branch) is invalid or no longer exists.';
           break;
         }
         case 'P2000': {
@@ -232,9 +339,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     } else if (exception instanceof Prisma.PrismaClientUnknownRequestError) {
       status = HttpStatus.INTERNAL_SERVER_ERROR;
       errorName = HTTP_ERROR_NAMES[status];
-      message = isProd
-        ? 'An unexpected database error occurred.'
-        : exception.message;
+      message = isProd ? 'An unexpected database error occurred.' : exception.message;
       this.logger.error(`Prisma unknown error: ${exception.message}`, exception.stack);
     } else if (exception instanceof Error) {
       const fastifyStatus = (exception as any)?.statusCode;
@@ -250,15 +355,18 @@ export class AllExceptionsFilter implements ExceptionFilter {
       } else {
         status = HttpStatus.INTERNAL_SERVER_ERROR;
         errorName = HTTP_ERROR_NAMES[status];
-        message = isProd ? 'An internal server error occurred.' : exception.message;
+        message = isProd
+          ? 'An unexpected server error occurred. Please try again shortly.'
+          : exception.message;
         this.logger.error(exception.message, exception.stack);
       }
     }
 
-    const errorResponse = {
+    const errorResponse: ApiErrorResponse = {
       statusCode: status,
-      message,
       error: errorName,
+      message,
+      ...(fieldErrors ? { fieldErrors } : {}),
       timestamp: new Date().toISOString(),
       path: request.url,
       requestId: request.id,

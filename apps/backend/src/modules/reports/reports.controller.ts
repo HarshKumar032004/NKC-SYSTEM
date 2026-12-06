@@ -15,14 +15,14 @@ export class ReportsController {
   constructor(private readonly reportsService: ReportsService) {}
 
   @Get('kpis')
-  @CheckPolicies((ability: AppAbility) => ability.can(Action.Read, 'Branch')) // Only Admins usually have widespread Read on Branch or specific Report domain
+  @CheckPolicies((ability: AppAbility) => ability.can(Action.Read, 'Branch') || ability.can(Action.Read, 'Report'))
   async getDashboardKpis(@ActiveBranch() branchId: string) {
     if (!branchId) throw new BadRequestException('Branch ID is required');
     return this.reportsService.getDashboardKpis(branchId);
   }
 
   @Post('export')
-  @CheckPolicies((ability: AppAbility) => ability.can(Action.Read, 'Branch'))
+  @CheckPolicies((ability: AppAbility) => ability.can(Action.Read, 'Branch') || ability.can(Action.Read, 'Report'))
   @UsePipes(new ZodValidationPipe(TriggerExportSchema))
   async triggerExport(
     @Req() req: any,

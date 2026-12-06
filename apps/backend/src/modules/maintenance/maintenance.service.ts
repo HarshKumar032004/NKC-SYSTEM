@@ -37,7 +37,10 @@ export class MaintenanceService {
   constructor(private readonly prisma: PrismaService) {}
 
   private assertAdminRole(user: any, message: string): void {
-    if (!user || (user.role !== 'SUPER_ADMIN' && user.role !== 'BRANCH_ADMIN')) {
+    if (
+      !user ||
+      (user.role !== 'SUPER_ADMIN' && user.role !== 'BRANCH_ADMIN' && user.role !== 'ACCOUNTANT')
+    ) {
       throw new ForbiddenException(message);
     }
   }

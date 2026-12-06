@@ -2,12 +2,12 @@
  * NKC IMS — Prisma Seed Script
  *
  * Seeds:
- *  1. Default Roles (SUPER_ADMIN, BRANCH_ADMIN, FACULTY, STUDENT, STAFF)
- *  2. Default Permissions (CRUD per resource)
- *  3. Role ↔ Permission mappings
+ *  1. System & Institute Staff Roles (SUPER_ADMIN, BRANCH_ADMIN, FACULTY, TEACHER, COUNSELOR, ACCOUNTANT, RECEPTIONIST, STAFF, STUDENT)
+ *  2. Default Permissions (CRUD + Export + Manage per resource)
+ *  3. Authoritative Role ↔ Permission mappings
  *  4. Sample Branch (NKC Main Campus)
- *  5. Root Super Admin user
- *  6. Sample Faculty + Student users
+ *  5. Default Academic Session (2026-27)
+ *  6. Root Super Admin + Sample Staff users with profile details
  *
  * Run: pnpm --filter @nkc/backend prisma:seed
  */
@@ -27,59 +27,229 @@ const RESOURCES = [
   'branches',
   'users',
   'roles',
+  'permissions',
+  'academic_sessions',
+  'sessions',
+  'leads',
   'students',
   'guardians',
+  'documents',
   'courses',
   'batches',
   'enrollments',
   'attendance',
+  'exams',
   'grades',
   'fees',
+  'payments',
+  'rooms',
+  'timetable',
   'notices',
+  'notifications',
+  'subjects',
+  'teachers',
+  'payroll',
+  'inventory',
+  'stock',
+  'expenses',
   'reports',
   'audit_logs',
 ] as const;
 
-const ACTIONS = ['create', 'read', 'update', 'delete', 'export'] as const;
+const ACTIONS = ['create', 'read', 'update', 'delete', 'export', 'manage'] as const;
 
 type Resource = (typeof RESOURCES)[number];
 type Action = (typeof ACTIONS)[number];
+type PermissionKey = `${Resource}:${Action}`;
+
+function expandCrudManage(resource: Resource, includeExport = false): PermissionKey[] {
+  const keys: PermissionKey[] = [
+    `${resource}:create`,
+    `${resource}:read`,
+    `${resource}:update`,
+    `${resource}:delete`,
+    `${resource}:manage`,
+  ];
+  if (includeExport) {
+    keys.push(`${resource}:export`);
+  }
+  return keys;
+}
+
+const TEACHER_PERMISSIONS: PermissionKey[] = [
+  'students:read',
+  'guardians:read',
+  'courses:read',
+  'batches:read',
+  'academic_sessions:read',
+  'sessions:read',
+  'rooms:read',
+  'timetable:read',
+  'subjects:read',
+  'attendance:create',
+  'attendance:read',
+  'attendance:update',
+  'exams:read',
+  'exams:update',
+  'grades:create',
+  'grades:read',
+  'grades:update',
+  'notices:create',
+  'notices:read',
+  'notifications:read',
+];
 
 // ─── Role definitions: which resource.action each role may use ────────────────
 
-const ROLE_PERMISSIONS: Record<string, Array<`${Resource}:${Action}`>> = {
-  SUPER_ADMIN: RESOURCES.flatMap((r) => ACTIONS.map((a) => `${r}:${a}` as `${Resource}:${Action}`)),
+const ROLE_PERMISSIONS: Record<string, PermissionKey[]> = {
+  SUPER_ADMIN: RESOURCES.flatMap((r) => ACTIONS.map((a) => `${r}:${a}` as PermissionKey)),
 
   BRANCH_ADMIN: [
-    'users:create', 'users:read', 'users:update', 'users:delete',
-    'students:create', 'students:read', 'students:update', 'students:delete',
-    'guardians:create', 'guardians:read', 'guardians:update', 'guardians:delete',
-    'courses:create', 'courses:read', 'courses:update', 'courses:delete',
-    'batches:create', 'batches:read', 'batches:update', 'batches:delete',
-    'enrollments:create', 'enrollments:read', 'enrollments:update', 'enrollments:delete',
-    'attendance:create', 'attendance:read', 'attendance:update',
-    'grades:create', 'grades:read', 'grades:update',
-    'fees:create', 'fees:read', 'fees:update',
-    'notices:create', 'notices:read', 'notices:update', 'notices:delete',
-    'reports:read', 'reports:export',
+    'branches:read',
+    'roles:read',
+    ...expandCrudManage('users'),
+    ...expandCrudManage('academic_sessions'),
+    ...expandCrudManage('sessions'),
+    ...expandCrudManage('leads'),
+    ...expandCrudManage('students'),
+    ...expandCrudManage('guardians'),
+    ...expandCrudManage('documents'),
+    ...expandCrudManage('courses'),
+    ...expandCrudManage('batches'),
+    ...expandCrudManage('enrollments'),
+    ...expandCrudManage('attendance'),
+    ...expandCrudManage('exams'),
+    ...expandCrudManage('grades'),
+    ...expandCrudManage('fees', true),
+    ...expandCrudManage('payments'),
+    ...expandCrudManage('rooms'),
+    ...expandCrudManage('timetable'),
+    ...expandCrudManage('notices'),
+    ...expandCrudManage('notifications'),
+    ...expandCrudManage('subjects'),
+    ...expandCrudManage('teachers'),
+    ...expandCrudManage('payroll'),
+    ...expandCrudManage('inventory'),
+    ...expandCrudManage('stock'),
+    ...expandCrudManage('expenses'),
+    'reports:read',
+    'reports:export',
     'audit_logs:read',
+    'audit_logs:export',
   ],
 
-  FACULTY: [
+  FACULTY: [...TEACHER_PERMISSIONS],
+
+  TEACHER: [...TEACHER_PERMISSIONS],
+
+  COUNSELOR: [
+    'leads:create',
+    'leads:read',
+    'leads:update',
+    'leads:delete',
+    'students:create',
     'students:read',
-    'attendance:create', 'attendance:read', 'attendance:update',
-    'grades:create', 'grades:read', 'grades:update',
+    'students:update',
+    'guardians:create',
+    'guardians:read',
+    'guardians:update',
+    'documents:create',
+    'documents:read',
+    'documents:update',
     'courses:read',
     'batches:read',
-    'notices:read', 'notices:create',
+    'academic_sessions:read',
+    'sessions:read',
+    'enrollments:create',
+    'enrollments:read',
+    'enrollments:update',
+    'fees:read',
+    'notices:read',
+    'notifications:read',
+  ],
+
+  ACCOUNTANT: [
+    'branches:read',
+    'students:read',
+    'courses:read',
+    'batches:read',
+    'academic_sessions:read',
+    'sessions:read',
+    ...expandCrudManage('fees', true),
+    'payments:create',
+    'payments:read',
+    'payments:update',
+    'teachers:read',
+    'payroll:create',
+    'payroll:read',
+    'payroll:update',
+    'payroll:manage',
+    'inventory:create',
+    'inventory:read',
+    'inventory:update',
+    'stock:create',
+    'stock:read',
+    'stock:update',
+    'expenses:create',
+    'expenses:read',
+    'expenses:update',
     'reports:read',
+    'reports:export',
+    'notices:read',
+    'notifications:read',
+  ],
+
+  RECEPTIONIST: [
+    'leads:create',
+    'leads:read',
+    'leads:update',
+    'students:create',
+    'students:read',
+    'students:update',
+    'guardians:create',
+    'guardians:read',
+    'guardians:update',
+    'documents:create',
+    'documents:read',
+    'documents:update',
+    'courses:read',
+    'batches:read',
+    'academic_sessions:read',
+    'sessions:read',
+    'rooms:read',
+    'timetable:read',
+    'fees:create',
+    'fees:read',
+    'fees:update',
+    'notices:read',
+    'notifications:read',
   ],
 
   STAFF: [
-    'students:read', 'students:update',
-    'fees:create', 'fees:read', 'fees:update',
-    'notices:read',
+    'branches:read',
+    'students:read',
+    'students:update',
+    'leads:create',
+    'leads:read',
+    'leads:update',
+    'courses:read',
+    'batches:read',
+    'academic_sessions:read',
+    'sessions:read',
+    'rooms:read',
+    'timetable:read',
+    'fees:create',
+    'fees:read',
+    'fees:update',
+    'inventory:create',
+    'inventory:read',
+    'inventory:update',
+    'stock:create',
+    'stock:read',
+    'stock:update',
     'reports:read',
+    'notices:read',
+    'notifications:read',
   ],
 
   STUDENT: [
@@ -105,17 +275,21 @@ async function seedRoles() {
   console.log('  → Seeding roles...');
   const roles = [
     { name: 'SUPER_ADMIN', description: 'Full system access across all branches', isSystem: true },
-    { name: 'BRANCH_ADMIN', description: 'Full access within assigned branch', isSystem: true },
+    { name: 'BRANCH_ADMIN', description: 'Full management access within assigned branch', isSystem: true },
     { name: 'FACULTY', description: 'Teaching staff access', isSystem: true },
-    { name: 'STAFF', description: 'Administrative staff access', isSystem: true },
-    { name: 'STUDENT', description: 'Student read-only access', isSystem: true },
+    { name: 'TEACHER', description: 'Teaching faculty access', isSystem: true },
+    { name: 'COUNSELOR', description: 'Admissions and student counseling access', isSystem: true },
+    { name: 'ACCOUNTANT', description: 'Finance, fees, payroll, and expense management access', isSystem: true },
+    { name: 'RECEPTIONIST', description: 'Front desk admissions, students, timetable, and fee desk access', isSystem: true },
+    { name: 'STAFF', description: 'Administrative and operations staff access', isSystem: true },
+    { name: 'STUDENT', description: 'Legacy student role (disabled from ERP portal access)', isSystem: true },
   ];
 
   const created: Record<string, string> = {};
   for (const role of roles) {
     const r = await prisma.role.upsert({
       where: { name: role.name },
-      update: {},
+      update: { description: role.description },
       create: role,
     });
     created[r.name] = r.id;
@@ -161,17 +335,21 @@ async function seedRolePermissions(
     const roleId = roleIds[roleName];
     if (!roleId) continue;
 
-    for (const key of permKeys) {
-      const permissionId = permIds[key];
-      if (!permissionId) continue;
+    // Replace existing role_permissions so stale permissions do not linger
+    await prisma.rolePermission.deleteMany({ where: { roleId } });
 
-      await prisma.rolePermission.upsert({
-        where: { roleId_permissionId: { roleId, permissionId } },
-        update: {},
-        create: { roleId, permissionId },
+    const data = permKeys
+      .map((key) => permIds[key])
+      .filter((permissionId): permissionId is string => Boolean(permissionId))
+      .map((permissionId) => ({ roleId, permissionId }));
+
+    if (data.length > 0) {
+      await prisma.rolePermission.createMany({
+        data,
+        skipDuplicates: true,
       });
     }
-    console.log(`     ✓ ${roleName}: ${permKeys.length} permissions assigned`);
+    console.log(`     ✓ ${roleName}: ${data.length} permissions assigned`);
   }
 }
 
@@ -188,8 +366,8 @@ async function seedBranch() {
       address: '123 Education Road, Knowledge City, KN 400001',
       contactPhone: '+91-9800000001',
       email: 'admin@nkc.edu.in',
-      hostelFee: 50000.00,
-      messFee: 30000.00,
+      hostelFee: 50000.0,
+      messFee: 30000.0,
       settings: {
         academicYear: '2025-2026',
         timezone: 'Asia/Kolkata',
@@ -216,6 +394,9 @@ async function seedUsers(
       password: 'SuperAdmin@2026!',
       roleName: 'SUPER_ADMIN',
       label: 'Root Super Admin',
+      name: 'NKC Super Admin',
+      phone: '+91-9800000000',
+      designation: 'Director & Super Admin',
       mfaSecret: 'UC3J7KMJCTY7XZVM4VDD6Z2RAODBBFE5',
     },
     {
@@ -223,18 +404,27 @@ async function seedUsers(
       password: 'BranchAdmin@2026!',
       roleName: 'BRANCH_ADMIN',
       label: 'Branch Admin',
+      name: 'NKC Branch Admin',
+      phone: '+91-9800000001',
+      designation: 'Campus Administrator',
     },
     {
       email: 'faculty@nkc.edu.in',
       password: 'FacultyUser@2026!',
       roleName: 'FACULTY',
       label: 'Sample Faculty',
+      name: 'Prof. Ananya Verma',
+      phone: '+91-9800000002',
+      designation: 'Senior Physics Faculty',
     },
     {
       email: 'student@nkc.edu.in',
       password: 'StudentUser@2026!',
       roleName: 'STUDENT',
       label: 'Sample Student',
+      name: 'Aarav Sharma',
+      phone: '+91-9800000003',
+      designation: 'Student',
     },
   ];
 
@@ -246,11 +436,17 @@ async function seedUsers(
     const user = await prisma.user.upsert({
       where: { email: u.email },
       update: {
+        name: u.name,
+        phone: u.phone,
+        designation: u.designation,
         mfaSecret: (u as any).mfaSecret || null,
         mfaEnabled: Boolean((u as any).mfaSecret),
       },
       create: {
         email: u.email,
+        name: u.name,
+        phone: u.phone,
+        designation: u.designation,
         passwordHash: await hashPassword(u.password),
         roleId,
         branchId,
@@ -313,14 +509,13 @@ async function seedCourseAndBatch(branchId: string, sessionId: string) {
         credits: 120,
         semester: 1,
         description: `Curriculum for ${c.name}.`,
-        baseFee: c.baseFee
+        baseFee: c.baseFee,
       },
     });
     courses.push(course);
     console.log(`     ✓ Course: ${course.code} — ${course.name}`);
   }
 
-  // Create one batch for the first course just to satisfy relationships
   const batch = await prisma.batch.upsert({
     where: { id: 'a0000000-0000-4000-a000-000000000001' },
     update: { sessionId },
@@ -349,7 +544,7 @@ async function seedRoom(branchId: string) {
       id: 'b0000000-0000-4000-a000-000000001001',
       name: 'Room 101',
       capacity: 40,
-      branchId
+      branchId,
     },
   });
   console.log(`     ✓ Room: ${room.name}`);

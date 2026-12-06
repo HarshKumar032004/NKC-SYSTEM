@@ -13,25 +13,45 @@ export class HrController {
   constructor(private readonly hrService: HrService) {}
 
   @Get('teachers')
-  @CheckPolicies((ability) => ability.can(Action.Read, 'User'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'TeacherProfile') ||
+      ability.can(Action.Read, 'PayrollRecord') ||
+      ability.can(Action.Read, 'User'),
+  )
   async getTeachers(@ActiveBranch() branchId: string) {
     return this.hrService.getTeachers(branchId);
   }
 
   @Post('teachers')
-  @CheckPolicies((ability) => ability.can(Action.Manage, 'User'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Manage, 'TeacherProfile') ||
+      ability.can(Action.Create, 'TeacherProfile') ||
+      ability.can(Action.Manage, 'User'),
+  )
   async createTeacher(@ActiveBranch() branchId: string, @Body() data: CreateTeacherDto) {
     return this.hrService.createTeacher(branchId, data);
   }
 
   @Get('teachers/:id')
-  @CheckPolicies((ability) => ability.can(Action.Read, 'User'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'TeacherProfile') ||
+      ability.can(Action.Read, 'PayrollRecord') ||
+      ability.can(Action.Read, 'User'),
+  )
   async getTeacherById(@ActiveBranch() branchId: string, @Param('id', ParseUUIDPipe) id: string) {
     return this.hrService.getTeacherById(branchId, id);
   }
 
   @Patch('teachers/:id')
-  @CheckPolicies((ability) => ability.can(Action.Manage, 'User'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Manage, 'TeacherProfile') ||
+      ability.can(Action.Update, 'TeacherProfile') ||
+      ability.can(Action.Manage, 'User'),
+  )
   async updateTeacher(
     @ActiveBranch() branchId: string,
     @Param('id', ParseUUIDPipe) id: string,
@@ -41,37 +61,52 @@ export class HrController {
   }
 
   @Get('teachers/:id/workload')
-  @CheckPolicies((ability) => ability.can(Action.Read, 'User'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'TeacherProfile') ||
+      ability.can(Action.Read, 'PayrollRecord') ||
+      ability.can(Action.Read, 'User'),
+  )
   async getTeacherWorkload(
-    @ActiveBranch() branchId: string, 
+    @ActiveBranch() branchId: string,
     @Param('id') id: string,
     @Query('month') month: string,
-    @Query('year') year: string
+    @Query('year') year: string,
   ) {
     const totalMinutes = await this.hrService.getTeacherWorkload(
       id,
       branchId,
       parseInt(month),
-      parseInt(year)
+      parseInt(year),
     );
     return { teacherId: id, totalMinutes, totalHours: (totalMinutes / 60).toFixed(2) };
   }
 
   @Post('payroll/generate')
-  @CheckPolicies((ability) => ability.can(Action.Manage, 'User'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Manage, 'PayrollRecord') ||
+      ability.can(Action.Create, 'PayrollRecord') ||
+      ability.can(Action.Manage, 'User'),
+  )
   async generatePayroll(
     @ActiveBranch() branchId: string,
-    @Body() data: GeneratePayrollDto
+    @Body() data: GeneratePayrollDto,
   ) {
     return this.hrService.generatePayroll(branchId, data.month, data.year);
   }
 
   @Put('payroll/:id')
-  @CheckPolicies((ability) => ability.can(Action.Manage, 'User'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Manage, 'PayrollRecord') ||
+      ability.can(Action.Update, 'PayrollRecord') ||
+      ability.can(Action.Manage, 'User'),
+  )
   async updatePayrollRecord(
     @ActiveBranch() branchId: string,
     @Param('id') id: string,
-    @Body() data: UpdatePayrollDto
+    @Body() data: UpdatePayrollDto,
   ) {
     return this.hrService.updatePayrollRecord(branchId, id, data);
   }

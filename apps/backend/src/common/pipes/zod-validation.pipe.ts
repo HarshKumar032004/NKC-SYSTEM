@@ -19,11 +19,16 @@ export class ZodValidationPipe implements PipeTransform {
           ? error.errors
           : [];
 
+      const fieldErrors: Record<string, string> = {};
       const readableIssues = issues
         .map((issue: any) => {
           const path =
             Array.isArray(issue?.path) && issue.path.length > 0 ? issue.path.join('.') : '';
           const msg = typeof issue?.message === 'string' ? issue.message : 'Invalid value';
+          const fieldKey = path || 'root';
+          if (!fieldErrors[fieldKey]) {
+            fieldErrors[fieldKey] = msg;
+          }
           return path ? `${path}: ${msg}` : msg;
         })
         .filter(Boolean);
@@ -34,8 +39,10 @@ export class ZodValidationPipe implements PipeTransform {
           : 'Invalid request payload.';
 
       throw new BadRequestException({
-        message,
+        statusCode: 400,
         error: 'Bad Request',
+        message,
+        ...(Object.keys(fieldErrors).length > 0 ? { fieldErrors } : {}),
         errors: issues,
       });
     }

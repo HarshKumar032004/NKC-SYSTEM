@@ -289,11 +289,14 @@ model RolePermission {
 // ─── User ─────────────────────────────────────────────────────────────────────
 
 model User {
-  id           String    @id @default(uuid()) @db.Uuid
-  email        String    @unique @db.VarChar(255)
-  passwordHash String    @map("password_hash") @db.Text
-  roleId       String    @map("role_id") @db.Uuid
-  branchId     String    @map("branch_id") @db.Uuid
+  id                String    @id @default(uuid()) @db.Uuid
+  name              String?   @db.VarChar(150)
+  phone             String?   @db.VarChar(20)
+  designation       String?   @db.VarChar(100)
+  email             String    @unique @db.VarChar(255)
+  passwordHash      String    @map("password_hash") @db.Text
+  roleId            String    @map("role_id") @db.Uuid
+  branchId          String    @map("branch_id") @db.Uuid
   isActive          Boolean   @default(true) @map("is_active")
   mfaEnabled        Boolean   @default(false) @map("mfa_enabled")
   mfaSecret         String?   @map("mfa_secret") @db.Text
@@ -302,8 +305,8 @@ model User {
   resetTokenHash    String?   @map("reset_token_hash") @db.Text
   resetTokenExpires DateTime? @map("reset_token_expires") @db.Timestamptz
   lastLoginAt       DateTime? @map("last_login_at") @db.Timestamptz
-  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz
 
   role   Role   @relation(fields: [roleId], references: [id])
   branch Branch @relation(fields: [branchId], references: [id])

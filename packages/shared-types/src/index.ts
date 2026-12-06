@@ -16,7 +16,24 @@ export interface ApiErrorResponse {
   statusCode: number;
   error: string;
   message: string | string[];
+  fieldErrors?: Record<string, string>;
+  timestamp?: string;
+  path?: string;
+  requestId?: string;
 }
+
+export const STAFF_ROLE_NAMES = [
+  'SUPER_ADMIN',
+  'BRANCH_ADMIN',
+  'FACULTY',
+  'TEACHER',
+  'COUNSELOR',
+  'ACCOUNTANT',
+  'RECEPTIONIST',
+  'STAFF',
+] as const;
+
+export type StaffRoleName = (typeof STAFF_ROLE_NAMES)[number];
 
 export type HealthStatus = 'ok' | 'error';
 

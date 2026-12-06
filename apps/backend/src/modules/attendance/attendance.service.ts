@@ -460,8 +460,8 @@ export class AttendanceService {
 
     let activeBranches: { id: string; name: string }[] = [];
     try {
-      activeBranches = await tenantAls.run({ bypassRls: true }, () =>
-        this.prisma.branch.findMany({
+      activeBranches = await tenantAls.run({ bypassRls: true }, async () =>
+        await this.prisma.branch.findMany({
           where: { isActive: true },
           select: { id: true, name: true },
           orderBy: { name: 'asc' },

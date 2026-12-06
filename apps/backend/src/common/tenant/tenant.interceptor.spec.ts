@@ -6,6 +6,7 @@ import { of } from 'rxjs';
 import { TenantInterceptor } from './tenant.interceptor';
 import { tenantAls } from './tenant.context';
 import { ALLOW_GLOBAL_BRANCH_ACCESS_KEY } from '../decorators/allow-global-branch-access.decorator';
+import { ALLOW_TARGET_BRANCH_OVERRIDE_KEY } from '../decorators/allow-target-branch-override.decorator';
 
 function createMockContext(options: {
   user?: any;
@@ -14,6 +15,7 @@ function createMockContext(options: {
   body?: Record<string, any>;
   params?: Record<string, string>;
   isGlobalRoute?: boolean;
+  allowTargetBranchOverride?: boolean;
 }): { context: ExecutionContext; request: any; reflector: Reflector } {
   const request: any = {
     id: 'req-test-123',
@@ -31,6 +33,9 @@ function createMockContext(options: {
     getAllAndOverride: (key: string) => {
       if (key === ALLOW_GLOBAL_BRANCH_ACCESS_KEY) {
         return options.isGlobalRoute === true;
+      }
+      if (key === ALLOW_TARGET_BRANCH_OVERRIDE_KEY) {
+        return options.allowTargetBranchOverride === true;
       }
       return undefined;
     },
@@ -388,6 +393,33 @@ describe('TenantInterceptor & Multi-Branch Tenancy Context', () => {
         assert.strictEqual(err.message, 'Assigned branch is inactive or does not exist');
         return true;
       },
+    );
+  });
+
+  it('permits SUPER_ADMIN cross-branch body.branchId when AllowTargetBranchOverride is enabled, while rejecting non-SUPER_ADMIN', async () => {
+    const { context, request, reflector } = createMockContext({
+      user: { id: 'u1', role: 'SUPER_ADMIN' },
+      headers: { 'x-branch-id': branchA },
+      query: { branchId: branchA },
+      body: { branchId: branchB },
+      allowTargetBranchOverride: true,
+    });
+    const interceptor = new TenantInterceptor(mockPrisma, reflector);
+
+    await (await interceptor.intercept(context, mockNext)).toPromise();
+    assert.strictEqual(request.activeBranchId, branchA);
+
+    const { context: nonSaCtx, reflector: nonSaReflector } = createMockContext({
+      user: { id: 'staff-1', role: 'BRANCH_ADMIN', branchId: branchA },
+      headers: { 'x-branch-id': branchA },
+      body: { branchId: branchB },
+      allowTargetBranchOverride: true,
+    });
+    const nonSaInterceptor = new TenantInterceptor(mockPrisma, nonSaReflector);
+
+    await assert.rejects(
+      async () => nonSaInterceptor.intercept(nonSaCtx, mockNext),
+      (err: any) => err instanceof BadRequestException && err.message.includes('Conflicting branch identifiers'),
     );
   });
 });

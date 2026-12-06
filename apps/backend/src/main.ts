@@ -21,22 +21,42 @@ import { PrismaService } from './prisma/prisma.service';
 
 const REQUEST_ID_REGEX = /^[a-zA-Z0-9\-_.:]{1,128}$/;
 
-function flattenValidationErrors(errors: ValidationError[]): string[] {
+function flattenValidationErrors(
+  errors: ValidationError[],
+  parentPath = '',
+): { messages: string[]; fieldErrors: Record<string, string> } {
   const messages: string[] = [];
+  const fieldErrors: Record<string, string> = {};
+
   for (const err of errors) {
+    const fieldPath = parentPath ? `${parentPath}.${err.property}` : err.property;
     if (err.constraints) {
       for (const msg of Object.values(err.constraints)) {
         const nonWhitelistMatch = /^property\s+([^\s]+)\s+should not exist$/i.exec(msg.trim());
-        messages.push(
-          nonWhitelistMatch ? `Field '${nonWhitelistMatch[1]}' is not allowed.` : msg.trim(),
-        );
+        const cleanMsg = nonWhitelistMatch
+          ? `Field '${nonWhitelistMatch[1]}' is not allowed.`
+          : msg.trim();
+        messages.push(cleanMsg);
+        if (fieldPath && !fieldErrors[fieldPath]) {
+          fieldErrors[fieldPath] = cleanMsg;
+        }
       }
     }
     if (err.children && err.children.length > 0) {
-      messages.push(...flattenValidationErrors(err.children));
+      const nested = flattenValidationErrors(err.children, fieldPath);
+      messages.push(...nested.messages);
+      for (const [k, v] of Object.entries(nested.fieldErrors)) {
+        if (!fieldErrors[k]) {
+          fieldErrors[k] = v;
+        }
+      }
     }
   }
-  return Array.from(new Set(messages));
+
+  return {
+    messages: Array.from(new Set(messages)),
+    fieldErrors,
+  };
 }
 
 async function bootstrap(): Promise<void> {
@@ -165,10 +185,11 @@ async function bootstrap(): Promise<void> {
       transform: true,
       transformOptions: { enableImplicitConversion: true },
       exceptionFactory: (errors: ValidationError[]) => {
-        const messages = flattenValidationErrors(errors);
+        const { messages, fieldErrors } = flattenValidationErrors(errors);
         return new BadRequestException({
           statusCode: 400,
           message: messages.length > 0 ? messages.join('; ') : 'Invalid request payload.',
+          ...(Object.keys(fieldErrors).length > 0 ? { fieldErrors } : {}),
           error: 'Bad Request',
         });
       },

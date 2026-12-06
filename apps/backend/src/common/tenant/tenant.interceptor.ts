@@ -11,6 +11,7 @@ import { Observable } from 'rxjs';
 import { tenantAls } from './tenant.context';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ALLOW_GLOBAL_BRANCH_ACCESS_KEY } from '../decorators/allow-global-branch-access.decorator';
+import { ALLOW_TARGET_BRANCH_OVERRIDE_KEY } from '../decorators/allow-target-branch-override.decorator';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -46,7 +47,26 @@ export class TenantInterceptor implements NestInterceptor {
       throw new BadRequestException('Multiple branchId values are not allowed');
     }
 
-    const rawCandidates = [headerBranchId, queryBranchId, bodyBranchId, paramBranchId];
+    const allowTargetBranchOverride =
+      user.role === 'SUPER_ADMIN' &&
+      this.reflector?.getAllAndOverride<boolean>(ALLOW_TARGET_BRANCH_OVERRIDE_KEY, [
+        context.getHandler(),
+        context.getClass(),
+      ]) === true;
+
+    const normalizedBodyBranchId =
+      typeof bodyBranchId === 'string' && bodyBranchId.trim().length > 0
+        ? bodyBranchId.trim()
+        : undefined;
+
+    if (normalizedBodyBranchId && !UUID_REGEX.test(normalizedBodyBranchId)) {
+      throw new BadRequestException('Invalid branch ID format: must be a valid UUID');
+    }
+
+    const rawCandidates = allowTargetBranchOverride
+      ? [headerBranchId, queryBranchId, paramBranchId]
+      : [headerBranchId, queryBranchId, bodyBranchId, paramBranchId];
+
     const candidates = rawCandidates
       .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
       .map((v) => v.trim());
@@ -59,7 +79,12 @@ export class TenantInterceptor implements NestInterceptor {
       );
     }
 
-    const requestedBranchId = distinctCandidates.length === 1 ? distinctCandidates[0] : undefined;
+    const requestedBranchId =
+      distinctCandidates.length === 1
+        ? distinctCandidates[0]
+        : allowTargetBranchOverride
+          ? normalizedBodyBranchId
+          : undefined;
 
     // 3. Validate UUID syntax
     if (requestedBranchId && !UUID_REGEX.test(requestedBranchId)) {

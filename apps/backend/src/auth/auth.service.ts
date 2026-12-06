@@ -22,9 +22,13 @@ import { JwtPayload } from './interfaces/jwt-payload.interface';
 import { REDIS_CLIENT } from '../redis/redis.module';
 import { AlertsService } from '../modules/alerts/alerts.service';
 import { EmailService } from '../modules/email/email.service';
+import { tenantAls } from '../common/tenant/tenant.context';
 
 const SUPER_ADMIN_ONLY_MFA_MESSAGE =
   'Two-factor authentication is only available for Super Admin accounts.';
+
+const STUDENT_PORTAL_UNSUPPORTED_MESSAGE =
+  'Student portal access is not supported here. Please contact your branch administrator.';
 
 const TOTP_ISSUER = 'NKC IMS';
 const TOTP_ALGORITHM = 'sha1' as const;
@@ -171,6 +175,11 @@ export class AuthService {
       this.redisClient.del(ipAttemptKey),
       this.redisClient.del(acctAttemptKey),
     ]);
+
+    if (user.role?.name === 'STUDENT') {
+      throw new ForbiddenException(STUDENT_PORTAL_UNSUPPORTED_MESSAGE);
+    }
+
     return user;
   }
 
@@ -182,6 +191,10 @@ export class AuthService {
   }
 
   async login(user: any, ip?: string, userAgent?: string) {
+    if (user?.role?.name === 'STUDENT' || user?.role === 'STUDENT') {
+      throw new ForbiddenException(STUDENT_PORTAL_UNSUPPORTED_MESSAGE);
+    }
+
     if (ip && userAgent) {
       const currentDevice = `${ip}|${userAgent}`;
       const lastDevice = await this.redisClient.get(`device:${user.id}`);
@@ -529,15 +542,39 @@ export class AuthService {
     return { success: true };
   }
 
+  private async resolveBranchName(branchId?: string | null): Promise<string | null> {
+    if (!branchId || !(this.prisma as any)?.branch?.findUnique) {
+      return null;
+    }
+    try {
+      const branch = await tenantAls.run(
+        { branchId, bypassRls: false },
+        async () =>
+          await this.prisma.branch.findUnique({
+            where: { id: branchId },
+            select: { name: true },
+          }),
+      );
+      return branch?.name ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   async generateTokens(user: any) {
     const accessJti = randomUUID();
     const refreshJti = randomUUID();
+    const branchName = await this.resolveBranchName(user.branchId);
 
     const basePayload = {
       sub: user.id,
       email: user.email,
+      name: user.name ?? null,
+      phone: user.phone ?? null,
+      designation: user.designation ?? null,
       role: user.role.name,
       branchId: user.branchId,
+      branchName,
       isSystemRole: user.role.isSystem,
     };
 
@@ -572,9 +609,13 @@ export class AuthService {
       user: {
         id: user.id,
         email: user.email,
+        name: user.name ?? null,
+        phone: user.phone ?? null,
+        designation: user.designation ?? null,
         role: user.role?.name || user.role,
         branchId: user.branchId,
-      }
+        branchName,
+      },
     };
   }
 
@@ -597,6 +638,11 @@ export class AuthService {
 
     if (!user || !user.isActive) {
       throw new UnauthorizedException('Access Denied');
+    }
+
+    if (user.role?.name === 'STUDENT') {
+      await this.revokeAllUserSessions(userId);
+      throw new ForbiddenException(STUDENT_PORTAL_UNSUPPORTED_MESSAGE);
     }
 
     const redisKey = `refresh_token:${userId}:${oldJti}`;
@@ -722,9 +768,17 @@ export class AuthService {
   // --- Password Change --- //
 
   async changePassword(userId: string, currentPassword: string, newPassword: string) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { role: true },
+    });
     if (!user || !user.isActive) {
       throw new UnauthorizedException('Access Denied');
+    }
+
+    if (user.role?.name === 'STUDENT') {
+      await this.revokeAllUserSessions(userId);
+      throw new ForbiddenException(STUDENT_PORTAL_UNSUPPORTED_MESSAGE);
     }
 
     const isPasswordValid = await argon2.verify(user.passwordHash, currentPassword);

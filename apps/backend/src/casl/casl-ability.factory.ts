@@ -9,7 +9,10 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
 // Use @casl/prisma Subjects helper to extract all Prisma models as subjects
-type AppSubjects = 'all' | Subjects<{
+type AppSubjects =
+  | 'all'
+  | 'Report'
+  | Subjects<{
   User: Prisma.UserDelegate;
   Role: Prisma.RoleDelegate;
   Permission: Prisma.PermissionDelegate;
@@ -109,6 +112,7 @@ export class CaslAbilityFactory {
             'inventory': ['InventoryItem', 'StockTransaction', 'MaterialIssue'],
             'stock': 'StockTransaction',
             'expenses': 'MaintenanceExpense',
+            'reports': 'Report',
             'audit_logs': 'AuditLog',
           };
           

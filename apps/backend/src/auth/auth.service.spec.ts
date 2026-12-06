@@ -696,4 +696,72 @@ describe('AuthService — Security Sprint S1, SuperAdmin-Only 2FA & MFA Correctn
     const statusAfter = await service.getMfaStatus(superAdminId);
     assert.deepStrictEqual(statusAfter, { mfaEnabled: false, backupCodesRemaining: 0 });
   });
+
+  it('rejects STUDENT role login/refresh with ForbiddenException and issues HTTP session cookies without maxAge/expires', async () => {
+    const studentHash = await argon2.hash('StudentPass@2026!');
+    const studentUser = {
+      id: '77777777-7777-4777-a777-777777777777',
+      email: 'student@nkc.edu.in',
+      passwordHash: studentHash,
+      branchId,
+      isActive: true,
+      role: { id: 'role-student', name: 'STUDENT', isSystem: true },
+    };
+
+    const { service } = createAuthService({
+      user: {
+        findUnique: async () => studentUser,
+      },
+    });
+
+    await assert.rejects(
+      async () => service.validateUser(studentUser.email, 'StudentPass@2026!', '127.0.0.1'),
+      (err: any) =>
+        err instanceof ForbiddenException &&
+        err.message.includes('Student portal access is not supported here'),
+    );
+
+    await assert.rejects(
+      async () => service.login(studentUser),
+      (err: any) =>
+        err instanceof ForbiddenException &&
+        err.message.includes('Student portal access is not supported here'),
+    );
+
+    const { service: loginService } = createAuthService({
+      user: {
+        update: async () => baseUser,
+      },
+    });
+    const controller = new AuthController(loginService);
+    const cookieCalls: Array<{ name: string; value: string; options: Record<string, any> }> = [];
+    const mockReply: any = {
+      setCookie: (name: string, value: string, options: Record<string, any>) => {
+        cookieCalls.push({ name, value, options });
+      },
+    };
+    const mockReq: any = { ip: '127.0.0.1', headers: { 'user-agent': 'TestBrowser' } };
+    (loginService as any).validateUser = async () => ({
+      ...baseUser,
+      name: 'Campus Admin',
+      designation: 'Branch Admin',
+    });
+
+    const loginRes = await controller.login(
+      { email: baseUser.email, password: 'BranchAdmin@2026!' },
+      mockReq,
+      mockReply,
+    );
+
+    assert.ok('user' in loginRes, 'Expected login response to contain user payload');
+    assert.strictEqual(loginRes.user.name, 'Campus Admin');
+    assert.strictEqual(cookieCalls.length, 2);
+    for (const c of cookieCalls) {
+      assert.strictEqual(c.options.httpOnly, true);
+      assert.strictEqual(c.options.sameSite, 'lax');
+      assert.strictEqual(c.options.path, '/');
+      assert.strictEqual('maxAge' in c.options, false, `${c.name} session cookie must omit maxAge`);
+      assert.strictEqual('expires' in c.options, false, `${c.name} session cookie must omit expires`);
+    }
+  });
 });

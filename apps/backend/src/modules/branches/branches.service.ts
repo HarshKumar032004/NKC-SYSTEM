@@ -1,8 +1,16 @@
-import { Injectable, NotFoundException, BadRequestException, Inject, Optional, Logger } from '@nestjs/common';
+import {
+  ConflictException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateBranchDto, UpdateBranchDto } from '@nkc/shared-types';
 import { Redis } from 'ioredis';
 import { REDIS_CLIENT } from '../../redis/redis.module';
+import { tenantAls } from '../../common/tenant/tenant.context';
 
 @Injectable()
 export class BranchesService {
@@ -14,6 +22,18 @@ export class BranchesService {
     private readonly prisma: PrismaService,
     @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
   ) {}
+
+  private async runWithGlobalRlsContext<T>(fn: () => Promise<T>): Promise<T> {
+    const current = tenantAls.getStore();
+    return tenantAls.run(
+      {
+        branchId: undefined,
+        bypassRls: true,
+        requestId: current?.requestId,
+      },
+      async () => await fn(),
+    );
+  }
 
   private getListCacheKey(userRole: string, userBranchId?: string): string {
     return `${BranchesService.CACHE_PREFIX}${userRole}:${userBranchId || 'global'}`;
@@ -41,55 +61,94 @@ export class BranchesService {
     }
   }
 
-  async create(createBranchDto: CreateBranchDto) {
-    const existing = await this.prisma.branch.findUnique({
-      where: { code: createBranchDto.code },
+  private async findBranchByCode(code: string): Promise<{ id: string } | null> {
+    const branchDelegate = this.prisma.branch as any;
+    if (typeof branchDelegate.findFirst === 'function') {
+      return branchDelegate.findFirst({
+        where: { code: { equals: code, mode: 'insensitive' } },
+        select: { id: true },
+      });
+    }
+    return branchDelegate.findUnique({
+      where: { code },
       select: { id: true },
     });
+  }
 
-    if (existing) {
-      throw new BadRequestException('Branch with this code already exists');
-    }
-
-    const createBranchWithSession = async (tx: any) => {
-      const created = await tx.branch.create({
-        data: {
-          name: createBranchDto.name,
-          code: createBranchDto.code,
-          address: createBranchDto.address,
-          contactPhone: createBranchDto.contactPhone,
-          email: createBranchDto.email,
-          city: createBranchDto.city,
-          state: createBranchDto.state,
-          zipCode: createBranchDto.zipCode,
-          managerName: createBranchDto.managerName,
-          hostelFee: createBranchDto.hostelFee,
-          messFee: createBranchDto.messFee,
-          isActive: createBranchDto.isActive,
-        },
+  private async findBranchByName(name: string): Promise<{ id: string } | null> {
+    const branchDelegate = this.prisma.branch as any;
+    if (typeof branchDelegate.findFirst === 'function') {
+      return branchDelegate.findFirst({
+        where: { name: { equals: name, mode: 'insensitive' } },
+        select: { id: true },
       });
+    }
+    return null;
+  }
 
-      // Automatically provision the default current academic session for newly created branches
-      if (tx.academicSession && typeof tx.academicSession.create === 'function') {
-        await tx.academicSession.create({
-          data: {
-            branchId: created.id,
-            name: '2026-27',
-            startDate: new Date('2026-04-01T00:00:00.000Z'),
-            endDate: new Date('2027-03-31T00:00:00.000Z'),
-            isCurrent: true,
-            isActive: true,
-          },
-        });
+  async create(createBranchDto: CreateBranchDto) {
+    const normalizedCode = createBranchDto.code.trim();
+    const normalizedName = createBranchDto.name.trim();
+
+    const created = await this.runWithGlobalRlsContext(async () => {
+      const existingByCode = await this.findBranchByCode(normalizedCode);
+      if (existingByCode) {
+        throw new ConflictException(`A branch with code '${normalizedCode}' already exists.`);
       }
 
-      return created;
-    };
+      const existingByName = await this.findBranchByName(normalizedName);
+      if (existingByName) {
+        throw new ConflictException(`A branch named '${normalizedName}' already exists.`);
+      }
 
-    const created =
-      typeof (this.prisma as any).$transaction === 'function'
-        ? await (this.prisma as any).$transaction((tx: any) => createBranchWithSession(tx))
-        : await createBranchWithSession(this.prisma);
+      const createBranchWithSession = async (tx: any) => {
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT set_config('app.bypass_rls', 'true', true)`;
+        }
+
+        const branch = await tx.branch.create({
+          data: {
+            name: normalizedName,
+            code: normalizedCode,
+            address: createBranchDto.address.trim(),
+            contactPhone: createBranchDto.contactPhone.trim(),
+            email: createBranchDto.email ?? null,
+            city: createBranchDto.city ?? null,
+            state: createBranchDto.state ?? null,
+            zipCode: createBranchDto.zipCode ?? null,
+            managerName: createBranchDto.managerName ?? null,
+            hostelFee: createBranchDto.hostelFee,
+            messFee: createBranchDto.messFee,
+            isActive: createBranchDto.isActive,
+          },
+        });
+
+        // Scope subsequent tenant-owned writes inside the same transaction to the newly created branch
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT set_config('app.current_branch_id', ${branch.id}, true)`;
+        }
+
+        // Automatically provision the default current academic session for newly created branches
+        if (tx.academicSession && typeof tx.academicSession.create === 'function') {
+          await tx.academicSession.create({
+            data: {
+              branchId: branch.id,
+              name: '2026-27',
+              startDate: new Date('2026-04-01T00:00:00.000Z'),
+              endDate: new Date('2027-03-31T00:00:00.000Z'),
+              isCurrent: true,
+              isActive: true,
+            },
+          });
+        }
+
+        return branch;
+      };
+
+      return typeof (this.prisma as any).$transaction === 'function'
+        ? (this.prisma as any).$transaction((tx: any) => createBranchWithSession(tx))
+        : createBranchWithSession(this.prisma);
+    });
 
     await this.invalidateBranchListCache();
     return created;
@@ -112,13 +171,19 @@ export class BranchesService {
       }
     }
 
-    const branches = await this.prisma.branch.findMany({
-      where: {
-        id: userRole === 'SUPER_ADMIN' ? undefined : userBranchId,
-        isActive: true,
-      },
-      orderBy: { name: 'asc' },
-    });
+    const executeQuery = async () =>
+      await this.prisma.branch.findMany({
+        where: {
+          id: userRole === 'SUPER_ADMIN' ? undefined : userBranchId,
+          isActive: true,
+        },
+        orderBy: { name: 'asc' },
+      });
+
+    const branches =
+      userRole === 'SUPER_ADMIN'
+        ? await this.runWithGlobalRlsContext(executeQuery)
+        : await executeQuery();
 
     if (this.redis) {
       try {
@@ -136,9 +201,15 @@ export class BranchesService {
       throw new NotFoundException('Branch not found or access denied');
     }
 
-    const branch = await this.prisma.branch.findUnique({
-      where: { id },
-    });
+    const executeQuery = async () =>
+      await this.prisma.branch.findUnique({
+        where: { id },
+      });
+
+    const branch =
+      userRole === 'SUPER_ADMIN'
+        ? await this.runWithGlobalRlsContext(executeQuery)
+        : await executeQuery();
 
     if (!branch) {
       throw new NotFoundException('Branch not found');
@@ -148,29 +219,39 @@ export class BranchesService {
   }
 
   async update(id: string, updateBranchDto: UpdateBranchDto) {
-    // Check existence
-    const branch = await this.prisma.branch.findUnique({
-      where: { id },
-      select: { id: true, code: true },
-    });
-    if (!branch) {
-      throw new NotFoundException('Branch not found');
-    }
-
-    // Code uniqueness if code is updated
-    if (updateBranchDto.code && updateBranchDto.code !== branch.code) {
-      const existing = await this.prisma.branch.findUnique({
-        where: { code: updateBranchDto.code },
-        select: { id: true },
+    const updated = await this.runWithGlobalRlsContext(async () => {
+      const branch = await this.prisma.branch.findUnique({
+        where: { id },
+        select: { id: true, code: true, name: true },
       });
-      if (existing) {
-        throw new BadRequestException('Branch with this code already exists');
+      if (!branch) {
+        throw new NotFoundException('Branch not found');
       }
-    }
 
-    const updated = await this.prisma.branch.update({
-      where: { id },
-      data: updateBranchDto,
+      if (updateBranchDto.code) {
+        const normalizedCode = updateBranchDto.code.trim();
+        if (branch.code && normalizedCode.toLowerCase() !== branch.code.toLowerCase()) {
+          const existingByCode = await this.findBranchByCode(normalizedCode);
+          if (existingByCode && existingByCode.id !== id) {
+            throw new ConflictException(`A branch with code '${normalizedCode}' already exists.`);
+          }
+        }
+      }
+
+      if (updateBranchDto.name) {
+        const normalizedName = updateBranchDto.name.trim();
+        if (branch.name && normalizedName.toLowerCase() !== branch.name.toLowerCase()) {
+          const existingByName = await this.findBranchByName(normalizedName);
+          if (existingByName && existingByName.id !== id) {
+            throw new ConflictException(`A branch named '${normalizedName}' already exists.`);
+          }
+        }
+      }
+
+      return this.prisma.branch.update({
+        where: { id },
+        data: updateBranchDto,
+      });
     });
 
     await this.invalidateBranchListCache();
@@ -178,18 +259,19 @@ export class BranchesService {
   }
 
   async remove(id: string) {
-    // Implement soft delete by setting isActive to false
-    const branch = await this.prisma.branch.findUnique({
-      where: { id },
-      select: { id: true },
-    });
-    if (!branch) {
-      throw new NotFoundException('Branch not found');
-    }
+    const removed = await this.runWithGlobalRlsContext(async () => {
+      const branch = await this.prisma.branch.findUnique({
+        where: { id },
+        select: { id: true },
+      });
+      if (!branch) {
+        throw new NotFoundException('Branch not found');
+      }
 
-    const removed = await this.prisma.branch.update({
-      where: { id },
-      data: { isActive: false },
+      return this.prisma.branch.update({
+        where: { id },
+        data: { isActive: false },
+      });
     });
 
     await this.invalidateBranchListCache();

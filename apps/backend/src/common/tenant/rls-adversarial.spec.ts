@@ -4,6 +4,7 @@ import { PrismaClient } from '@prisma/client';
 import { FIXTURE_IDS } from '../../../prisma/e2e-fixtures';
 import { PrismaService } from '../../prisma/prisma.service';
 import { tenantAls } from './tenant.context';
+import { BranchesService } from '../../modules/branches/branches.service';
 
 // Authenticate directly as the non-superuser, unprivileged runtime role nkc_app
 const APP_DATABASE_URL =
@@ -503,5 +504,52 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
       /row-level security/i,
       'Cross-branch INSERT into academic_sessions must fail WITH CHECK RLS policy',
     );
+  });
+
+  it('ADV-14: BranchesService creates a second branch and default 2026-27 academic session under nkc_app even when tenantAls holds an older branchId', async () => {
+    const branchesService = new BranchesService(prismaService);
+    const uniqueSuffix = Date.now().toString().slice(-6);
+    const createdCode = `ADV-${uniqueSuffix}`;
+    const createdName = `Adversarial Branch ${uniqueSuffix}`;
+    let createdBranchId: string | undefined;
+
+    try {
+      const created = await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv14-create' },
+        async () =>
+          await branchesService.create({
+            name: createdName,
+            code: createdCode,
+            address: '99 Test Boulevard, Knowledge City',
+            contactPhone: '+919876543210',
+            hostelFee: 0,
+            messFee: 0,
+            isActive: true,
+          }),
+      );
+
+      createdBranchId = created.id;
+      assert.strictEqual(created.code, createdCode);
+      assert.strictEqual(created.name, createdName);
+
+      // Verify default 2026-27 AcademicSession was created and isolated inside the new branch
+      const newBranchSessions = await tenantAls.run(
+        { branchId: created.id, bypassRls: false, requestId: 'req-adv14-verify' },
+        async () => await prismaService.academicSession.findMany({ where: { branchId: created.id } }),
+      );
+      assert.strictEqual(newBranchSessions.length, 1);
+      assert.strictEqual(newBranchSessions[0].name, '2026-27');
+      assert.strictEqual(newBranchSessions[0].isCurrent, true);
+    } finally {
+      if (createdBranchId) {
+        await tenantAls.run(
+          { branchId: undefined, bypassRls: true, requestId: 'req-adv14-cleanup' },
+          async () => {
+            await prismaService.academicSession.deleteMany({ where: { branchId: createdBranchId } });
+            await prismaService.branch.deleteMany({ where: { id: createdBranchId } });
+          },
+        );
+      }
+    }
   });
 });

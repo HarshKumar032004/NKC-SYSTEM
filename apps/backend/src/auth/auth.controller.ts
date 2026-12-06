@@ -26,9 +26,6 @@ import {
   ChangePasswordDto,
 } from './dto/auth.dto';
 
-const ACCESS_COOKIE_MAX_AGE_SEC = 15 * 60;
-const REFRESH_COOKIE_MAX_AGE_SEC = 7 * 24 * 60 * 60;
-
 @Controller('auth')
 @AllowGlobalBranchAccess()
 export class AuthController {
@@ -37,11 +34,12 @@ export class AuthController {
   private setAuthCookies(res: FastifyReply, accessToken: string, refreshToken: string): void {
     const isProd = process.env.NODE_ENV === 'production';
 
+    // Deliberately emit HTTP session cookies (no maxAge or expires) so browsers purge tokens
+    // when the browser session closes; cryptographic expiry remains enforced inside each JWT.
     ;(res as any).setCookie('refreshToken', refreshToken, {
       httpOnly: true,
       secure: isProd,
       sameSite: 'lax',
-      maxAge: REFRESH_COOKIE_MAX_AGE_SEC,
       path: '/',
     });
 
@@ -49,7 +47,6 @@ export class AuthController {
       httpOnly: true,
       secure: isProd,
       sameSite: 'lax',
-      maxAge: ACCESS_COOKIE_MAX_AGE_SEC,
       path: '/',
     });
   }

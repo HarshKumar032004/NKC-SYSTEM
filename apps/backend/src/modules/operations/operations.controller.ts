@@ -120,11 +120,15 @@ export class OperationsController {
   @Get('branches')
   @UseGuards(JwtAuthGuard)
   @AllowGlobalBranchAccess()
-  async getBranches() {
+  async getBranches(@CurrentUser() user: JwtPayload) {
+    if (!user || user.role === 'STUDENT') {
+      throw new ForbiddenException('You do not have permission to view branches');
+    }
     return this.prisma.branch.findMany({
-      where: { isActive: true },
+      where: user.role === 'SUPER_ADMIN' ? { isActive: true } : { id: user.branchId, isActive: true },
       select: { id: true, name: true, code: true },
-      take: 100
+      orderBy: { name: 'asc' },
+      take: 100,
     });
   }
 
@@ -142,7 +146,12 @@ export class OperationsController {
 
   @Post('courses/:id')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
-  @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Manage, 'Branch') ||
+      ability.can(Action.Update, 'Course') ||
+      ability.can(Action.Manage, 'Course'),
+  )
   async updateCourse(
     @ActiveBranch() branchId: string,
     @Param('id') id: string,
@@ -212,7 +221,10 @@ export class OperationsController {
 
   @Post('batches/init')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
-  @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Manage, 'Branch') || ability.can(Action.Create, 'Batch'),
+  )
   async initBatches(@ActiveBranch() branchId: string) {
     const standardBatches = ["7th", "8th", "9th", "10th", "11th", "12th", "NEET", "JEE"];
     const existing = await this.prisma.batch.findMany({ where: { branchId, name: { in: standardBatches } } });
@@ -365,7 +377,10 @@ export class OperationsController {
 
   @Delete('batches/:id')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
-  @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Manage, 'Branch') || ability.can(Action.Delete, 'Batch'),
+  )
   async deleteBatch(@ActiveBranch() branchId: string, @Param('id') id: string) {
     const existing = await this.prisma.batch.findFirst({ where: { id, branchId } });
     if (!existing) {
@@ -377,7 +392,13 @@ export class OperationsController {
   // --- Rooms Endpoints --- //
 
   @Get('rooms')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'Room') ||
+      ability.can(Action.Read, 'TimetableSession') ||
+      ability.can(Action.Read, 'Branch'),
+  )
   async getRooms(@ActiveBranch() branchId: string, @CurrentUser() user: JwtPayload) {
     if (!user || user.role === 'STUDENT') {
       throw new ForbiddenException('You do not have permission to view rooms');
@@ -391,7 +412,10 @@ export class OperationsController {
 
   @Post('rooms')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
-  @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Manage, 'Branch') || ability.can(Action.Create, 'Room'),
+  )
   async createRoom(@ActiveBranch() branchId: string, @Body() data: CreateRoomDto) {
     return this.prisma.room.create({
       data: {
@@ -404,7 +428,10 @@ export class OperationsController {
 
   @Put('rooms/:id')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
-  @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Manage, 'Branch') || ability.can(Action.Update, 'Room'),
+  )
   async updateRoom(@ActiveBranch() branchId: string, @Param('id') id: string, @Body() data: UpdateRoomDto) {
     const existing = await this.prisma.room.findFirst({ where: { id, branchId } });
     if (!existing) {
@@ -418,7 +445,10 @@ export class OperationsController {
 
   @Delete('rooms/:id')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
-  @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Manage, 'Branch') || ability.can(Action.Delete, 'Room'),
+  )
   async deleteRoom(@ActiveBranch() branchId: string, @Param('id') id: string) {
     const existing = await this.prisma.room.findFirst({ where: { id, branchId } });
     if (!existing) {
@@ -434,14 +464,22 @@ export class OperationsController {
 
   @Get('inventory')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
-  @CheckPolicies((ability) => ability.can(Action.Read, 'Branch'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'InventoryItem') || ability.can(Action.Read, 'Branch'),
+  )
   async getInventory(@ActiveBranch() branchId: string) {
     return this.inventoryService.getInventory(branchId);
   }
 
   @Post('inventory')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
-  @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Create, 'InventoryItem') ||
+      ability.can(Action.Manage, 'InventoryItem') ||
+      ability.can(Action.Manage, 'Branch'),
+  )
   async addInventoryItem(
     @ActiveBranch() branchId: string,
     @Body() data: AddInventoryItemDto
@@ -451,7 +489,13 @@ export class OperationsController {
 
   @Post('inventory/stock')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
-  @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Create, 'StockTransaction') ||
+      ability.can(Action.Update, 'InventoryItem') ||
+      ability.can(Action.Manage, 'InventoryItem') ||
+      ability.can(Action.Manage, 'Branch'),
+  )
   async addStock(
     @ActiveBranch() branchId: string,
     @Body() data: AddStockDto
@@ -461,7 +505,13 @@ export class OperationsController {
 
   @Post('inventory/issue')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
-  @CheckPolicies((ability) => ability.can(Action.Manage, 'Branch'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Create, 'MaterialIssue') ||
+      ability.can(Action.Update, 'InventoryItem') ||
+      ability.can(Action.Manage, 'InventoryItem') ||
+      ability.can(Action.Manage, 'Branch'),
+  )
   async issueMaterial(
     @ActiveBranch() branchId: string,
     @Req() req: any,
@@ -474,7 +524,10 @@ export class OperationsController {
 
   @Get('id-cards/student/:studentId')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
-  @CheckPolicies((ability) => ability.can(Action.Read, 'User'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'Student') || ability.can(Action.Read, 'User'),
+  )
   async generateSingleIdCard(
     @ActiveBranch() branchId: string,
     @Res() res: FastifyReply,
@@ -491,7 +544,10 @@ export class OperationsController {
 
   @Get('id-cards/batch/:batchId')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
-  @CheckPolicies((ability) => ability.can(Action.Read, 'User'))
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'Student') || ability.can(Action.Read, 'User'),
+  )
   async generateBulkIdCards(
     @ActiveBranch() branchId: string,
     @Res() res: FastifyReply,

@@ -26,6 +26,9 @@ export class NotificationsController {
   constructor(private readonly notificationsService: NotificationsService) {}
 
   private resolveUserId(user: JwtPayload): string {
+    if (user?.role === 'STUDENT') {
+      throw new ForbiddenException('Student accounts cannot access staff notifications.');
+    }
     const userId = user?.id || user?.sub;
     if (!userId) {
       throw new ForbiddenException('Authenticated user identifier is missing');
