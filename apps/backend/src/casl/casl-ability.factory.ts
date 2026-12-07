@@ -47,9 +47,13 @@ type AppSubjects =
   TeacherSubject: Prisma.TeacherSubjectDelegate;
   PayrollRecord: Prisma.PayrollRecordDelegate;
   InventoryItem: Prisma.InventoryItemDelegate;
+  InventoryIssuance: Prisma.InventoryIssuanceDelegate;
   StockTransaction: Prisma.StockTransactionDelegate;
   MaterialIssue: Prisma.MaterialIssueDelegate;
   MaintenanceExpense: Prisma.MaintenanceExpenseDelegate;
+  Employee: Prisma.EmployeeDelegate;
+  EmployeeDocument: Prisma.EmployeeDocumentDelegate;
+  InstituteSettings: Prisma.InstituteSettingsDelegate;
   AuditLog: Prisma.AuditLogDelegate;
 }>;
 
@@ -108,10 +112,12 @@ export class CaslAbilityFactory {
             'notifications': 'Notification',
             'subjects': 'Subject',
             'teachers': 'TeacherProfile',
+            'employees': ['Employee', 'EmployeeDocument'],
             'payroll': 'PayrollRecord',
-            'inventory': ['InventoryItem', 'StockTransaction', 'MaterialIssue'],
+            'inventory': ['InventoryItem', 'InventoryIssuance', 'StockTransaction', 'MaterialIssue'],
             'stock': 'StockTransaction',
             'expenses': 'MaintenanceExpense',
+            'settings': 'InstituteSettings',
             'reports': 'Report',
             'audit_logs': 'AuditLog',
           };

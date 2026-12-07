@@ -527,9 +527,11 @@ export class AuthService {
         await (tx as any).auditLog.create({
           data: {
             userId,
-            action: AuditAction.UPDATE,
+            module: 'AUTH',
+            action: AuditAction.SECURITY,
             entity: 'User',
             entityId: userId,
+            summary: 'Disabled SuperAdmin authenticator 2FA',
             newData: JSON.stringify({ event: 'MFA_DISABLED' }),
             ipAddress: auditContext?.ip || null,
             userAgent: auditContext?.userAgent || null,

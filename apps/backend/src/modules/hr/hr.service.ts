@@ -1,13 +1,44 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  Inject,
+  Optional,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { S3Client } from '@aws-sdk/client-s3';
 import { PrismaService } from '../../prisma/prisma.service';
-import { PayrollStatus, DayOfWeek, Prisma } from '@prisma/client';
+import {
+  PayrollStatus,
+  DayOfWeek,
+  Prisma,
+  EmployeeCategory,
+  EmployeeStatus,
+} from '@prisma/client';
 import { parse, differenceInMinutes, getDaysInMonth } from 'date-fns';
+import { resolveStaffGroup, TEACHING_EMPLOYEE_CATEGORIES } from '@nkc/shared-types';
 import { checkPwnedPassword } from '../../utils/pwned-password.util';
+import { STORAGE_CLIENT } from '../storage/storage.module';
+import {
+  allocateEmployeeCode,
+  signR2KeyUrl,
+  splitFullName,
+} from '../employees/employee-sync.util';
 import { CreateTeacherDto, UpdatePayrollDto, UpdateTeacherDto } from './dto/hr.dto';
 
 @Injectable()
 export class HrService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly bucketName: string;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
+    @Optional() @Inject(STORAGE_CLIENT) private readonly s3Client?: S3Client,
+    @Optional() private readonly configService?: ConfigService,
+  ) {
+    this.bucketName = this.configService?.get<string>('R2_BUCKET_NAME') || 'nkc-ims-vault';
+  }
 
   /**
    * Calculate total minutes a teacher is scheduled to teach in a given month.
@@ -84,28 +115,41 @@ export class HrService {
   }
 
   /**
-   * Automatically calculate and generate payroll records for all teachers for a specific month.
+   * Automatically calculate and generate payroll records for all active teachers and non-teaching staff.
    */
   async generatePayroll(branchId: string, month: number, year: number) {
     const teachers = await this.prisma.teacherProfile.findMany({
       where: {
         branchId,
-        OR: [
-          { user: { isActive: true } },
-          { userId: null }
-        ]
+        OR: [{ user: { isActive: true } }, { userId: null }],
+      },
+      include: {
+        employee: {
+          select: { id: true, status: true },
+        },
       },
     });
 
     let processedCount = 0;
 
     for (const teacher of teachers) {
-      // Check if payroll already exists
-      const existing = await this.prisma.payrollRecord.findUnique({
+      if (teacher.employee && teacher.employee.status !== EmployeeStatus.ACTIVE) {
+        continue;
+      }
+
+      const linkedEmployeeId = teacher.employee?.id ?? null;
+      let existing = await this.prisma.payrollRecord.findUnique({
         where: {
-          teacherId_month_year: { teacherId: teacher.id, month, year }
-        }
+          teacherId_month_year: { teacherId: teacher.id, month, year },
+        },
       });
+      if (!existing && linkedEmployeeId) {
+        existing = await this.prisma.payrollRecord.findUnique({
+          where: {
+            employeeId_month_year: { employeeId: linkedEmployeeId, month, year },
+          },
+        });
+      }
 
       if (existing && existing.status !== PayrollStatus.PENDING) {
         continue; // Skip already processed/paid
@@ -121,6 +165,7 @@ export class HrService {
 
       const payrollData = {
         teacherId: teacher.id,
+        employeeId: linkedEmployeeId,
         branchId,
         month,
         year,
@@ -143,39 +188,273 @@ export class HrService {
       processedCount++;
     }
 
+    // Generate payroll for active non-teaching / unlinked employees as well
+    const nonTeachingEmployees =
+      (await (this.prisma as any).employee?.findMany?.({
+        where: {
+          branchId,
+          status: EmployeeStatus.ACTIVE,
+          teacherProfileId: null,
+        },
+      })) ?? [];
+
+    for (const emp of nonTeachingEmployees) {
+      const existing = await this.prisma.payrollRecord.findUnique({
+        where: {
+          employeeId_month_year: { employeeId: emp.id, month, year },
+        },
+      });
+
+      if (existing && existing.status !== PayrollStatus.PENDING) {
+        continue;
+      }
+
+      const payrollData = {
+        teacherId: null,
+        employeeId: emp.id,
+        branchId,
+        month,
+        year,
+        amountPaid: emp.baseSalary ?? 0,
+        bonus: 0,
+        deductions: 0,
+        status: PayrollStatus.PENDING,
+      };
+
+      if (existing) {
+        await this.prisma.payrollRecord.update({
+          where: { id: existing.id },
+          data: payrollData,
+        });
+      } else {
+        await this.prisma.payrollRecord.create({
+          data: payrollData,
+        });
+      }
+      processedCount++;
+    }
+
+    if (processedCount > 0) {
+      this.eventEmitter?.emit('dashboard.kpis.invalidate', { branchId });
+    }
+
     return {
       count: processedCount,
       processedCount,
-      message: `Successfully generated payroll for ${processedCount} teachers.`
+      message: `Successfully generated payroll for ${processedCount} active employees.`,
     };
   }
 
   /**
-   * Get list of teacher profiles
+   * Get list of teacher profiles with linked Employee record and signed photo URL.
    */
   async getTeachers(branchId: string) {
-    return this.prisma.teacherProfile.findMany({
+    const teachers = await this.prisma.teacherProfile.findMany({
       where: { branchId },
       take: 100,
       include: {
         user: {
           select: { id: true, email: true, isActive: true },
         },
-        teacherSubjects: {
-          include: { subject: true }
+        employee: {
+          select: {
+            id: true,
+            employeeCode: true,
+            category: true,
+            designation: true,
+            department: true,
+            status: true,
+            photoUrl: true,
+          },
         },
-        payrollRecords: true
-      }
+        teacherSubjects: {
+          include: { subject: true },
+        },
+        payrollRecords: true,
+      },
     });
+
+    const signedPhotos = await Promise.all(
+      teachers.map((t) => signR2KeyUrl(this.s3Client, this.bucketName, t.employee?.photoUrl)),
+    );
+
+    return teachers.map((t, idx) => ({
+      ...t,
+      employee: t.employee
+        ? {
+            ...t.employee,
+            photoUrl: signedPhotos[idx] ?? null,
+          }
+        : null,
+    }));
   }
 
   /**
-   * Create a new teacher (creates User and TeacherProfile)
+   * Unified HR overview combining Teaching Faculty & Non-Teaching / Support Staff from Employees.
+   */
+  async getOverview(
+    branchId: string,
+    filters?: { group?: 'TEACHING' | 'NON_TEACHING' | 'ALL'; category?: EmployeeCategory },
+  ) {
+    const employees = await this.prisma.employee.findMany({
+      where: { branchId },
+      include: {
+        teacherProfile: {
+          include: {
+            teacherSubjects: { include: { subject: true } },
+            payrollRecords: {
+              orderBy: [{ year: 'desc' }, { month: 'desc' }],
+              take: 24,
+            },
+          },
+        },
+        user: { select: { id: true, email: true, isActive: true } },
+        payrollRecords: {
+          orderBy: [{ year: 'desc' }, { month: 'desc' }],
+          take: 24,
+        },
+        _count: { select: { documents: true } },
+      },
+      orderBy: [{ status: 'asc' }, { firstName: 'asc' }, { lastName: 'asc' }],
+      take: 250,
+    });
+
+    const signedPhotos = await Promise.all(
+      employees.map((emp) => signR2KeyUrl(this.s3Client, this.bucketName, emp.photoUrl)),
+    );
+
+    const teachingCats = new Set<EmployeeCategory>(TEACHING_EMPLOYEE_CATEGORIES as EmployeeCategory[]);
+    const normalized = employees.map((emp, idx) => {
+      const mergedMap = new Map<string, any>();
+      for (const rec of emp.payrollRecords ?? []) mergedMap.set(rec.id, rec);
+      for (const rec of emp.teacherProfile?.payrollRecords ?? []) mergedMap.set(rec.id, rec);
+      const payrollRecords = Array.from(mergedMap.values()).sort((a, b) =>
+        b.year !== a.year ? b.year - a.year : b.month - a.month,
+      );
+
+      return {
+        ...emp,
+        rawPhotoKey: emp.photoUrl,
+        photoUrl: signedPhotos[idx] ?? null,
+        staffGroup: resolveStaffGroup(emp.category),
+        isTeaching: teachingCats.has(emp.category),
+        payrollRecords,
+      };
+    });
+
+    const teaching = normalized.filter((e) => e.staffGroup === 'TEACHING');
+    const nonTeaching = normalized.filter((e) => e.staffGroup === 'NON_TEACHING');
+
+    let filtered = normalized;
+    if (filters?.group === 'TEACHING') filtered = teaching;
+    if (filters?.group === 'NON_TEACHING') filtered = nonTeaching;
+    if (filters?.category) filtered = filtered.filter((e) => e.category === filters.category);
+
+    const active = normalized.filter((e) => e.status === EmployeeStatus.ACTIVE);
+    const monthlySalaryTotal = active.reduce((sum, e) => sum + (e.baseSalary || 0), 0);
+
+    return {
+      teaching,
+      nonTeaching,
+      employees: filtered,
+      summary: {
+        total: normalized.length,
+        active: active.length,
+        teachingCount: teaching.length,
+        nonTeachingCount: nonTeaching.length,
+        monthlySalaryTotal,
+      },
+    };
+  }
+
+  /**
+   * Unified payroll ledger for both Teachers and Non-Teaching Employees.
+   */
+  async getPayrollRecords(
+    branchId: string,
+    filters?: { month?: number; year?: number; group?: 'TEACHING' | 'NON_TEACHING' | 'ALL' },
+  ) {
+    const records = await this.prisma.payrollRecord.findMany({
+      where: {
+        branchId,
+        ...(filters?.month ? { month: filters.month } : {}),
+        ...(filters?.year ? { year: filters.year } : {}),
+      },
+      include: {
+        teacher: {
+          include: {
+            employee: {
+              select: {
+                id: true,
+                employeeCode: true,
+                firstName: true,
+                lastName: true,
+                category: true,
+                designation: true,
+                photoUrl: true,
+                status: true,
+              },
+            },
+          },
+        },
+        employee: {
+          select: {
+            id: true,
+            employeeCode: true,
+            firstName: true,
+            lastName: true,
+            category: true,
+            designation: true,
+            photoUrl: true,
+            status: true,
+          },
+        },
+      },
+      orderBy: [{ year: 'desc' }, { month: 'desc' }, { createdAt: 'desc' }],
+      take: 300,
+    });
+
+    const signedPhotos = await Promise.all(
+      records.map((r) => {
+        const rawKey = r.employee?.photoUrl ?? r.teacher?.employee?.photoUrl;
+        return signR2KeyUrl(this.s3Client, this.bucketName, rawKey);
+      }),
+    );
+
+    const enriched = records.map((r, idx) => {
+      const emp = r.employee ?? r.teacher?.employee ?? null;
+      const category = emp?.category ?? EmployeeCategory.TEACHER;
+      const staffGroup = resolveStaffGroup(category);
+      const displayName = emp
+        ? `${emp.firstName} ${emp.lastName}`.trim()
+        : r.teacher?.name || 'Staff Member';
+
+      return {
+        ...r,
+        resolvedEmployeeId: emp?.id ?? null,
+        resolvedTeacherId: r.teacherId ?? null,
+        employeeCode: emp?.employeeCode ?? null,
+        employeeName: displayName,
+        category,
+        designation: emp?.designation ?? r.teacher?.specialization ?? 'Faculty',
+        staffGroup,
+        photoUrl: signedPhotos[idx] ?? null,
+      };
+    });
+
+    if (filters?.group === 'TEACHING' || filters?.group === 'NON_TEACHING') {
+      return enriched.filter((r) => r.staffGroup === filters.group);
+    }
+    return enriched;
+  }
+
+  /**
+   * Create a new teacher (creates User, TeacherProfile, and synchronized Employee record)
    */
   async createTeacher(branchId: string, data: CreateTeacherDto) {
     // 1. Get the FACULTY role
     const role = await this.prisma.role.findUnique({
-      where: { name: 'FACULTY' } 
+      where: { name: 'FACULTY' },
     });
 
     if (!role) {
@@ -188,7 +467,9 @@ export class HrService {
       }
       const isPwned = await checkPwnedPassword(data.password);
       if (isPwned) {
-        throw new BadRequestException('This password has been exposed in a data breach. Please choose a different, secure password.');
+        throw new BadRequestException(
+          'This password has been exposed in a data breach. Please choose a different, secure password.',
+        );
       }
     }
 
@@ -205,10 +486,13 @@ export class HrService {
             passwordHash,
             roleId: role.id,
             branchId,
-            isActive: true
-          }
+            isActive: true,
+          },
         });
       }
+
+      const joiningDate =
+        data.joiningDate || data.joinDate ? new Date((data.joiningDate || data.joinDate)!) : new Date();
 
       const teacherProfile = await tx.teacherProfile.create({
         data: {
@@ -221,16 +505,39 @@ export class HrService {
           qualification: data.qualification || null,
           baseSalary: data.baseSalary ?? 0,
           hourlyRate: data.hourlyRate ?? 0,
-          joiningDate: (data.joiningDate || data.joinDate) ? new Date((data.joiningDate || data.joinDate)!) : new Date(),
-        }
+          joiningDate,
+        },
       });
 
-      return { user, teacherProfile };
+      const employeeCode = await allocateEmployeeCode(tx, branchId);
+      const { firstName, lastName } = splitFullName(data.name);
+
+      const employee = await tx.employee.create({
+        data: {
+          branchId,
+          employeeCode,
+          firstName,
+          lastName,
+          category: EmployeeCategory.TEACHER,
+          designation: data.specialization || 'Faculty',
+          phone: data.phone || '0000000000',
+          email: data.email || null,
+          address: data.address || null,
+          joiningDate,
+          baseSalary: data.baseSalary ?? 0,
+          hourlyRate: data.hourlyRate ?? 0,
+          status: EmployeeStatus.ACTIVE,
+          teacherProfileId: teacherProfile.id,
+          userId: user?.id || null,
+        },
+      });
+
+      return { user, teacherProfile, employee };
     });
   }
 
   /**
-   * Get specific teacher details
+   * Get specific teacher details including linked Employee record
    */
   async getTeacherById(branchId: string, id: string) {
     const teacher = await this.prisma.teacherProfile.findFirst({
@@ -239,21 +546,48 @@ export class HrService {
         user: {
           select: { id: true, email: true, isActive: true },
         },
+        employee: {
+          select: {
+            id: true,
+            employeeCode: true,
+            category: true,
+            designation: true,
+            department: true,
+            status: true,
+            photoUrl: true,
+            documents: { orderBy: { uploadedAt: 'desc' } },
+          },
+        },
         teacherSubjects: {
-          include: { subject: true }
+          include: { subject: true },
         },
         payrollRecords: {
-          orderBy: [{ year: 'desc' }, { month: 'desc' }]
-        }
-      }
+          orderBy: [{ year: 'desc' }, { month: 'desc' }],
+        },
+      },
     });
 
     if (!teacher) throw new NotFoundException('Teacher not found');
-    return teacher;
+
+    const signedPhotoUrl = await signR2KeyUrl(
+      this.s3Client,
+      this.bucketName,
+      teacher.employee?.photoUrl,
+    );
+
+    return {
+      ...teacher,
+      employee: teacher.employee
+        ? {
+            ...teacher.employee,
+            photoUrl: signedPhotoUrl,
+          }
+        : null,
+    };
   }
 
   /**
-   * Update a branch-scoped teacher profile
+   * Update a branch-scoped teacher profile and sync linked Employee record
    */
   async updateTeacher(branchId: string, id: string, data: UpdateTeacherDto) {
     const existing = await this.prisma.teacherProfile.findFirst({
@@ -267,25 +601,79 @@ export class HrService {
     if (data.name !== undefined) updateData.name = data.name.trim();
     if (data.phone !== undefined) updateData.phone = data.phone.trim() || null;
     if (data.address !== undefined) updateData.address = data.address.trim() || null;
-    if (data.specialization !== undefined) updateData.specialization = data.specialization.trim() || null;
+    if (data.specialization !== undefined)
+      updateData.specialization = data.specialization.trim() || null;
     if (data.baseSalary !== undefined) updateData.baseSalary = data.baseSalary;
     if (data.hourlyRate !== undefined) updateData.hourlyRate = data.hourlyRate;
 
-    return this.prisma.teacherProfile.update({
-      where: { id: existing.id },
-      data: updateData,
-      include: {
-        user: {
-          select: { id: true, email: true, isActive: true },
+    const updatedTeacher = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.teacherProfile.update({
+        where: { id: existing.id },
+        data: updateData,
+        include: {
+          user: {
+            select: { id: true, email: true, isActive: true },
+          },
+          employee: {
+            select: {
+              id: true,
+              employeeCode: true,
+              category: true,
+              designation: true,
+              status: true,
+              photoUrl: true,
+            },
+          },
+          teacherSubjects: {
+            include: { subject: true },
+          },
+          payrollRecords: {
+            orderBy: [{ year: 'desc' }, { month: 'desc' }],
+          },
         },
-        teacherSubjects: {
-          include: { subject: true },
-        },
-        payrollRecords: {
-          orderBy: [{ year: 'desc' }, { month: 'desc' }],
-        },
-      },
+      });
+
+      if (updated.employee) {
+        const empUpdate: Prisma.EmployeeUpdateInput = {};
+        if (data.name !== undefined) {
+          const { firstName, lastName } = splitFullName(data.name);
+          empUpdate.firstName = firstName;
+          empUpdate.lastName = lastName;
+        }
+        if (data.phone !== undefined) empUpdate.phone = data.phone.trim() || '0000000000';
+        if (data.address !== undefined) empUpdate.address = data.address.trim() || null;
+        if (data.specialization !== undefined) {
+          empUpdate.designation = data.specialization.trim() || null;
+        }
+        if (data.baseSalary !== undefined) empUpdate.baseSalary = data.baseSalary;
+        if (data.hourlyRate !== undefined) empUpdate.hourlyRate = data.hourlyRate;
+
+        if (Object.keys(empUpdate).length > 0) {
+          await tx.employee.update({
+            where: { id: updated.employee.id },
+            data: empUpdate,
+          });
+        }
+      }
+
+      return updated;
     });
+
+    const signedPhotoUrl = await signR2KeyUrl(
+      this.s3Client,
+      this.bucketName,
+      updatedTeacher.employee?.photoUrl,
+    );
+
+    return {
+      ...updatedTeacher,
+      employee: updatedTeacher.employee
+        ? {
+            ...updatedTeacher.employee,
+            photoUrl: signedPhotoUrl,
+          }
+        : null,
+    };
   }
 
   /**
@@ -293,9 +681,9 @@ export class HrService {
    */
   async updatePayrollRecord(branchId: string, id: string, data: UpdatePayrollDto) {
     const payroll = await this.prisma.payrollRecord.findFirst({
-      where: { id, branchId }
+      where: { id, branchId },
     });
-    
+
     if (!payroll) throw new NotFoundException('Payroll record not found');
 
     if (payroll.status === PayrollStatus.PAID) {
@@ -316,9 +704,12 @@ export class HrService {
       }
     }
 
-    return this.prisma.payrollRecord.update({
+    const updated = await this.prisma.payrollRecord.update({
       where: { id },
-      data: updateData
+      data: updateData,
     });
+
+    this.eventEmitter?.emit('dashboard.kpis.invalidate', { branchId });
+    return updated;
   }
 }

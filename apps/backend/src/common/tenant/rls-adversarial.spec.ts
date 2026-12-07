@@ -715,4 +715,143 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
       );
     }
   });
+
+  it('ADV-17: Sprint 4 Employee & EmployeeDocument tables enforce strict PostgreSQL RLS isolation under nkc_app', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    let createdEmpId: string | undefined;
+
+    try {
+      const emp = await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv17-create' },
+        async () => {
+          const created = await prismaService.employee.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              employeeCode: `EMP-ADV-${suffix}`,
+              firstName: 'Suresh',
+              lastName: 'Yadav',
+              category: 'GATE_GUARD',
+              phone: '9876500001',
+              baseSalary: 1500000,
+            },
+          });
+
+          await prismaService.employeeDocument.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              employeeId: created.id,
+              title: 'Aadhaar Copy',
+              docType: 'ID_PROOF',
+              fileName: 'aadhaar.pdf',
+              fileKey: `r2/employees/${MAIN_BRANCH_ID}/${created.id}/documents/adv-${suffix}`,
+              mimeType: 'application/pdf',
+              sizeBytes: 12345,
+            },
+          });
+
+          return created;
+        },
+      );
+
+      createdEmpId = emp.id;
+
+      // Branch B must never see Branch A employee or documents
+      const [northEmpCount, northDocCount] = await tenantAls.run(
+        { branchId: NORTH_BRANCH_ID, bypassRls: false, requestId: 'req-adv17-north' },
+        async () =>
+          Promise.all([
+            prismaService.employee.count({ where: { id: createdEmpId } }),
+            prismaService.employeeDocument.count({ where: { employeeId: createdEmpId } }),
+          ]),
+      );
+
+      assert.strictEqual(northEmpCount, 0);
+      assert.strictEqual(northDocCount, 0);
+
+      // Cross-branch insert triggers RLS 42501
+      await assert.rejects(
+        () =>
+          tenantAls.run(
+            { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv17-hijack' },
+            async () =>
+              prismaService.employee.create({
+                data: {
+                  branchId: NORTH_BRANCH_ID,
+                  employeeCode: `EMP-HIJ-${suffix}`,
+                  firstName: 'Intruder',
+                  lastName: 'Test',
+                  category: 'HELPER',
+                  phone: '9000000000',
+                  baseSalary: 1000,
+                },
+              }),
+          ),
+        /row-level security/i,
+      );
+    } finally {
+      if (createdEmpId) {
+        await tenantAls.run(
+          { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv17-cleanup' },
+          async () => {
+            await prismaService.employeeDocument.deleteMany({ where: { employeeId: createdEmpId } });
+            await prismaService.employee.deleteMany({ where: { id: createdEmpId } });
+          },
+        );
+      }
+    }
+  });
+
+  it('ADV-18: Sprint 4 InstituteSettings & AuditLog enforce branch RLS (BRANCH_ADMIN isolated vs SUPER_ADMIN bypass)', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    let createdLogId: string | undefined;
+
+    try {
+      // Branch-scoped AuditLog in MAIN_BRANCH_ID
+      const log = await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv18-audit-create' },
+        async () =>
+          prismaService.auditLog.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              branchName: 'Main Branch',
+              module: 'SETTINGS',
+              action: 'UPDATE',
+              entity: 'InstituteSettings',
+              entityId: MAIN_BRANCH_ID,
+              summary: `ADV-18 Test Audit ${suffix}`,
+            },
+          }),
+      );
+      createdLogId = log.id;
+
+      // NORTH_BRANCH_ID (bypassRls=false) must see ZERO of MAIN_BRANCH_ID's audit logs or institute settings
+      const [northLogs, northSettingsForMain] = await tenantAls.run(
+        { branchId: NORTH_BRANCH_ID, bypassRls: false, requestId: 'req-adv18-north-read' },
+        async () =>
+          Promise.all([
+            prismaService.auditLog.findMany({ where: { id: createdLogId } }),
+            prismaService.instituteSettings.findMany({ where: { branchId: MAIN_BRANCH_ID } }),
+          ]),
+      );
+      assert.strictEqual(northLogs.length, 0);
+      assert.strictEqual(northSettingsForMain.length, 0);
+
+      // SUPER_ADMIN global bypass (bypassRls=true) can read across branches cleanly
+      const globalLogs = await tenantAls.run(
+        { bypassRls: true, requestId: 'req-adv18-global' },
+        async () => prismaService.auditLog.findMany({ where: { id: createdLogId } }),
+      );
+      assert.strictEqual(globalLogs.length, 1);
+      assert.strictEqual(globalLogs[0].branchId, MAIN_BRANCH_ID);
+    } finally {
+      if (createdLogId) {
+        await tenantAls.run(
+          { bypassRls: true, requestId: 'req-adv18-cleanup' },
+          async () => {
+            await prismaService.auditLog.deleteMany({ where: { id: createdLogId } });
+          },
+        );
+      }
+    }
+  });
 });

@@ -39,22 +39,25 @@ Standard email-submission / token-consumption pages. Call `POST /auth/forgot-pas
 ### `/` — Dashboard Home
 
 **File:** `app/(dashboard)/page.tsx`  
-**Data:** Server-rendered `GET /reports/kpis?branchId=<activeBranchId>` with a 60-second Next.js revalidation tag scoped to the active branch.
-**Sections rendered:** Total Students, Active Leads, Revenue This Month, Today's Classes (4 KPI cards); Today's Schedule; Outstanding Fees (top 5 pending invoices by amount desc); Recent Admissions (last 5); Upcoming Exams (next 3); Notice Board (last 3).
-**Loading:** Suspense fallback with deterministic KPI and section skeletons. **Error:** shared dashboard error state. **Empty:** shared empty states for each data section and for missing branch context.
+**Data:** Server-rendered `GET /reports/kpis?branchId=<activeBranchId>` with a 60-second Next.js revalidation tag scoped to the active branch.  
+**Sections rendered:** Total Students, Active Leads, Revenue This Month, Today's Classes (4 KPI cards); Operating Expenses & Cashflow Snapshot (Fee Inflow, Maintenance Outflow + pending payables, Payroll Settled, Net Surplus); 6-month Inflow vs Operating Outflow chart + Attendance Pulse (`DashboardTrends`); Today's Schedule; Outstanding Fees; Recent Admissions; Upcoming Exams; Notice Board.  
+**Loading:** Suspense fallback with deterministic KPI and section skeletons. **Error:** shared dashboard error state. **Empty:** shared empty states for each data section and for missing branch context.  
 **Notice Board:** Notices are filtered through their creating user's branch; SUPER_ADMIN branch selection is honored and non-SUPER_ADMIN requests remain restricted to the authenticated user's branch.
 
 ### `(dashboard)/layout.tsx` & `layout-client.tsx` — Sidebar Shell
 
-**Branch switcher & Role Shell:** `GET /branches` via React Query (`staleTime: 5m`, enabled only for `SUPER_ADMIN`); non-`SUPER_ADMIN` staff see a locked read-only branch pill (`user.branchName`). Navigation groups, Command Palette (`⌘K`) items, and fail-closed client/middleware route guards follow `lib/rbac.ts` (`canAccessRoute`, `getDefaultRouteForRole`, excluding `STUDENT`). Changing branch for `SUPER_ADMIN` calls `setBranchId()` → React Query clears and refetches branch-scoped queries. Includes `<RouteProgress />` (with `startRouteProgress()` triggered on `<a>` clicks, `popstate`, and programmatic `router.push` calls), App Router `loading.tsx` skeletons across 19 dashboard routes, and `<AccountMenu />` with a `Signing out…` transition state calling `POST /auth/logout` once cleanly.  
-**Sidebar nav groups:** Overview (Dashboard, Reports) / Academics (Admissions, Students, Attendance, Exams, Batches, Academic Sessions) / Finance (Fees) / Operations (Timetable, Rooms, Inventory, Branches) / Human Resources (Staff, HR, Maintenance) / System (Settings).  
+**Branch switcher & Role Shell:** `GET /branches` via React Query (`staleTime: 5m`, enabled only for `SUPER_ADMIN`); non-`SUPER_ADMIN` staff see a locked read-only branch pill (`user.branchName`). Navigation groups, Command Palette (`⌘K`) items, and fail-closed client/middleware route guards follow `lib/rbac.ts` (`canAccessRoute`, `getDefaultRouteForRole`, excluding `STUDENT`). Changing branch for `SUPER_ADMIN` calls `setBranchId()` → React Query clears and refetches branch-scoped queries. Includes `<RouteProgress />` (with `startRouteProgress()` triggered on `<a>` clicks, `popstate`, and programmatic `router.push` calls), App Router `loading.tsx` skeletons across dashboard routes, and `<AccountMenu />` with a `Signing out…` transition state calling `POST /auth/logout` once cleanly.  
+**Sidebar nav groups:** Overview (Dashboard, Reports) / Academics (Admissions, Students, Attendance, Exams, Batches, Academic Sessions) / Finance (Fees, Payroll Runs for Accountants) / Operations (Timetable, Rooms, Inventory + ID Cards child, Branches) / Human Resources (Staff & Access, Employees, HR & Payroll, Maintenance) / System (Settings).  
 **Logout:** `POST /auth/logout` → clear Zustand → `window.location.href = '/login'`.
 
 ### `/settings`
 
-**File:** `app/(dashboard)/settings/page.tsx`  
-**Purpose:** Account & Security Settings — password updates, workspace appearance, notification preferences link, and **Google Authenticator (TOTP) Two-Factor Authentication** (`SUPER_ADMIN` only; hidden for non-`SUPER_ADMIN` roles).  
-**2FA Flow:** Queries `GET /auth/mfa/status` (`{ mfaEnabled, backupCodesRemaining }`); disabled/rotate flow calls `POST /auth/mfa/setup` (renders crisp `#FFFFFF`-padded QR code + collapsible manual secret) → `POST /auth/mfa/confirm-setup` (verifies 6-digit TOTP and displays 10 recovery codes with Copy All & `.txt` download); enabled state displays remaining backup code count and opens a confirmation modal calling `POST /auth/mfa/disable` (requires current password + 6-digit TOTP or 8-char backup code).
+**Files:** `app/(dashboard)/settings/page.tsx`, `components/settings/institute-settings-tab.tsx`, `components/settings/audit-logs-tab.tsx`  
+**Purpose:** 4-tab workspace:
+1. **Institute Profile & Operations:** Branch identity, helpline contact, working days, bell & attendance cutoff timings, fee grace days, receipt/enrollment prefixes, currency, and low-stock thresholds (`GET`/`PATCH /settings/institute`, editable by `SUPER_ADMIN`/`BRANCH_ADMIN`; reused on Fee Receipt, ID Card, and Report Card PDFs).
+2. **Account & Security:** Profile identity, Workspace Appearance (`light` / `dark` / `system`), Password change (`POST /auth/change-password`), and Google Authenticator 2FA (`SUPER_ADMIN` only).
+3. **Activity Audit Logs (`SUPER_ADMIN` & `BRANCH_ADMIN`):** Filter by branch (`SUPER_ADMIN` All Branches / single branch; `BRANCH_ADMIN` strictly locked to assigned branch via RLS), module, action, date range, and search; inspect sanitized metadata/diff modals; export formula-safe CSV (`GET /audit-logs`, `GET /audit-logs/export`).
+4. **Admin Tools:** Shortcuts to Notification Templates, Employees, Payroll, Branches, and Staff RBAC.
 
 ### `/settings/notifications`
 
@@ -126,28 +129,22 @@ Branch-wide ledger & smart fee templates filterable by Academic Session (`?sessi
 Weekly grid with Academic Session filter toolbar (`?sessionId=`, defaulted to `currentSession`), batch/teacher/room filtering, rich room & session badges on calendar cards, and session creation/edit modal filtering batches by selected session & active rooms. Server runs 3-axis conflict check plus active-room & session-match validation.  
 **Endpoints:** `GET /timetable?sessionId=`, `POST /timetable`, `PUT /timetable/:id`, `DELETE /timetable/:id`.
 
-### `/hr` — Teacher Directory
+### `/employees` & `/hr` — Unified Workforce Directory & Payroll
 
-**File:** `app/(dashboard)/hr/page.tsx`  
-TanStack Table listing teachers. "Add Teacher" dialog: name/phone/address/specialization/salary fields; optional login account creation checkbox.  
-Salary entered as ₹ (float in form) → multiplied ×100 before POST (backend stores in paise).  
-**Endpoints:** `GET /hr/teachers`, `POST /hr/teachers`, `GET /hr/teachers/:id`, `PATCH /hr/teachers/:id`, `GET /hr/teachers/:id/workload`.
-
-### `/hr/payroll`
-
-Generate payroll for a month: `POST /hr/payroll/generate { month, year }`.  
-Adjust + mark paid: `PUT /hr/payroll/:id { bonus, deductions, status }`.
+- `/employees`, `/employees/new`, `/employees/[id]`, `/employees/[id]/edit` (shared `components/employees/employee-form.tsx`) — Unified directory for all 17 `EmployeeCategory` values segmented into **Teaching** vs **Office & Support Staff** (Guards, Cooks, Drivers, Receptionists, Counselors, Wardens, Helpers, Peons, Cleaners, Maintenance), with `EMP-XXX` sequential codes, R2 profile photos & verified R2 document vault (`ID_PROOF`, `RESUME`, `JOINING_LETTER`, `POLICE_VERIFICATION`, `DRIVING_LICENSE`, `EXPERIENCE_CERT`, `OTHER`), bank/UPI/PAN salary setup, status switching, and synced payroll ledger.
+- `/hr` & `/hr/[teacherId]` — Synchronized Teaching Faculty & Office/Support tabs (`/hr/overview`, `/hr/teachers`). Creating or editing a teacher (`TEACHER`) automatically creates/updates the corresponding `Employee` record.
+- `/hr/payroll` — Unified payroll runs (`/hr/payroll`, `/hr/payroll/generate`, `PUT /hr/payroll/:id`) covering BOTH active Teachers (workload/base salary) and non-teaching `Employee` records, updating dashboard cashflow KPIs on settlement.
 
 ### `/operations/inventory` & `/operations/id-cards`
 
 - `/operations/inventory` — Catalog CRUD across 11 `InventoryCategory` values (`isStudentIssuable`, `isPaidForStudent`, `unit`), atomic stock replenishment & issuance (`STUDENT_ISSUE`, `INTERNAL_USE`, `RESTOCK`, `ADJUSTMENT`), auto-generated student `FeeInstallment` billing for paid student issues, and unified issuance/ledger history tab.
-- `/operations/id-cards` (nested under `Inventory` in sidebar nav for roles with both permissions) — Single & bulk (`2×2` A4 cut-grid) ID Card Studio filtering by Academic Session, Course, Batch, and selective student checkboxes with live R2 photo preview, branch contact details, and embedded QR verification PDFs.
+- `/operations/id-cards` (nested under `Inventory` in sidebar nav for roles with both permissions) — Single & bulk (`2×2` A4 cut-grid) ID Card Studio filtering by Academic Session, Course, Batch, and selective student checkboxes with live R2 photo preview, `InstituteSettings` branding/contact headers, and embedded QR verification PDFs.
 
 ### `/branches`, `/staff`, `/maintenance`, `/reports`, `/rooms`, `/batches`
 
 - `/rooms` — Manage classrooms, labs, halls & facilities (`roomType`, `floor`, `building`, facility presets/tags, `description`, `isActive` scheduling status, filter by room type).
 - `/batches` — Course & Academic Session filtering/modals with automatic start/end date sync from the selected `AcademicSession`.
-- `/maintenance` — Campus repair & expense ledger with optional room linkage (`roomId`).
+- `/maintenance` — Rich repair & operating expense ledger (`18` categories, priority, work status, vendor/invoice fields, optional room metadata, `UNPAID`/`PARTIAL`/`PAID` tracking, and `Mark Paid` modal) synced directly to `ReportsService.getDashboardKpis`.
 - `/reports` — Dashboard KPI trends, async CSV exports, and live **Exam & Cohort Performance** analytics (`GET /reports/academic-performance`) filterable by Session and Batch.
 
 ---
@@ -568,17 +565,22 @@ Requires active branch (`@ActiveBranch()`). `GET` supports `?sessionId=` filter 
 
 ---
 
-### Maintenance — `GET /maintenance`
+### Employees & HR — `/employees`, `/hr`
 
-Query: `?branchId` (SUPER_ADMIN override), `?search`, `?status`.
+- `GET /employees`, `POST /employees`, `GET /employees/:id`, `PATCH /employees/:id`, `PATCH /employees/:id/status` — Branch-scoped unified workforce CRUD (`group=ALL|TEACHING|NON_TEACHING`, `category`, `status`, `search`). Creating/updating `TEACHER` syncs `TeacherProfile` cleanly.
+- `POST /employees/:id/upload-intent`, `POST /employees/:id/documents/confirm`, `GET /employees/:id/documents/:docId/download`, `DELETE /employees/:id/documents/:docId` — Cloudflare R2 photo & verified document management with `HeadObjectCommand` size (`<=10MB`) & MIME validation.
+- `GET /hr/overview`, `GET /hr/payroll`, `GET /hr/teachers`, `POST /hr/payroll/generate`, `PUT /hr/payroll/:id` — Unified payroll generation across active Teachers and Non-Teaching Employees, emitting `dashboard.kpis.invalidate` on updates.
 
-### Maintenance — `POST /maintenance`
+### Maintenance — `/maintenance`
 
-Non-SUPER_ADMIN: `branchId` forced to `user.branchId`.
+- `GET /maintenance` (`?search=`, `?status=`, `?paymentStatus=`, `?workStatus=`, `?category=`, `?roomId=`), `GET /maintenance/summary`
+- `POST /maintenance`, `PATCH /maintenance/:id`, `POST /maintenance/:id/mark-paid`, `PATCH /maintenance/:id/payment`, `PATCH /maintenance/:id/resolve`
+- Restricted to `SUPER_ADMIN`, `BRANCH_ADMIN`, `ACCOUNTANT`; emits `dashboard.kpis.invalidate` on all mutations.
 
-### Maintenance — `PATCH /maintenance/:id/resolve`
+### Settings & Audit Logs — `/settings/institute`, `/audit-logs`
 
-Sets `status: RESOLVED`, `resolvedAt: now()`, creates audit log.
+- `GET /settings/institute` & `PATCH /settings/institute` (updates restricted to `SUPER_ADMIN` & scoped `BRANCH_ADMIN`) — Daily institute defaults and PDF branding metadata (`InstituteSettings`).
+- `GET /audit-logs` & `GET /audit-logs/export` (CSV with formula neutralization) — Annotated with `@AllowGlobalBranchAccess()`; `SUPER_ADMIN` can inspect `ALL` or specific `targetBranchId`, while `BRANCH_ADMIN` stays locked to own branch under RLS. Mutating routes & failed auth attempts are recorded via `ActivityAuditInterceptor` with recursive credential redaction (`audit.sanitizer.ts`).
 
 ---
 

@@ -494,6 +494,11 @@ export class ExamsService {
 
     if (!student || !exam) throw new NotFoundException('Data not found');
 
+    const instituteSettings =
+      (await (this.prisma as any).instituteSettings
+        ?.findUnique?.({ where: { branchId } })
+        .catch(() => null)) ?? null;
+
     const results = await this.prisma.examResult.findMany({
       where: { examId, studentId },
       include: { subject: true }
@@ -593,6 +598,20 @@ export class ExamsService {
           null;
         const courseName = (student as any).course?.name || null;
 
+        if (instituteSettings?.displayName) {
+          doc.fontSize(16).text(instituteSettings.displayName, { align: 'center' });
+          const metaLine = [
+            instituteSettings.address,
+            instituteSettings.supportPhone,
+            instituteSettings.supportEmail,
+          ]
+            .filter(Boolean)
+            .join(' • ');
+          if (metaLine) {
+            doc.fontSize(9).text(metaLine, { align: 'center' });
+          }
+          doc.moveDown(0.4);
+        }
         doc.fontSize(20).text('Report Card', { align: 'center' });
         doc.moveDown();
         doc.fontSize(14).text(`Name: ${student.firstName} ${student.lastName}`);

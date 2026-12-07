@@ -691,10 +691,14 @@ export class FeesService {
             tx.auditLog.create({
               data: {
                 userId: user.id,
-                action: AuditAction.CREATE,
+                branchId: effectiveBranchId,
+                actorName: (user as any).name || user.email || null,
+                module: 'FEES',
+                action: AuditAction.PAYMENT,
                 entity: 'PaymentTransaction',
                 entityId: transaction.id,
-                newData: JSON.stringify({ amount, receiptNumber, branchId: effectiveBranchId }),
+                summary: `Collected ₹${(amount / 100).toLocaleString('en-IN')} fee payment (${receiptNumber})`,
+                newData: JSON.stringify({ amount, receiptNumber, branchId: effectiveBranchId, method }),
                 ipAddress: auditContext?.ip || null,
                 userAgent: auditContext?.userAgent || null,
               },
@@ -739,7 +743,12 @@ export class FeesService {
 
     if (!receipt) throw new NotFoundException('Receipt not found');
 
-    const pdfBuffer = await this.buildPdfBuffer(receipt);
+    const instituteSettings =
+      (await (this.prisma as any).instituteSettings
+        ?.findUnique?.({ where: { branchId: receipt.transaction.branchId } })
+        .catch(() => null)) ?? null;
+
+    const pdfBuffer = await this.buildPdfBuffer(receipt, instituteSettings);
     
     // Upload to S3
     const fileKey = `receipts/${receipt.transaction.branchId}/${new Date().getFullYear()}/${receipt.receiptNumber.split('/').join('_')}.pdf`;
@@ -772,7 +781,7 @@ export class FeesService {
     return presignedUrl;
   }
 
-  private buildPdfBuffer(receipt: any): Promise<Buffer> {
+  private buildPdfBuffer(receipt: any, instituteSettings?: any): Promise<Buffer> {
     return new Promise((resolve, reject) => {
       try {
         const doc = new PDFDocument({ margin: 50 });
@@ -781,7 +790,24 @@ export class FeesService {
         doc.on('end', () => resolve(Buffer.concat(buffers)));
 
         // Header
-        doc.fontSize(20).text('FEE RECEIPT', { align: 'center' });
+        const headerTitle =
+          instituteSettings?.displayName || receipt.transaction.branch?.name || 'NKC INSTITUTE';
+        doc.fontSize(18).text(headerTitle, { align: 'center' });
+        if (instituteSettings?.tagline) {
+          doc.fontSize(10).text(instituteSettings.tagline, { align: 'center' });
+        }
+        const contactLine = [
+          instituteSettings?.address,
+          instituteSettings?.supportPhone,
+          instituteSettings?.supportEmail,
+        ]
+          .filter(Boolean)
+          .join(' • ');
+        if (contactLine) {
+          doc.fontSize(9).text(contactLine, { align: 'center' });
+        }
+        doc.moveDown(0.5);
+        doc.fontSize(16).text('FEE RECEIPT', { align: 'center' });
         doc.moveDown();
 
         // Branch Info

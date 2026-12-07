@@ -68,6 +68,9 @@ enum AuditAction {
   LOGOUT
   PASSWORD_CHANGE
   EXPORT
+  PAYMENT
+  ISSUE
+  SECURITY
 }
 
 enum LeadStatus {
@@ -90,8 +93,11 @@ enum InstallmentStatus {
 enum PaymentMethod {
   CASH
   UPI
+  BANK_TRANSFER
   CHEQUE
+  CARD
   ONLINE
+  OTHER
 }
 
 enum PaymentStatus {
@@ -182,8 +188,20 @@ enum StockTransactionType {
 }
 
 enum ExpenseCategory {
-  ELECTRONICS
+  ELECTRICAL
+  PLUMBING
+  HVAC_AC
   FURNITURE
+  CLEANING_HOUSEKEEPING
+  IT_EQUIPMENT
+  INTERNET_UTILITIES
+  RENT_LEASE
+  SECURITY
+  TRANSPORT_FUEL
+  MESS_KITCHEN
+  BUILDING_REPAIR
+  STATIONERY_SUPPLIES
+  ELECTRONICS
   MAINTENANCE
   STATIONERY
   UTILITIES
@@ -193,6 +211,77 @@ enum ExpenseCategory {
 enum ExpenseStatus {
   PENDING
   RESOLVED
+}
+
+enum MaintenancePriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum MaintenanceWorkStatus {
+  REPORTED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum ExpensePaymentStatus {
+  UNPAID
+  PARTIAL
+  PAID
+}
+
+enum EmployeeCategory {
+  TEACHER
+  LAB_ASSISTANT
+  OFFICE_STAFF
+  COUNSELOR
+  RECEPTIONIST
+  ACCOUNTANT
+  WARDEN
+  LIBRARIAN
+  GATE_GUARD
+  COOK
+  DRIVER
+  HELPER
+  MAID
+  PEON
+  CLEANER
+  MAINTENANCE_STAFF
+  OTHER
+}
+
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  DAILY_WAGE
+}
+
+enum PaymentFrequency {
+  MONTHLY
+  WEEKLY
+  DAILY
+}
+
+enum EmployeeStatus {
+  ACTIVE
+  ON_LEAVE
+  INACTIVE
+  TERMINATED
+}
+
+enum EmployeeDocumentType {
+  PHOTO
+  ID_PROOF
+  RESUME
+  JOINING_LETTER
+  POLICE_VERIFICATION
+  DRIVING_LICENSE
+  EXPERIENCE_CERT
+  OTHER
 }
 
 enum RoomType {
@@ -250,6 +339,10 @@ model Branch {
   materialIssues        MaterialIssue[]
   inventoryIssuances    InventoryIssuance[]
   maintenanceExpenses   MaintenanceExpense[]
+  employees             Employee[]
+  employeeDocuments     EmployeeDocument[]
+  instituteSettings     InstituteSettings?
+  auditLogs             AuditLog[]
 
   @@map("branches")
 }
@@ -352,6 +445,7 @@ model User {
   assignedLeads     Lead[]             @relation("LeadCounselor")
   leadFollowUps     LeadFollowUp[]
   teacherProfile     TeacherProfile?
+  employeeProfile    Employee?
   issuedMaterials    MaterialIssue[]     @relation("Issuer")
   inventoryIssuances InventoryIssuance[] @relation("InventoryIssuer")
 
@@ -688,21 +782,31 @@ model Notice {
 // ─── Audit Log (append-only) ──────────────────────────────────────────────────
 
 model AuditLog {
-  id        String      @id @default(uuid()) @db.Uuid
-  userId    String?     @map("user_id") @db.Uuid
-  action    AuditAction
-  entity    String      @db.VarChar(100) // table/model name
-  entityId  String      @map("entity_id") @db.VarChar(100)
-  oldData   Json?       @map("old_data")
-  newData   Json?       @map("new_data")
-  ipAddress String?     @map("ip_address") @db.VarChar(45) // supports IPv6
-  userAgent String?     @map("user_agent") @db.Text
-  createdAt DateTime    @default(now()) @map("created_at") @db.Timestamptz
+  id         String      @id @default(uuid()) @db.Uuid
+  userId     String?     @map("user_id") @db.Uuid
+  branchId   String?     @map("branch_id") @db.Uuid
+  branchName String?     @map("branch_name") @db.VarChar(150)
+  actorName  String?     @map("actor_name") @db.VarChar(150)
+  actorRole  String?     @map("actor_role") @db.VarChar(50)
+  module     String?     @db.VarChar(60)
+  action     AuditAction
+  entity     String      @db.VarChar(100) // table/model name
+  entityId   String      @map("entity_id") @db.VarChar(100)
+  summary    String?     @db.VarChar(500)
+  oldData    Json?       @map("old_data")
+  newData    Json?       @map("new_data")
+  metadata   Json?
+  ipAddress  String?     @map("ip_address") @db.VarChar(45) // supports IPv6
+  userAgent  String?     @map("user_agent") @db.Text
+  createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz
 
-  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
 
   // NOTE: No updatedAt — audit logs are strictly append-only
   @@index([userId, createdAt])
+  @@index([branchId, createdAt])
+  @@index([module, createdAt])
   @@index([entity, entityId])
   @@index([entity, entityId, createdAt])
   @@index([action, createdAt])
@@ -997,9 +1101,85 @@ model TeacherProfile {
   payrollRecords  PayrollRecord[]
   timetableSessions TimetableSession[]
   examsInvigilated  Exam[] @relation("ExamInvigilator")
+  employee        Employee?
 
   @@index([branchId])
   @@map("teacher_profiles")
+}
+
+model Employee {
+  id                    String           @id @default(uuid()) @db.Uuid
+  branchId              String           @map("branch_id") @db.Uuid
+  employeeCode          String           @map("employee_code") @db.VarChar(30)
+  firstName             String           @map("first_name") @db.VarChar(100)
+  lastName              String           @map("last_name") @db.VarChar(100)
+  category              EmployeeCategory
+  designation           String?          @db.VarChar(120)
+  department            String?          @db.VarChar(100)
+  photoUrl              String?          @map("photo_url") @db.Text
+  dob                   DateTime?        @db.Date
+  gender                Gender?
+  bloodGroup            BloodGroup?      @map("blood_group")
+  phone                 String           @db.VarChar(20)
+  alternatePhone        String?          @map("alternate_phone") @db.VarChar(20)
+  email                 String?          @db.VarChar(255)
+  address               String?          @db.Text
+  city                  String?          @db.VarChar(100)
+  state                 String?          @db.VarChar(100)
+  pincode               String?          @db.VarChar(12)
+  emergencyContactName  String?          @map("emergency_contact_name") @db.VarChar(150)
+  emergencyContactPhone String?          @map("emergency_contact_phone") @db.VarChar(20)
+  joiningDate           DateTime         @default(now()) @map("joining_date") @db.Date
+  employmentType        EmploymentType   @default(FULL_TIME) @map("employment_type")
+  shiftTiming           String?          @map("shift_timing") @db.VarChar(80)
+  baseSalary            Int              @default(0) @map("base_salary") // paise
+  hourlyRate            Int              @default(0) @map("hourly_rate") // paise
+  paymentFrequency      PaymentFrequency @default(MONTHLY) @map("payment_frequency")
+  bankName              String?          @map("bank_name") @db.VarChar(120)
+  bankAccountNo         String?          @map("bank_account_no") @db.VarChar(50)
+  ifscCode              String?          @map("ifsc_code") @db.VarChar(20)
+  upiId                 String?          @map("upi_id") @db.VarChar(100)
+  panNumber             String?          @map("pan_number") @db.VarChar(20)
+  govIdType             String?          @map("gov_id_type") @db.VarChar(40)
+  govIdLast4            String?          @map("gov_id_last4") @db.VarChar(10)
+  status                EmployeeStatus   @default(ACTIVE)
+  notes                 String?          @db.Text
+  teacherProfileId      String?          @unique @map("teacher_profile_id") @db.Uuid
+  userId                String?          @unique @map("user_id") @db.Uuid
+  createdAt             DateTime         @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt             DateTime         @updatedAt @map("updated_at") @db.Timestamptz
+
+  branch         Branch             @relation(fields: [branchId], references: [id])
+  teacherProfile TeacherProfile?    @relation(fields: [teacherProfileId], references: [id], onDelete: SetNull)
+  user           User?              @relation(fields: [userId], references: [id], onDelete: SetNull)
+  documents      EmployeeDocument[]
+  payrollRecords PayrollRecord[]
+
+  @@unique([branchId, employeeCode])
+  @@index([branchId, status])
+  @@index([branchId, category])
+  @@index([branchId, createdAt])
+  @@map("employees")
+}
+
+model EmployeeDocument {
+  id         String               @id @default(uuid()) @db.Uuid
+  branchId   String               @map("branch_id") @db.Uuid
+  employeeId String               @map("employee_id") @db.Uuid
+  title      String               @db.VarChar(150)
+  docType    EmployeeDocumentType @default(OTHER) @map("doc_type")
+  fileName   String               @map("file_name") @db.VarChar(255)
+  fileKey    String               @unique @map("file_key") @db.VarChar(255)
+  mimeType   String               @map("mime_type") @db.VarChar(100)
+  sizeBytes  Int                  @map("size_bytes")
+  uploadedAt DateTime             @default(now()) @map("uploaded_at") @db.Timestamptz
+
+  branch   Branch   @relation(fields: [branchId], references: [id])
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId])
+  @@index([branchId, employeeId])
+  @@map("employee_documents")
 }
 
 model TeacherSubject {
@@ -1017,7 +1197,8 @@ model TeacherSubject {
 
 model PayrollRecord {
   id          String        @id @default(uuid()) @db.Uuid
-  teacherId   String        @map("teacher_id") @db.Uuid
+  teacherId   String?       @map("teacher_id") @db.Uuid
+  employeeId  String?       @map("employee_id") @db.Uuid
   branchId    String        @map("branch_id") @db.Uuid
   month       Int           @db.SmallInt
   year        Int           @db.SmallInt
@@ -1029,12 +1210,15 @@ model PayrollRecord {
   createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz
   updatedAt   DateTime      @updatedAt @map("updated_at") @db.Timestamptz
 
-  teacher TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
-  branch  Branch         @relation(fields: [branchId], references: [id])
+  teacher  TeacherProfile? @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  employee Employee?       @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  branch   Branch          @relation(fields: [branchId], references: [id])
 
   @@unique([teacherId, month, year])
+  @@unique([employeeId, month, year])
   @@index([branchId, month, year])
   @@index([teacherId])
+  @@index([employeeId])
   @@map("payroll_records")
 }
 
@@ -1139,24 +1323,68 @@ model MaterialIssue {
 // ─── Phase 16: Maintenance & Expenses ──────────────────────────────────────────
 
 model MaintenanceExpense {
-  id          String          @id @default(uuid()) @db.Uuid
-  branchId    String          @map("branch_id") @db.Uuid
-  roomId      String?         @map("room_id") @db.Uuid
-  title       String          @db.VarChar(200)
-  category    ExpenseCategory
-  amount      Int             // Stored in paise/cents
-  paymentMode PaymentMethod   @map("payment_mode")
-  status      ExpenseStatus   @default(PENDING)
-  explanation String?         @db.Text
-  resolvedAt  DateTime?       @map("resolved_at") @db.Timestamptz
-  createdAt   DateTime        @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt   DateTime        @updatedAt @map("updated_at") @db.Timestamptz
+  id               String                @id @default(uuid()) @db.Uuid
+  branchId         String                @map("branch_id") @db.Uuid
+  roomId           String?               @map("room_id") @db.Uuid
+  title            String                @db.VarChar(200)
+  category         ExpenseCategory
+  priority         MaintenancePriority   @default(MEDIUM)
+  workStatus       MaintenanceWorkStatus @default(COMPLETED) @map("work_status")
+  paymentStatus    ExpensePaymentStatus  @default(PAID) @map("payment_status")
+  amount           Int                   // Total amount in paise/cents
+  paidAmount       Int                   @default(0) @map("paid_amount") // Paid amount in paise
+  paymentMode      PaymentMethod?        @map("payment_mode")
+  paymentReference String?               @map("payment_reference") @db.VarChar(120)
+  expenseDate      DateTime              @default(now()) @map("expense_date") @db.Date
+  paidDate         DateTime?             @map("paid_date") @db.Timestamptz
+  vendorName       String?               @map("vendor_name") @db.VarChar(150)
+  vendorPhone      String?               @map("vendor_phone") @db.VarChar(20)
+  invoiceNumber    String?               @map("invoice_number") @db.VarChar(80)
+  status           ExpenseStatus         @default(PENDING)
+  explanation      String?               @db.Text
+  notes            String?               @db.Text
+  resolvedAt       DateTime?             @map("resolved_at") @db.Timestamptz
+  createdAt        DateTime              @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt        DateTime              @updatedAt @map("updated_at") @db.Timestamptz
 
-  branch      Branch          @relation(fields: [branchId], references: [id])
-  room        Room?           @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  branch Branch @relation(fields: [branchId], references: [id])
+  room   Room?  @relation(fields: [roomId], references: [id], onDelete: SetNull)
 
   @@index([branchId, status])
+  @@index([branchId, paymentStatus])
+  @@index([branchId, expenseDate])
   @@index([branchId, createdAt])
   @@index([branchId, roomId])
   @@map("maintenance_expenses")
+}
+
+// ─── Phase 17: Institute Operational Settings ──────────────────────────────────
+
+model InstituteSettings {
+  id                       String   @id @default(uuid()) @db.Uuid
+  branchId                 String   @unique @map("branch_id") @db.Uuid
+  displayName              String   @map("display_name") @db.VarChar(150)
+  tagline                  String?  @db.VarChar(200)
+  supportEmail             String?  @map("support_email") @db.VarChar(255)
+  supportPhone             String?  @map("support_phone") @db.VarChar(20)
+  website                  String?  @db.VarChar(255)
+  address                  String?  @db.Text
+  city                     String?  @db.VarChar(100)
+  state                    String?  @db.VarChar(100)
+  pincode                  String?  @db.VarChar(20)
+  workingDays              String[] @default(["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"]) @map("working_days")
+  openingTime              String   @default("08:00") @map("opening_time") @db.VarChar(5)
+  closingTime              String   @default("19:00") @map("closing_time") @db.VarChar(5)
+  attendanceCutoffTime     String   @default("10:30") @map("attendance_cutoff_time") @db.VarChar(5)
+  defaultGracePeriodDays   Int      @default(7) @map("default_grace_period_days")
+  receiptPrefix            String   @default("NKC-REC") @map("receipt_prefix") @db.VarChar(20)
+  enrollmentPrefix         String   @default("NKC") @map("enrollment_prefix") @db.VarChar(20)
+  currencyCode             String   @default("INR") @map("currency_code") @db.VarChar(10)
+  lowStockDefaultThreshold Int      @default(10) @map("low_stock_default_threshold")
+  createdAt                DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt                DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  branch Branch @relation(fields: [branchId], references: [id])
+
+  @@map("institute_settings")
 }

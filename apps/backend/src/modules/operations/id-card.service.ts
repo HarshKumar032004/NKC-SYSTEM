@@ -193,21 +193,37 @@ export class IdCardService {
 
   private async fetchBranchMeta(branchId: string) {
     const branchDelegate = (this.prisma as any).branch;
+    const settingsDelegate = (this.prisma as any).instituteSettings;
     if (!branchDelegate?.findFirst) return null;
-    return branchDelegate.findFirst({
-      where: { id: branchId },
-      select: {
-        id: true,
-        name: true,
-        code: true,
-        address: true,
-        contactPhone: true,
-        email: true,
-        city: true,
-        state: true,
-        zipCode: true,
-      },
-    });
+    const [branch, settings] = await Promise.all([
+      branchDelegate.findFirst({
+        where: { id: branchId },
+        select: {
+          id: true,
+          name: true,
+          code: true,
+          address: true,
+          contactPhone: true,
+          email: true,
+          city: true,
+          state: true,
+          zipCode: true,
+        },
+      }),
+      settingsDelegate?.findUnique?.({ where: { branchId } }).catch(() => null) ??
+        Promise.resolve(null),
+    ]);
+    if (!branch && !settings) return null;
+    return {
+      ...branch,
+      displayName: settings?.displayName || branch?.name || 'NKC INSTITUTE',
+      tagline: settings?.tagline || null,
+      address: settings?.address || branch?.address || null,
+      city: settings?.city || branch?.city || null,
+      contactPhone: settings?.supportPhone || branch?.contactPhone || null,
+      email: settings?.supportEmail || branch?.email || null,
+      website: settings?.website || null,
+    };
   }
 
   private buildFilterWhere(branchId: string, filterOrBatchId: string | BulkIdCardFilter) {
@@ -317,7 +333,7 @@ export class IdCardService {
       .fillColor('#ffffff')
       .font('Helvetica-Bold')
       .fontSize(11)
-      .text('NKC INSTITUTE', x + 10, y + 10, {
+      .text(this.truncate((branch?.displayName || 'NKC INSTITUTE').toUpperCase(), 32), x + 10, y + 10, {
         width: cardWidth - 20,
         align: 'center',
       });
@@ -339,7 +355,7 @@ export class IdCardService {
       ? this.truncate(branchAddressParts, 50)
       : branch?.contactPhone
         ? `Helpline: ${branch.contactPhone}`
-        : 'Excellence in Education';
+        : branch?.tagline || 'Excellence in Education';
     doc
       .fillColor('#cbd5e1')
       .font('Helvetica')

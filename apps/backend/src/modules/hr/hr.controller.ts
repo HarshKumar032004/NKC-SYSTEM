@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Put, Patch, Body, Param, Query, UseGuards, ParseUUIDPipe } from '@nestjs/common';
+import { EmployeeCategory } from '@prisma/client';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { HrService } from './hr.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -11,6 +12,45 @@ import { CreateTeacherDto, GeneratePayrollDto, UpdatePayrollDto, UpdateTeacherDt
 @Controller('hr')
 export class HrController {
   constructor(private readonly hrService: HrService) {}
+
+  @Get('overview')
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'Employee') ||
+      ability.can(Action.Read, 'TeacherProfile') ||
+      ability.can(Action.Read, 'PayrollRecord') ||
+      ability.can(Action.Read, 'User'),
+  )
+  async getOverview(
+    @ActiveBranch() branchId: string,
+    @Query('group') group?: 'TEACHING' | 'NON_TEACHING' | 'ALL',
+    @Query('category') category?: EmployeeCategory,
+  ) {
+    return this.hrService.getOverview(branchId, { group, category });
+  }
+
+  @Get('payroll')
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'PayrollRecord') ||
+      ability.can(Action.Read, 'TeacherProfile') ||
+      ability.can(Action.Read, 'Employee') ||
+      ability.can(Action.Read, 'User'),
+  )
+  async getPayrollRecords(
+    @ActiveBranch() branchId: string,
+    @Query('month') month?: string,
+    @Query('year') year?: string,
+    @Query('group') group?: 'TEACHING' | 'NON_TEACHING' | 'ALL',
+  ) {
+    const parsedMonth = month ? Number.parseInt(month, 10) : undefined;
+    const parsedYear = year ? Number.parseInt(year, 10) : undefined;
+    return this.hrService.getPayrollRecords(branchId, {
+      month: parsedMonth && !Number.isNaN(parsedMonth) ? parsedMonth : undefined,
+      year: parsedYear && !Number.isNaN(parsedYear) ? parsedYear : undefined,
+      group,
+    });
+  }
 
   @Get('teachers')
   @CheckPolicies(

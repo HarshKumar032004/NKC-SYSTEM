@@ -310,10 +310,13 @@ export class AdmissionsService {
           await tx.auditLog.create({
             data: {
               userId: user.id,
+              branchId: effectiveBranchId,
+              module: 'ADMISSIONS',
               action: AuditAction.CREATE,
               entity: 'Student',
               entityId: student.id,
-              newData: JSON.stringify(student),
+              summary: `Converted lead "${lead.name}" to student (${student.enrollmentNumber})`,
+              newData: JSON.stringify({ id: student.id, enrollmentNumber: student.enrollmentNumber }),
               ipAddress: auditContext?.ip || null,
               userAgent: auditContext?.userAgent || null,
             }

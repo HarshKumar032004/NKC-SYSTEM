@@ -89,7 +89,6 @@ export class StudentsService {
     return photoUrl;
   }
 
-  // Local helper for AuditLogs since there's no AuditLog service yet
   private async logAudit(
     tx: any, 
     userId: string, 
@@ -99,12 +98,29 @@ export class StudentsService {
     newData: any,
     auditContext?: { ip?: string; userAgent?: string }
   ) {
+    const resolvedBranchId = newData?.branchId || oldData?.branchId || null;
+    const studentName =
+      newData?.firstName && newData?.lastName
+        ? `${newData.firstName} ${newData.lastName}`
+        : null;
+    const summary =
+      action === AuditAction.CREATE
+        ? `Admitted student ${studentName || entityId}`
+        : newData?.operation === 'TRANSFER_BATCH'
+          ? 'Transferred student batch enrollment'
+          : newData?.operation === 'STATUS_UPDATE'
+            ? `Updated student lifecycle status to ${newData.newStatus}`
+            : `Updated student profile ${studentName || entityId}`;
+
     await tx.auditLog.create({
       data: {
         userId,
+        branchId: resolvedBranchId,
+        module: 'STUDENTS',
         action,
         entity: 'Student',
         entityId,
+        summary,
         oldData: oldData ? JSON.stringify(oldData) : null,
         newData: newData ? JSON.stringify(newData) : null,
         ipAddress: auditContext?.ip || null,

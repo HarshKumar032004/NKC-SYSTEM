@@ -22,10 +22,10 @@
 | `EnrollmentStatus` | `ACTIVE` `DROPPED` `COMPLETED` `TRANSFERRED` |
 | `AttendanceStatus` | `PRESENT` `ABSENT` `LATE` `EXCUSED` |
 | `FeeStatus` | `PENDING` `PAID` `OVERDUE` `WAIVED` |
-| `AuditAction` | `CREATE` `UPDATE` `DELETE` `LOGIN` `LOGOUT` `PASSWORD_CHANGE` `EXPORT` |
+| `AuditAction` | `CREATE` `UPDATE` `DELETE` `LOGIN` `LOGOUT` `PASSWORD_CHANGE` `EXPORT` `SECURITY` |
 | `LeadStatus` | `NEW` `CONTACTED` `DEMO_SCHEDULED` `COUNSELED` `ADMISSION_PENDING` `CONVERTED` `LOST` |
 | `InstallmentStatus` | `PENDING` `PARTIALLY_PAID` `PAID` `OVERDUE` |
-| `PaymentMethod` | `CASH` `UPI` `CHEQUE` `ONLINE` |
+| `PaymentMethod` | `CASH` `UPI` `BANK_TRANSFER` `CHEQUE` `CARD` `ONLINE` `OTHER` |
 | `PaymentStatus` | `SUCCESS` `FAILED` `PENDING` |
 | `PaymentType` | `LUMP_SUM` `INSTALLMENT` |
 | `DayOfWeek` | `MONDAY` `TUESDAY` `WEDNESDAY` `THURSDAY` `FRIDAY` `SATURDAY` `SUNDAY` |
@@ -38,8 +38,16 @@
 | `FeeChargeType` | `TUITION_INSTALLMENT` `HOSTEL_MESS` `COMBINED_INSTALLMENT` `INVENTORY_ITEM` `OTHER` |
 | `InventoryIssueType` | `STUDENT_ISSUE` `INTERNAL_USE` `RESTOCK` `ADJUSTMENT` |
 | `StockTransactionType` | `IN` `OUT` |
-| `ExpenseCategory` | `ELECTRONICS` `FURNITURE` `MAINTENANCE` `STATIONERY` `UTILITIES` `OTHER` |
+| `ExpenseCategory` | `ELECTRICAL` `PLUMBING` `HVAC_AC` `FURNITURE` `CLEANING_HOUSEKEEPING` `IT_EQUIPMENT` `INTERNET_UTILITIES` `RENT_LEASE` `SECURITY` `TRANSPORT_FUEL` `MESS_KITCHEN` `BUILDING_REPAIR` `STATIONERY_SUPPLIES` `ELECTRONICS` `MAINTENANCE` `STATIONERY` `UTILITIES` `OTHER` |
 | `ExpenseStatus` | `PENDING` `RESOLVED` |
+| `MaintenancePriority` | `LOW` `MEDIUM` `HIGH` `URGENT` |
+| `MaintenanceWorkStatus` | `REPORTED` `IN_PROGRESS` `COMPLETED` `CANCELLED` |
+| `ExpensePaymentStatus` | `UNPAID` `PARTIAL` `PAID` |
+| `EmployeeCategory` | `TEACHER` `LAB_ASSISTANT` `OFFICE_STAFF` `COUNSELOR` `RECEPTIONIST` `ACCOUNTANT` `WARDEN` `LIBRARIAN` `GATE_GUARD` `COOK` `DRIVER` `HELPER` `MAID` `PEON` `CLEANER` `MAINTENANCE_STAFF` `OTHER` |
+| `EmploymentType` | `FULL_TIME` `PART_TIME` `CONTRACT` `DAILY_WAGE` |
+| `PaymentFrequency` | `MONTHLY` `WEEKLY` `DAILY` |
+| `EmployeeStatus` | `ACTIVE` `ON_LEAVE` `INACTIVE` `TERMINATED` |
+| `EmployeeDocumentType` | `ID_PROOF` `RESUME` `JOINING_LETTER` `POLICE_VERIFICATION` `DRIVING_LICENSE` `EXPERIENCE_CERT` `OTHER` |
 | `RoomType` | `CLASSROOM` `SCIENCE_LAB` `COMPUTER_LAB` `SEMINAR_HALL` `AUDITORIUM` `LIBRARY` `OFFICE` `OTHER` |
 
 ---
@@ -384,21 +392,28 @@
 | `expires_at` | Timestamptz? | |
 - ⚠️ **No `branch_id` column** — notices are currently global across all branches (known issue; dashboard KPI query doesn't filter by branch)
 
-### `audit_logs` (append-only)
+### `audit_logs` (append-only, RLS enabled)
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | |
 | `user_id` | UUID FK → `users` | SetNull on delete |
+| `branch_id` | UUID FK → `branches`? | Nullable (global/system events) |
+| `branch_name` | VarChar(150)? | Denormalized branch name snapshot |
+| `actor_name` | VarChar(150)? | Denormalized actor display snapshot |
+| `actor_role` | VarChar(50)? | |
+| `module` | VarChar(60)? | `AUTH`, `STUDENTS`, `FEES`, `EMPLOYEES`, `SETTINGS`, etc. |
 | `action` | AuditAction | |
-| `entity` | VarChar | e.g. `Student`, `PaymentTransaction` |
+| `entity` | VarChar | e.g. `Student`, `Employee`, `InstituteSettings` |
 | `entity_id` | VarChar | |
-| `old_data` | Json? | |
-| `new_data` | Json? | |
+| `summary` | VarChar(500)? | Human-readable summary |
+| `old_data` | Json? | Sanitized before write |
+| `new_data` | Json? | Sanitized before write |
+| `metadata` | Json? | Sanitized request context |
 | `ip_address` | VarChar(45) | IPv6-safe |
 | `user_agent` | Text? | |
 | `created_at` | Timestamptz | |
 - **No `updated_at`** — strictly immutable, never UPDATE/DELETE
-- **Indexes:** `(user_id, created_at)`, `(entity, entity_id)`, `(created_at)`
+- **Indexes:** `(user_id, created_at)`, `(branch_id, created_at)`, `(module, created_at)`, `(entity, entity_id)`, `(entity, entity_id, created_at)`, `(action, created_at)`
 
 ### `leads`
 | Column | Type | Notes |
@@ -451,11 +466,44 @@
 ### `teacher_subjects` (join)
 - PK: `(teacher_id, subject_id)` — both FK
 
+### `employees` (unified staff directory, RLS enabled)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK → `branches` | |
+| `employee_code` | VarChar(30) | Advisory-locked `EMP-XXX` per branch |
+| `first_name`, `last_name` | VarChar(100) | |
+| `category` | EmployeeCategory | 17 roles (`TEACHER`..`OTHER`) |
+| `designation`, `department` | VarChar? | |
+| `photo_url` | Text? | Raw R2 key (`r2/...`) signed on read |
+| `dob`, `joining_date` | Date | |
+| `gender`, `blood_group` | Enum? | |
+| `phone`, `alternate_phone`, `email` | VarChar | |
+| `address`, `city`, `state`, `pincode` | Text/VarChar? | |
+| `emergency_contact_name`, `emergency_contact_phone` | VarChar? | |
+| `employment_type`, `shift_timing`, `payment_frequency` | Enum/VarChar | |
+| `base_salary`, `hourly_rate` | Int | **Paise** |
+| `bank_name`, `bank_account_no`, `ifsc_code`, `upi_id`, `pan_number`, `gov_id_type`, `gov_id_last4` | VarChar? | Masked in audit logs |
+| `status` | EmployeeStatus | `ACTIVE` / `ON_LEAVE` / `INACTIVE` / `TERMINATED` |
+| `teacher_profile_id` | UUID? Unique FK → `teacher_profiles` | Synced for `TEACHER` |
+| `user_id` | UUID? Unique FK → `users` | |
+- **Unique:** `(branch_id, employee_code)`
+
+### `employee_documents` (RLS enabled)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK → `branches` | |
+| `employee_id` | UUID FK → `employees` | Cascade delete |
+| `title`, `doc_type`, `file_name`, `file_key` | VarChar | Unique `file_key` in Cloudflare R2 |
+| `mime_type`, `size_bytes`, `uploaded_at` | VarChar/Int/Timestamptz | Verified via R2 `HeadObjectCommand` |
+
 ### `payroll_records`
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | |
-| `teacher_id` | UUID FK → `teacher_profiles` | |
+| `teacher_id` | UUID? FK → `teacher_profiles` | Nullable (populated for Teachers) |
+| `employee_id` | UUID? FK → `employees` | Unified FK for Teaching & Non-Teaching staff |
 | `branch_id` | UUID FK | |
 | `month` | SmallInt | 1–12 |
 | `year` | SmallInt | e.g. 2026 |
@@ -463,7 +511,7 @@
 | `bonus`, `deductions` | Int | **Paise** — manually adjusted |
 | `status` | PayrollStatus | Default `PENDING` |
 | `payment_date` | Timestamptz? | Set when status → `PAID` |
-- **Unique:** `(teacher_id, month, year)`
+- **Unique:** `(teacher_id, month, year)`, `(employee_id, month, year)`
 
 ### `inventory_items`
 | Column | Type | Notes |
@@ -531,13 +579,29 @@
 | `branch_id` | UUID FK | |
 | `room_id` | UUID FK → `rooms`? | Optional impacted facility room (`SET NULL`) |
 | `title` | VarChar | |
-| `category` | ExpenseCategory | |
-| `amount` | Int | **Paise** |
-| `payment_mode` | PaymentMethod | |
-| `explanation` | Text? | |
-| `status` | ExpenseStatus | Default `PENDING` |
+| `category` | ExpenseCategory | 18 expense & facility categories |
+| `priority` | MaintenancePriority | Default `MEDIUM` |
+| `work_status` | MaintenanceWorkStatus | Default `COMPLETED` |
+| `payment_status` | ExpensePaymentStatus | `UNPAID` / `PARTIAL` / `PAID` |
+| `amount`, `paid_amount` | Int | **Paise** |
+| `payment_mode` | PaymentMethod? | Required when `PARTIAL` or `PAID` |
+| `payment_reference` | VarChar(120)? | UTR / cheque ref |
+| `expense_date`, `paid_date` | Date / Timestamptz? | |
+| `vendor_name`, `vendor_phone`, `invoice_number` | VarChar? | Vendor & bill metadata |
+| `explanation`, `notes` | Text? | |
+| `status` | ExpenseStatus | Default `PENDING` (`RESOLVED` when completed + paid) |
 | `resolved_at` | Timestamptz? | |
-| `resolved_by_id` | UUID FK → `users`? | |
+
+### `institute_settings` (RLS enabled)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID Unique FK → `branches` | 1 row per branch |
+| `display_name`, `tagline`, `support_email`, `support_phone`, `website`, `address`, `city`, `state`, `pincode` | VarChar/Text | Brand & contact info rendered on PDFs |
+| `working_days` | Text[] | Active campus days (`MONDAY`–`SUNDAY`) |
+| `opening_time`, `closing_time`, `attendance_cutoff_time` | VarChar(5) | `HH:MM` 24-hour times |
+| `default_grace_period_days`, `low_stock_default_threshold` | Int | Operational defaults |
+| `receipt_prefix`, `enrollment_prefix`, `currency_code` | VarChar | Numbering & currency defaults |
 
 ### `notifications`
 | Column | Type | Notes |
@@ -589,6 +653,8 @@ Each view has a **UNIQUE index** required for `REFRESH MATERIALIZED VIEW CONCURR
 | `prisma/migrations/20261202121500_add_academic_sessions_and_mfa_enabled/` | Added `academic_sessions` table with PostgreSQL FORCE RLS (`tenant_isolation` + `nkc_app` grants), default `'2026-27'` current session backfill per branch, `users.mfa_enabled` (backfilled for active SuperAdmins), and nullable `course_id`/`session_id` FKs + indexes on `students`, `batches`, `enrollments`, `exams`, `fee_invoices`, `leads`, and `fee_structures` |
 | `prisma/migrations/20261206150000_add_user_profile_fields_and_staff_roles/` | Added additive `users` profile columns (`name`, `phone`, `designation`) with backfill, idempotently seeded all 9 role rows + canonical resource permissions (`nkc_app` grants intact), and excluded `STUDENT` from ERP portal/staff workflows |
 | `prisma/migrations/20261206190000_sprint2_student_exam_room_upgrades/` | Added `RoomType` enum + rich `rooms` metadata (`room_type`, `floor`, `building`, `facilities`, `description`, `is_active`), `students` personal/address/emergency columns (`category`, `nationality`, `city`, `state`, `pincode`, `emergency_contact_name`, `emergency_contact_phone`), `exam_results.is_absent` & `DOUBLE PRECISION` marks, and optional `room_id` FKs on `exams` and `maintenance_expenses` with `nkc_app` grants preserved |
+| `prisma/migrations/20261207160000_sprint3_fee_inventory_idcard_upgrades/` | Extended `fee_structures` and `fee_installments` for tuition/hostel/mess breakdowns & percentage discounts, added `inventory_issuances` table with PostgreSQL FORCE RLS + `nkc_app` grants, and upgraded `inventory_items` & R2 ID Card metadata |
+| `prisma/migrations/20261207180000_sprint4_employees_maintenance_settings_audit/` | Added `employees`, `employee_documents`, `institute_settings` tables + backfilled teachers to `employees`, extended `payroll_records` (`employee_id`), `maintenance_expenses` (vendor/payment/work status fields), `audit_logs` (`branch_id`, `module`, `summary`, `metadata`, `SECURITY` enum), enabled FORCE RLS + `nkc_app` grants, and seeded `employees`/`settings` permissions |
 | `prisma/migrations/materialized_views.sql` | **Manual SQL** — not a Prisma migration; must be run separately |
 
 ---
