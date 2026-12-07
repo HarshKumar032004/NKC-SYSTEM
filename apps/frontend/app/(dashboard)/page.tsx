@@ -29,6 +29,7 @@ import {
   DashboardTrends,
   type AttendanceTrendRow,
   type FinancialSummaryRow,
+  type MonthlyCashflowRow,
 } from '@/components/dashboard/dashboard-trends';
 
 interface BranchSummary {
@@ -98,6 +99,26 @@ interface DashboardKpisResponse {
     recentAdmissions?: RecentAdmissionRow[];
     upcomingExams?: UpcomingExamRow[];
     recentNotices?: RecentNoticeRow[];
+    financialSnapshot?: {
+      feeCollectedThisMonth: number;
+      maintenanceTotalThisMonth: number;
+      maintenancePaidThisMonth: number;
+      maintenancePendingPayables: number;
+      pendingBillsCount: number;
+      openRepairsCount: number;
+      payrollPaidThisMonth: number;
+      operatingOutflowThisMonth: number;
+      netSurplusThisMonth: number;
+      monthlyCashflow?: MonthlyCashflowRow[];
+      topPendingPayables?: Array<{
+        id: string;
+        title: string;
+        category: string;
+        vendorName: string | null;
+        pendingAmount: number;
+        expenseDate: string;
+      }>;
+    };
   };
 }
 
@@ -465,6 +486,125 @@ async function DashboardData({ activeBranchId }: { activeBranchId: string }) {
         </div>
       </section>
 
+      {/* ── OPERATING EXPENSES & CASHFLOW SNAPSHOT ── */}
+      {data?.realtime?.financialSnapshot ? (
+        <section aria-labelledby="dashboard-cashflow-heading" className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2
+              id="dashboard-cashflow-heading"
+              className="text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground"
+            >
+              Monthly cashflow &amp; expenses
+            </h2>
+            <span className="text-xs text-muted-foreground">
+              Fees vs maintenance &amp; payroll outflow
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Link href="/fees" className="group block">
+              <Card className="transition-colors group-hover:border-primary/40">
+                <CardContent className="p-4">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Fee Inflow (Month)</span>
+                    <ArrowUpRight className="h-3.5 w-3.5 opacity-60 transition-transform group-hover:translate-x-0.5" />
+                  </div>
+                  <div className="numeric mt-2 text-xl font-bold text-foreground">
+                    {formatCurrencyFromPaise(data.realtime.financialSnapshot.feeCollectedThisMonth)}
+                  </div>
+                  <p className="mt-1 text-[11px] text-muted-foreground">Settled student fee receipts</p>
+                </CardContent>
+              </Card>
+            </Link>
+
+            <Link href="/maintenance" className="group block">
+              <Card className="transition-colors group-hover:border-primary/40">
+                <CardContent className="p-4">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Maintenance Outflow</span>
+                    <Badge
+                      variant={
+                        data.realtime.financialSnapshot.pendingBillsCount > 0
+                          ? 'warning'
+                          : 'secondary'
+                      }
+                      className="numeric text-[10px]"
+                    >
+                      {data.realtime.financialSnapshot.pendingBillsCount} unpaid
+                    </Badge>
+                  </div>
+                  <div className="numeric mt-2 text-xl font-bold text-foreground">
+                    {formatCurrencyFromPaise(
+                      data.realtime.financialSnapshot.maintenancePaidThisMonth,
+                    )}
+                  </div>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {formatCurrencyFromPaise(
+                      data.realtime.financialSnapshot.maintenancePendingPayables,
+                    )}{' '}
+                    pending payables · {data.realtime.financialSnapshot.openRepairsCount} open
+                  </p>
+                </CardContent>
+              </Card>
+            </Link>
+
+            <Link href="/hr/payroll" className="group block">
+              <Card className="transition-colors group-hover:border-primary/40">
+                <CardContent className="p-4">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Payroll Settled (Month)</span>
+                    <ArrowUpRight className="h-3.5 w-3.5 opacity-60 transition-transform group-hover:translate-x-0.5" />
+                  </div>
+                  <div className="numeric mt-2 text-xl font-bold text-foreground">
+                    {formatCurrencyFromPaise(data.realtime.financialSnapshot.payrollPaidThisMonth)}
+                  </div>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    Faculty &amp; support staff salaries paid
+                  </p>
+                </CardContent>
+              </Card>
+            </Link>
+
+            <Link href="/reports" className="group block">
+              <Card className="transition-colors group-hover:border-primary/40">
+                <CardContent className="p-4">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Net Surplus (Month)</span>
+                    <Badge
+                      variant={
+                        data.realtime.financialSnapshot.netSurplusThisMonth >= 0
+                          ? 'success'
+                          : 'destructive'
+                      }
+                      className="text-[10px]"
+                    >
+                      {data.realtime.financialSnapshot.netSurplusThisMonth >= 0
+                        ? 'Surplus'
+                        : 'Deficit'}
+                    </Badge>
+                  </div>
+                  <div
+                    className={`numeric mt-2 text-xl font-bold ${
+                      data.realtime.financialSnapshot.netSurplusThisMonth >= 0
+                        ? 'text-primary'
+                        : 'text-destructive'
+                    }`}
+                  >
+                    {formatCurrencyFromPaise(data.realtime.financialSnapshot.netSurplusThisMonth)}
+                  </div>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    Outflow:{' '}
+                    {formatCurrencyFromPaise(
+                      data.realtime.financialSnapshot.operatingOutflowThisMonth,
+                    )}
+                  </p>
+                </CardContent>
+              </Card>
+            </Link>
+          </div>
+        </section>
+      ) : null}
+
       {/* ── PRIMARY VISUALS: FINANCIAL & ATTENDANCE TRENDS ── */}
       <section aria-labelledby="dashboard-trends-heading" className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-3">
@@ -477,6 +617,7 @@ async function DashboardData({ activeBranchId }: { activeBranchId: string }) {
         <DashboardTrends
           financialSummary={data?.financialSummary ?? []}
           attendanceTrends={data?.attendanceTrends ?? []}
+          monthlyCashflow={data?.realtime?.financialSnapshot?.monthlyCashflow ?? []}
         />
       </section>
 

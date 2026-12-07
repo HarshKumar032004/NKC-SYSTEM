@@ -53,6 +53,9 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PageHeader } from '@/components/ui/page-header';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { InstituteSettingsTab } from '@/components/settings/institute-settings-tab';
+import { AuditLogsTab } from '@/components/settings/audit-logs-tab';
 import { cn } from '@/lib/utils';
 
 interface MfaStatusResponse {
@@ -83,6 +86,9 @@ export default function SettingsPage() {
   const queryClient = useQueryClient();
   const { theme, resolvedTheme, setTheme, mounted } = useTheme();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const isBranchAdmin = user?.role === 'BRANCH_ADMIN';
+  const canEditInstitute = isSuperAdmin || isBranchAdmin;
+  const canViewAuditLogs = isSuperAdmin || isBranchAdmin;
 
   // SuperAdmin MFA State
   const [mfaSetupData, setMfaSetupData] = useState<MfaSetupResponse | null>(null);
@@ -299,11 +305,11 @@ export default function SettingsPage() {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
-        title="Account & Security Settings"
+        title="Institute &amp; System Settings"
         description={
-          isSuperAdmin
-            ? 'Manage personal authentication security, Super Admin two-factor enrollment, workspace appearance, and notification preferences.'
-            : 'Manage your password, workspace appearance, and notification preferences.'
+          canEditInstitute
+            ? 'Configure branch identity & PDF branding, operational hours, security, and multi-branch audit logs.'
+            : 'Manage your password, workspace appearance, and institute reference info.'
         }
       >
         {canManageTemplates && (
@@ -317,7 +323,24 @@ export default function SettingsPage() {
         )}
       </PageHeader>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <Tabs defaultValue={canEditInstitute ? 'institute' : 'account'} className="space-y-6">
+        <TabsList className="flex h-auto flex-wrap justify-start gap-1">
+          <TabsTrigger value="institute">Institute Profile &amp; Operations</TabsTrigger>
+          <TabsTrigger value="account">Account &amp; Security</TabsTrigger>
+          {canViewAuditLogs ? (
+            <TabsTrigger value="audit">Activity Audit Logs</TabsTrigger>
+          ) : null}
+          {canManageTemplates ? (
+            <TabsTrigger value="admin">Admin Tools</TabsTrigger>
+          ) : null}
+        </TabsList>
+
+        <TabsContent value="institute">
+          <InstituteSettingsTab canEdit={canEditInstitute} />
+        </TabsContent>
+
+        <TabsContent value="account">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left Column: Identity, Theme & Workspace Shortcut */}
         <div className="space-y-6 lg:col-span-5">
           <Card>
@@ -1034,6 +1057,73 @@ export default function SettingsPage() {
           </Card>
         </div>
       </div>
+        </TabsContent>
+
+        {canViewAuditLogs ? (
+          <TabsContent value="audit">
+            <AuditLogsTab isSuperAdmin={isSuperAdmin} />
+          </TabsContent>
+        ) : null}
+
+        {canManageTemplates ? (
+          <TabsContent value="admin">
+            <div className="grid gap-4 md:grid-cols-3">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">Notification Templates</CardTitle>
+                  <CardDescription>
+                    Customize automated WhatsApp, Email, and Fee Reminder templates.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Button variant="outline" size="sm" asChild className="w-full">
+                    <Link href="/settings/notifications">
+                      Open Notification Studio
+                      <ArrowUpRight className="ml-1.5 h-3.5 w-3.5" />
+                    </Link>
+                  </Button>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">Employees &amp; Payroll</CardTitle>
+                  <CardDescription>
+                    Manage teaching faculty, support staff R2 documents, and salary runs.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="flex gap-2">
+                  <Button variant="outline" size="sm" asChild className="flex-1">
+                    <Link href="/employees">Employees</Link>
+                  </Button>
+                  <Button variant="outline" size="sm" asChild className="flex-1">
+                    <Link href="/hr/payroll">Payroll</Link>
+                  </Button>
+                </CardContent>
+              </Card>
+
+              {isSuperAdmin ? (
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-base">Branch Administration</CardTitle>
+                    <CardDescription>
+                      Create and configure multi-branch campuses and staff access roles.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="flex gap-2">
+                    <Button variant="outline" size="sm" asChild className="flex-1">
+                      <Link href="/branches">Branches</Link>
+                    </Button>
+                    <Button variant="outline" size="sm" asChild className="flex-1">
+                      <Link href="/staff">Staff &amp; RBAC</Link>
+                    </Button>
+                  </CardContent>
+                </Card>
+              ) : null}
+            </div>
+          </TabsContent>
+        ) : null}
+      </Tabs>
     </div>
   );
 }

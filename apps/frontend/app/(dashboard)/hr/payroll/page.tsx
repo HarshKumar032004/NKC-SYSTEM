@@ -14,16 +14,16 @@ import {
   Pencil,
   Play,
   PlusCircle,
-  ShieldAlert,
   Wallet,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { EMPLOYEE_CATEGORY_LABELS } from '@nkc/shared-types';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAuthStore } from '@/store/auth-store';
-import { Avatar, AvatarFallback } from '@/components/ui/avatar';
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import {
   Breadcrumb,
@@ -63,11 +63,10 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { cn } from '@/lib/utils';
 
 type PayrollStatus = 'PENDING' | 'PROCESSED' | 'PAID';
 
-interface PayrollRecordItem {
+interface UnifiedPayrollEntry {
   id: string;
   month: number;
   year: number;
@@ -75,16 +74,17 @@ interface PayrollRecordItem {
   bonus: number;
   deductions: number;
   status: PayrollStatus;
+  resolvedEmployeeId: string | null;
+  resolvedTeacherId: string | null;
+  employeeCode: string | null;
+  employeeName: string;
+  category: string;
+  designation: string | null;
+  staffGroup: 'TEACHING' | 'NON_TEACHING';
+  photoUrl: string | null;
 }
 
-interface TeacherPayrollRow {
-  id: string;
-  name?: string | null;
-  user?: { email: string } | null;
-  baseSalary: number;
-  hourlyRate: number;
-  payrollRecords?: PayrollRecordItem[];
-}
+const CATEGORY_LABELS = new Map<string, string>(Object.entries(EMPLOYEE_CATEGORY_LABELS));
 
 function getPayrollBadgeProps(status: PayrollStatus) {
   if (status === 'PAID') return { variant: 'success' as const, label: 'Paid' };
@@ -94,7 +94,7 @@ function getPayrollBadgeProps(status: PayrollStatus) {
 
 function getInitials(label: string): string {
   const parts = label.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return 'T';
+  if (parts.length === 0) return 'E';
   if (parts.length === 1) return parts[0].charAt(0).toUpperCase();
   return `${parts[0].charAt(0)}${parts[parts.length - 1].charAt(0)}`.toUpperCase();
 }
@@ -113,13 +113,10 @@ export default function PayrollProcessingPage() {
   const currentYear = new Date().getFullYear();
   const [targetMonth, setTargetMonth] = useState(new Date().getMonth() + 1);
   const [targetYear, setTargetYear] = useState(currentYear);
+  const [groupFilter, setGroupFilter] = useState<'ALL' | 'TEACHING' | 'NON_TEACHING'>('ALL');
   const [markingId, setMarkingId] = useState<string | null>(null);
 
-  // Update Payroll Modal state
-  const [editingEntry, setEditingEntry] = useState<{
-    teacherName: string;
-    record: PayrollRecordItem;
-  } | null>(null);
+  const [editingEntry, setEditingEntry] = useState<UnifiedPayrollEntry | null>(null);
   const [bonusInput, setBonusInput] = useState('0');
   const [deductionsInput, setDeductionsInput] = useState('0');
   const [statusInput, setStatusInput] = useState<PayrollStatus>('PENDING');
@@ -130,17 +127,23 @@ export default function PayrollProcessingPage() {
   );
 
   const {
-    data: teachers = [],
+    data: payrollEntries = [],
     isLoading,
     isError,
     refetch,
-  } = useQuery<TeacherPayrollRow[]>({
-    queryKey: ['teachers-payroll', activeBranchId],
+  } = useQuery<UnifiedPayrollEntry[]>({
+    queryKey: ['payroll-ledger', activeBranchId, targetMonth, targetYear, groupFilter],
     queryFn: async () => {
-      const { data } = await apiClient.get<TeacherPayrollRow[]>('/hr/teachers');
+      const { data } = await apiClient.get<UnifiedPayrollEntry[]>('/hr/payroll', {
+        params: {
+          month: targetMonth,
+          year: targetYear,
+          ...(groupFilter !== 'ALL' ? { group: groupFilter } : {}),
+        },
+      });
       return data;
     },
-    enabled: !!activeBranchId && canManageHR,
+    enabled: Boolean(activeBranchId) && canManageHR,
     placeholderData: keepPreviousData,
   });
 
@@ -153,8 +156,13 @@ export default function PayrollProcessingPage() {
       return data as { message?: string; processedCount?: number };
     },
     onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['teachers-payroll'] });
-      toast.success(data.message || 'Monthly payroll drafts generated.');
+      queryClient.invalidateQueries({ queryKey: ['payroll-ledger'] });
+      queryClient.invalidateQueries({ queryKey: ['hr-overview'] });
+      queryClient.invalidateQueries({ queryKey: ['teachers'] });
+      queryClient.invalidateQueries({ queryKey: ['employee'] });
+      toast.success(
+        data.message || 'Monthly payroll drafts generated across all active employees.',
+      );
     },
     onError: (err: unknown) => {
       toast.error(getApiErrorMessage(err, 'Failed to generate payroll.'));
@@ -173,9 +181,13 @@ export default function PayrollProcessingPage() {
       return response.data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['teachers-payroll'] });
+      queryClient.invalidateQueries({ queryKey: ['payroll-ledger'] });
+      queryClient.invalidateQueries({ queryKey: ['hr-overview'] });
       queryClient.invalidateQueries({ queryKey: ['teacher'] });
-      toast.success('Payroll record updated.');
+      queryClient.invalidateQueries({ queryKey: ['employee'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['reports'] });
+      toast.success('Payroll record updated and synced with Dashboard cashflow.');
       setEditingEntry(null);
     },
     onError: (err: unknown) => {
@@ -191,15 +203,9 @@ export default function PayrollProcessingPage() {
     let totalBonuses = 0;
     let totalDeductions = 0;
     let netPayableTotal = 0;
-    let generatedCount = 0;
     let paidCount = 0;
 
-    for (const teacher of teachers) {
-      const rec = teacher.payrollRecords?.find(
-        (r) => r.month === targetMonth && r.year === targetYear,
-      );
-      if (!rec) continue;
-      generatedCount += 1;
+    for (const rec of payrollEntries) {
       grossBase += rec.amountPaid;
       totalBonuses += rec.bonus;
       totalDeductions += rec.deductions;
@@ -212,10 +218,10 @@ export default function PayrollProcessingPage() {
       totalBonuses,
       totalDeductions,
       netPayableTotal,
-      generatedCount,
+      generatedCount: payrollEntries.length,
       paidCount,
     };
-  }, [targetMonth, targetYear, teachers]);
+  }, [payrollEntries]);
 
   const previewNetPaise = useMemo(() => {
     if (!editingEntry) return 0;
@@ -224,7 +230,7 @@ export default function PayrollProcessingPage() {
       0,
       Math.round((Number.parseFloat(deductionsInput) || 0) * 100),
     );
-    return editingEntry.record.amountPaid + parsedBonus - parsedDeductions;
+    return editingEntry.amountPaid + parsedBonus - parsedDeductions;
   }, [bonusInput, deductionsInput, editingEntry]);
 
   if (!canManageHR) {
@@ -235,27 +241,24 @@ export default function PayrollProcessingPage() {
             type="permission"
             title="Restricted Payroll Access"
             description="Only branch administrators, accountants, and HR managers can inspect or process payroll."
-            action={{ label: 'Return to Faculty Directory', href: '/hr' }}
+            action={{ label: 'Return to Employees Directory', href: '/employees' }}
           />
         </CardContent>
       </Card>
     );
   }
 
-  const openEditModal = (teacher: TeacherPayrollRow, record: PayrollRecordItem) => {
-    if (record.status === 'PAID') return;
-    setEditingEntry({
-      teacherName: teacher.name || teacher.user?.email || 'Faculty Member',
-      record,
-    });
-    setBonusInput((record.bonus / 100).toFixed(2));
-    setDeductionsInput((record.deductions / 100).toFixed(2));
-    setStatusInput(record.status);
+  const openEditModal = (entry: UnifiedPayrollEntry) => {
+    if (entry.status === 'PAID') return;
+    setEditingEntry(entry);
+    setBonusInput((entry.bonus / 100).toFixed(2));
+    setDeductionsInput((entry.deductions / 100).toFixed(2));
+    setStatusInput(entry.status);
   };
 
   const handleSaveAdjustment = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingEntry || editingEntry.record.status === 'PAID') return;
+    if (!editingEntry || editingEntry.status === 'PAID') return;
 
     const bonusPaise = Math.round((Number.parseFloat(bonusInput) || 0) * 100);
     const deductionsPaise = Math.round((Number.parseFloat(deductionsInput) || 0) * 100);
@@ -266,7 +269,7 @@ export default function PayrollProcessingPage() {
     }
 
     updatePayrollMutation.mutate({
-      id: editingEntry.record.id,
+      id: editingEntry.id,
       data: {
         bonus: bonusPaise,
         deductions: deductionsPaise,
@@ -293,23 +296,23 @@ export default function PayrollProcessingPage() {
             <BreadcrumbList>
               <BreadcrumbItem>
                 <BreadcrumbLink asChild>
-                  <Link href="/hr">HR &amp; Faculty</Link>
+                  <Link href="/employees">Employees</Link>
                 </BreadcrumbLink>
               </BreadcrumbItem>
               <BreadcrumbSeparator />
               <BreadcrumbItem>
-                <BreadcrumbPage>Payroll Processing</BreadcrumbPage>
+                <BreadcrumbPage>Payroll Runs</BreadcrumbPage>
               </BreadcrumbItem>
             </BreadcrumbList>
           </Breadcrumb>
         }
-        title="Payroll Workbench"
-        description={`Generate monthly drafts, adjust bonuses or deductions, and settle payouts for ${periodLabel}.`}
+        title="Unified Payroll Workbench"
+        description={`Generate monthly drafts, adjust bonuses or deductions, and settle salaries for all teaching & support staff (${periodLabel}).`}
       >
         <Button variant="outline" size="sm" asChild>
-          <Link href="/hr">
+          <Link href="/employees">
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            Faculty
+            Directory
           </Link>
         </Button>
 
@@ -351,7 +354,7 @@ export default function PayrollProcessingPage() {
         </div>
       </PageHeader>
 
-      {isLoading ? (
+      {isLoading && !payrollEntries.length ? (
         <div className="space-y-6">
           <KpiCardSkeleton count={4} />
           <div className="overflow-hidden rounded-xl border border-border bg-card">
@@ -385,7 +388,7 @@ export default function PayrollProcessingPage() {
                   <span className="numeric font-medium text-foreground">
                     {periodStats.generatedCount}
                   </span>{' '}
-                  of <span className="numeric">{teachers.length}</span> records drafted
+                  employee records for {periodLabel}
                 </p>
               </CardContent>
             </Card>
@@ -395,12 +398,12 @@ export default function PayrollProcessingPage() {
                 <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
                   Bonuses
                 </CardTitle>
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-subtle text-primary">
                   <PlusCircle className="h-4 w-4" aria-hidden="true" />
                 </div>
               </CardHeader>
               <CardContent>
-                <div className="numeric text-2xl font-bold text-emerald-700 dark:text-emerald-400">
+                <div className="numeric text-2xl font-bold text-primary">
                   +{formatCurrencyFromPaise(periodStats.totalBonuses)}
                 </div>
                 <p className="mt-1 text-xs text-muted-foreground">Incentives &amp; extra hours</p>
@@ -412,12 +415,12 @@ export default function PayrollProcessingPage() {
                 <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
                   Deductions
                 </CardTitle>
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-500/10 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
                   <MinusCircle className="h-4 w-4" aria-hidden="true" />
                 </div>
               </CardHeader>
               <CardContent>
-                <div className="numeric text-2xl font-bold text-rose-700 dark:text-rose-400">
+                <div className="numeric text-2xl font-bold text-destructive">
                   −{formatCurrencyFromPaise(periodStats.totalDeductions)}
                 </div>
                 <p className="mt-1 text-xs text-muted-foreground">Advances, leave &amp; TDS</p>
@@ -429,7 +432,7 @@ export default function PayrollProcessingPage() {
                 <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
                   Net Payable
                 </CardTitle>
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-500/10 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-subtle text-primary">
                   <Wallet className="h-4 w-4" aria-hidden="true" />
                 </div>
               </CardHeader>
@@ -438,7 +441,7 @@ export default function PayrollProcessingPage() {
                   {formatCurrencyFromPaise(periodStats.netPayableTotal)}
                 </div>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  <span className="numeric font-semibold text-emerald-700 dark:text-emerald-400">
+                  <span className="numeric font-semibold text-primary">
                     {periodStats.paidCount}
                   </span>{' '}
                   of <span className="numeric">{periodStats.generatedCount}</span> settled
@@ -447,21 +450,51 @@ export default function PayrollProcessingPage() {
             </Card>
           </div>
 
+          {/* Group Filter Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card p-3">
+            <div className="flex items-center gap-1 rounded-lg border border-border bg-muted/40 p-1">
+              {(
+                [
+                  { value: 'ALL', label: 'All Staff' },
+                  { value: 'TEACHING', label: 'Teaching Faculty' },
+                  { value: 'NON_TEACHING', label: 'Office & Support' },
+                ] as const
+              ).map((tab) => (
+                <Button
+                  key={tab.value}
+                  type="button"
+                  size="sm"
+                  variant={groupFilter === tab.value ? 'default' : 'ghost'}
+                  className="h-7 text-xs"
+                  onClick={() => setGroupFilter(tab.value)}
+                >
+                  {tab.label}
+                </Button>
+              ))}
+            </div>
+            <span className="text-xs text-muted-foreground">
+              Click <strong>Generate Payroll</strong> to draft entries for any newly added active staff.
+            </span>
+          </div>
+
           {/* Payroll Ledger Table */}
           <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
-            {teachers.length === 0 ? (
+            {payrollEntries.length === 0 ? (
               <EmptyState
                 type="staff"
-                title="No faculty profiles in this branch"
-                description="Add teaching staff in the HR Directory before generating monthly payroll."
-                action={{ label: 'Add Teacher', href: '/hr' }}
+                title={`No payroll drafted for ${periodLabel}`}
+                description="Click Generate Payroll above to compute salaries for all active Teachers and Office/Support staff."
+                action={{
+                  label: 'Generate Payroll Now',
+                  onClick: () => generateMutation.mutate(),
+                }}
               />
             ) : (
               <Table aria-label={`Payroll ledger for ${periodLabel}`}>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Teacher</TableHead>
-                    <TableHead>Rate Type</TableHead>
+                    <TableHead>Employee</TableHead>
+                    <TableHead>Role &amp; Group</TableHead>
                     <TableHead className="text-right">Calculated Base</TableHead>
                     <TableHead className="text-right">Bonus</TableHead>
                     <TableHead className="text-right">Deductions</TableHead>
@@ -471,75 +504,64 @@ export default function PayrollProcessingPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {teachers.map((teacher) => {
-                    const displayName = teacher.name || teacher.user?.email || 'Teacher';
-                    const record = teacher.payrollRecords?.find(
-                      (r) => r.month === targetMonth && r.year === targetYear,
-                    );
-
-                    if (!record) {
-                      return (
-                        <TableRow key={teacher.id}>
-                          <TableCell>
-                            <div className="flex items-center gap-3">
-                              <Avatar className="h-8 w-8 rounded-lg border border-border">
-                                <AvatarFallback className="rounded-lg bg-muted text-xs font-semibold text-foreground">
-                                  {getInitials(displayName)}
-                                </AvatarFallback>
-                              </Avatar>
-                              <Link
-                                href={`/hr/${teacher.id}`}
-                                className="font-medium text-foreground hover:text-primary"
-                              >
-                                {displayName}
-                              </Link>
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            <Badge variant={teacher.hourlyRate > 0 ? 'warning' : 'info'}>
-                              {teacher.hourlyRate > 0 ? 'Hourly' : 'Fixed'}
-                            </Badge>
-                          </TableCell>
-                          <TableCell colSpan={6} className="text-center text-xs italic text-muted-foreground">
-                            No record generated for {format(new Date(targetYear, targetMonth - 1), 'MMM yyyy')} — click Generate Payroll above.
-                          </TableCell>
-                        </TableRow>
-                      );
-                    }
-
+                  {payrollEntries.map((record) => {
                     const netPayable = record.amountPaid + record.bonus - record.deductions;
                     const isPaid = record.status === 'PAID';
                     const statusBadge = getPayrollBadgeProps(record.status);
+                    const profileHref = record.resolvedEmployeeId
+                      ? `/employees/${record.resolvedEmployeeId}`
+                      : record.resolvedTeacherId
+                        ? `/hr/${record.resolvedTeacherId}`
+                        : '/employees';
 
                     return (
-                      <TableRow key={teacher.id}>
+                      <TableRow key={record.id}>
                         <TableCell>
                           <div className="flex items-center gap-3">
                             <Avatar className="h-8 w-8 rounded-lg border border-border">
+                              {record.photoUrl ? (
+                                <AvatarImage src={record.photoUrl} alt={record.employeeName} />
+                              ) : null}
                               <AvatarFallback className="rounded-lg bg-primary-subtle text-xs font-bold text-primary">
-                                {getInitials(displayName)}
+                                {getInitials(record.employeeName)}
                               </AvatarFallback>
                             </Avatar>
-                            <Link
-                              href={`/hr/${teacher.id}`}
-                              className="font-medium text-foreground hover:text-primary"
-                            >
-                              {displayName}
-                            </Link>
+                            <div>
+                              <Link
+                                href={profileHref}
+                                className="font-medium text-foreground hover:text-primary"
+                              >
+                                {record.employeeName}
+                              </Link>
+                              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                {record.employeeCode ? (
+                                  <span className="font-mono">{record.employeeCode}</span>
+                                ) : null}
+                                {record.designation ? <span>• {record.designation}</span> : null}
+                              </div>
+                            </div>
                           </div>
                         </TableCell>
                         <TableCell>
-                          <Badge variant={teacher.hourlyRate > 0 ? 'warning' : 'info'}>
-                            {teacher.hourlyRate > 0 ? 'Hourly' : 'Fixed'}
-                          </Badge>
+                          <div className="flex flex-col gap-1">
+                            <span className="text-xs font-medium">
+                              {CATEGORY_LABELS.get(record.category) ?? record.category}
+                            </span>
+                            <Badge
+                              variant={record.staffGroup === 'TEACHING' ? 'info' : 'secondary'}
+                              className="w-fit text-[10px]"
+                            >
+                              {record.staffGroup === 'TEACHING' ? 'Teaching' : 'Support Staff'}
+                            </Badge>
+                          </div>
                         </TableCell>
                         <TableCell className="numeric text-right text-foreground">
                           {formatCurrencyFromPaise(record.amountPaid)}
                         </TableCell>
-                        <TableCell className="numeric text-right font-medium text-emerald-700 dark:text-emerald-400">
+                        <TableCell className="numeric text-right font-medium text-primary">
                           +{formatCurrencyFromPaise(record.bonus)}
                         </TableCell>
-                        <TableCell className="numeric text-right font-medium text-rose-700 dark:text-rose-400">
+                        <TableCell className="numeric text-right font-medium text-destructive">
                           −{formatCurrencyFromPaise(record.deductions)}
                         </TableCell>
                         <TableCell className="numeric text-right font-bold text-foreground">
@@ -566,7 +588,7 @@ export default function PayrollProcessingPage() {
                                 type="button"
                                 variant="outline"
                                 size="sm"
-                                onClick={() => openEditModal(teacher, record)}
+                                onClick={() => openEditModal(record)}
                                 disabled={updatePayrollMutation.isPending}
                               >
                                 <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -613,7 +635,7 @@ export default function PayrollProcessingPage() {
               Update Payroll Entry
             </DialogTitle>
             <DialogDescription>
-              {editingEntry?.teacherName} · {periodLabel}
+              {editingEntry?.employeeName} · {periodLabel}
             </DialogDescription>
           </DialogHeader>
 
@@ -622,7 +644,7 @@ export default function PayrollProcessingPage() {
               <div className="flex items-center justify-between rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-sm">
                 <span className="text-muted-foreground">Calculated Base Pay</span>
                 <span className="numeric font-semibold text-foreground">
-                  {formatCurrencyFromPaise(editingEntry.record.amountPaid)}
+                  {formatCurrencyFromPaise(editingEntry.amountPaid)}
                 </span>
               </div>
 
@@ -630,7 +652,7 @@ export default function PayrollProcessingPage() {
                 <div className="space-y-1.5">
                   <Label htmlFor="payroll-bonus">Bonus (₹)</Label>
                   <div className="relative">
-                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-emerald-700 dark:text-emerald-400">
+                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-primary">
                       +₹
                     </span>
                     <NumericInput
@@ -648,7 +670,7 @@ export default function PayrollProcessingPage() {
                 <div className="space-y-1.5">
                   <Label htmlFor="payroll-deductions">Deductions (₹)</Label>
                   <div className="relative">
-                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-rose-700 dark:text-rose-400">
+                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-destructive">
                       −₹
                     </span>
                     <NumericInput
@@ -665,51 +687,26 @@ export default function PayrollProcessingPage() {
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="payroll-status">Payroll Status</Label>
+                <Label htmlFor="payroll-status">Status</Label>
                 <Select
                   value={statusInput}
-                  onValueChange={(value) => setStatusInput(value as PayrollStatus)}
+                  onValueChange={(v) => setStatusInput(v as PayrollStatus)}
                 >
-                  <SelectTrigger id="payroll-status" aria-label="Payroll status">
+                  <SelectTrigger id="payroll-status">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="PENDING">Pending</SelectItem>
                     <SelectItem value="PROCESSED">Processed</SelectItem>
-                    <SelectItem value="PAID">Paid (Finalizes &amp; Locks)</SelectItem>
+                    <SelectItem value="PAID">Paid (Lock &amp; Settle)</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
 
-              {statusInput === 'PAID' && (
-                <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300">
-                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>
-                    Setting status to <strong>PAID</strong> permanently locks this entry against future edits.
-                  </span>
-                </div>
-              )}
-
-              <div
-                className={cn(
-                  'flex items-center justify-between rounded-xl border p-3.5',
-                  previewNetPaise >= 0
-                    ? 'border-emerald-500/25 bg-emerald-500/10'
-                    : 'border-rose-500/30 bg-rose-500/10',
-                )}
-              >
-                <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  Net Payable Preview
-                </span>
-                <span
-                  className={cn(
-                    'numeric text-lg font-bold',
-                    previewNetPaise >= 0
-                      ? 'text-emerald-700 dark:text-emerald-300'
-                      : 'text-rose-700 dark:text-rose-300',
-                  )}
-                >
-                  {formatCurrencyFromPaise(previewNetPaise)}
+              <div className="flex items-center justify-between rounded-lg border border-primary/25 bg-primary-subtle px-3.5 py-2.5 text-sm">
+                <span className="font-medium text-foreground">Net Payable Preview</span>
+                <span className="numeric text-base font-bold text-primary">
+                  {formatCurrencyFromPaise(Math.max(0, previewNetPaise))}
                 </span>
               </div>
 
@@ -723,7 +720,7 @@ export default function PayrollProcessingPage() {
                   Cancel
                 </Button>
                 <Button type="submit" isLoading={updatePayrollMutation.isPending}>
-                  {updatePayrollMutation.isPending ? 'Saving…' : 'Save Adjustment'}
+                  Save Payroll Entry
                 </Button>
               </DialogFooter>
             </form>

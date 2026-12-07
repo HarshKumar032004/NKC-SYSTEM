@@ -21,6 +21,17 @@ import { EmptyState } from '@/components/ui/state-patterns';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 
+export interface MonthlyCashflowRow {
+  key: string;
+  month: string;
+  year: number;
+  feeInflow: number;
+  maintenanceOutflow: number;
+  payrollOutflow: number;
+  totalOutflow: number;
+  netSurplus: number;
+}
+
 export interface FinancialSummaryRow {
   month?: string | Date;
   total_collected?: number | string | null;
@@ -226,15 +237,34 @@ function AttendanceTooltip({
 export function DashboardTrends({
   financialSummary = [],
   attendanceTrends = [],
+  monthlyCashflow = [],
 }: {
   financialSummary?: FinancialSummaryRow[];
   attendanceTrends?: AttendanceTrendRow[];
+  monthlyCashflow?: MonthlyCashflowRow[];
 }) {
   const { resolvedTheme, mounted } = useTheme();
   const isDark = mounted && resolvedTheme === 'dark';
 
   const financialData = useMemo(() => normalizeFinancialData(financialSummary), [financialSummary]);
   const attendanceData = useMemo(() => normalizeAttendanceData(attendanceTrends), [attendanceTrends]);
+  const cashflowChartData = useMemo(
+    () =>
+      monthlyCashflow.map((row) => ({
+        monthLabel: `${row.month} '${String(row.year).slice(-2)}`,
+        inflowRupees: row.feeInflow / 100,
+        outflowRupees: row.totalOutflow / 100,
+        maintenancePaise: row.maintenanceOutflow,
+        payrollPaise: row.payrollOutflow,
+        netPaise: row.netSurplus,
+      })),
+    [monthlyCashflow],
+  );
+  const hasCashflowSeries = useMemo(
+    () =>
+      cashflowChartData.some((c) => c.inflowRupees > 0 || c.outflowRupees > 0),
+    [cashflowChartData],
+  );
 
   const totalPeriodPaise = useMemo(
     () => financialData.reduce((acc, row) => acc + row.collectedPaise, 0),
@@ -266,7 +296,9 @@ export function DashboardTrends({
         <CardHeader className="flex flex-row items-start justify-between gap-4 space-y-0 pb-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <CardTitle className="text-base">Fee collections</CardTitle>
+              <CardTitle className="text-base">
+                {hasCashflowSeries ? 'Fee inflow vs operating outflow' : 'Fee collections'}
+              </CardTitle>
               {financialData.length > 0 && (
                 <Badge variant="success" className="numeric">
                   {formatCurrencyFromPaise(totalPeriodPaise)}
@@ -274,7 +306,9 @@ export function DashboardTrends({
               )}
             </div>
             <CardDescription className="mt-1">
-              Monthly settled tuition and boarding fee receipts
+              {hasCashflowSeries
+                ? '6-month fee receipts compared against settled maintenance & payroll'
+                : 'Monthly settled tuition and boarding fee receipts'}
             </CardDescription>
           </div>
           <Link
@@ -288,6 +322,52 @@ export function DashboardTrends({
         <CardContent className="pt-2">
           {!mounted ? (
             <Skeleton className="h-64 w-full rounded-xl" />
+          ) : hasCashflowSeries ? (
+            <div className="h-64 w-full min-w-0">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={cashflowChartData}
+                  margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+                >
+                  <CartesianGrid vertical={false} stroke={palette.grid} strokeDasharray="3 3" />
+                  <XAxis
+                    dataKey="monthLabel"
+                    tick={{ fill: palette.tick, fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                    dy={6}
+                  />
+                  <YAxis
+                    tickFormatter={(val: number) => formatCompactInr(val)}
+                    tick={{ fill: palette.tick, fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={54}
+                  />
+                  <Tooltip
+                    cursor={{ fill: palette.cursorFill, radius: 6 }}
+                    formatter={(value: unknown, name: unknown) => [
+                      formatCurrencyFromPaise(Math.round(Number(value ?? 0) * 100)),
+                      String(name),
+                    ]}
+                  />
+                  <Bar
+                    dataKey="inflowRupees"
+                    name="Fee Inflow"
+                    fill={palette.emerald}
+                    radius={[5, 5, 0, 0]}
+                    maxBarSize={26}
+                  />
+                  <Bar
+                    dataKey="outflowRupees"
+                    name="Maintenance + Payroll"
+                    fill={palette.amber}
+                    radius={[5, 5, 0, 0]}
+                    maxBarSize={26}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
           ) : financialData.length > 0 ? (
             <div className="h-64 w-full min-w-0">
               <ResponsiveContainer width="100%" height="100%">

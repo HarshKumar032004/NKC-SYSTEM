@@ -66,6 +66,7 @@ const NAVIGATION_ITEMS: readonly PaletteRouteItem[] = [
   { label: 'ID Cards', href: '/operations/id-cards', icon: IdCard },
   { label: 'Branches', href: '/branches', icon: Building },
   { label: 'Staff & Access', href: '/staff', icon: Users },
+  { label: 'Employees Directory', href: '/employees', icon: IdCard },
   { label: 'HR & Payroll', href: '/hr', icon: UserCheck },
   { label: 'Payroll Runs', href: '/hr/payroll', icon: CreditCard },
   { label: 'Maintenance', href: '/maintenance', icon: Wrench },
@@ -75,6 +76,7 @@ const NAVIGATION_ITEMS: readonly PaletteRouteItem[] = [
 
 const QUICK_ACTION_ITEMS: readonly PaletteRouteItem[] = [
   { label: 'Add New Student', href: '/students/new', icon: User },
+  { label: 'Add New Employee', href: '/employees/new', icon: IdCard },
   { label: 'Create New Lead', href: '/admissions', icon: FileText },
   { label: 'Report Maintenance Issue', href: '/maintenance', icon: Wrench },
 ];

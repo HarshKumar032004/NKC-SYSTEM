@@ -138,6 +138,7 @@ const NAV_GROUPS: readonly NavGroup[] = [
     label: 'Human Resources',
     items: [
       { name: 'Staff & Access', href: '/staff', icon: Users },
+      { name: 'Employees', href: '/employees', icon: IdCard },
       { name: 'HR & Payroll', href: '/hr', icon: UserCheck },
       { name: 'Maintenance', href: '/maintenance', icon: Wrench },
     ],
@@ -163,6 +164,7 @@ const PAGE_SEG_MAP = new Map<string, string>([
   ['timetable', 'Timetable'],
   ['reports', 'Reports'],
   ['staff', 'Staff & Access'],
+  ['employees', 'Employees'],
   ['hr', 'HR & Payroll'],
   ['payroll', 'Payroll'],
   ['operations', 'Operations'],
@@ -187,6 +189,7 @@ const PARENT_SEG_MAP = new Map<string, string>([
   ['attendance', 'Attendance'],
   ['branches', 'Branches'],
   ['operations', 'Operations'],
+  ['employees', 'Employees'],
   ['hr', 'HR & Payroll'],
   ['settings', 'Settings'],
 ]);
@@ -200,6 +203,7 @@ function getPageLabel(pathname: string): string {
     const root = segs[0];
     if (root === 'students') return 'Student Profile';
     if (root === 'fees') return 'Fee Ledger';
+    if (root === 'employees') return 'Employee Profile';
     if (root === 'hr') return 'Faculty Profile';
     if (root === 'attendance') return 'Batch Attendance';
     return 'Details';

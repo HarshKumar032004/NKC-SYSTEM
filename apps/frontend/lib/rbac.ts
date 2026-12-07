@@ -39,6 +39,8 @@ const ROUTE_RULES: readonly RouteRule[] = [
   { pattern: '/reports', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.ACCOUNTANT, ROLES.STAFF]) },
   { pattern: '/branches', allowedRoles: SUPER_ADMIN_ONLY },
   { pattern: '/staff', allowedRoles: ADMIN_ROLES },
+  { pattern: '/employees/new', allowedRoles: ADMIN_ROLES },
+  { pattern: '/employees', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.ACCOUNTANT]) },
   { pattern: '/hr/payroll', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.ACCOUNTANT]) },
   { pattern: '/hr', allowedRoles: ADMIN_ROLES },
   { pattern: '/maintenance', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.ACCOUNTANT]) },
@@ -91,6 +93,11 @@ export function canAccessRoute(role: string | undefined | null, pathname: string
   }
 
   const normalized = pathname.split('?')[0].replace(/\/+$/, '') || '/';
+
+  // Employee edit route (/employees/:id/edit) requires admin privileges
+  if (/^\/employees\/[^/]+\/edit$/.test(normalized)) {
+    return role === ROLES.SUPER_ADMIN || role === ROLES.BRANCH_ADMIN;
+  }
 
   // Student edit route (/students/:id/edit) requires update permission (not read-only teacher/accountant)
   if (/^\/students\/[^/]+\/edit$/.test(normalized)) {

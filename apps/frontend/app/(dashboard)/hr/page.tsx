@@ -19,12 +19,16 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import {
+  EMPLOYEE_CATEGORY_LABELS,
+  type EmployeeCategory,
+} from '@nkc/shared-types';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAuthStore } from '@/store/auth-store';
-import { Avatar, AvatarFallback } from '@/components/ui/avatar';
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -77,8 +81,49 @@ interface Teacher {
     email: string;
     isActive: boolean;
   } | null;
+  employee?: {
+    id: string;
+    employeeCode: string;
+    category: string;
+    designation: string | null;
+    department: string | null;
+    status: string;
+    photoUrl: string | null;
+  } | null;
   teacherSubjects: Array<{ subject: { name: string } }>;
 }
+
+interface OverviewEmployee {
+  id: string;
+  employeeCode: string;
+  firstName: string;
+  lastName: string;
+  category: EmployeeCategory;
+  designation: string | null;
+  department: string | null;
+  phone: string;
+  email: string | null;
+  photoUrl: string | null;
+  baseSalary: number;
+  hourlyRate: number;
+  status: string;
+  staffGroup: 'TEACHING' | 'NON_TEACHING';
+  teacherProfileId: string | null;
+}
+
+interface HrOverviewResponse {
+  teaching: OverviewEmployee[];
+  nonTeaching: OverviewEmployee[];
+  summary: {
+    total: number;
+    active: number;
+    teachingCount: number;
+    nonTeachingCount: number;
+    monthlySalaryTotal: number;
+  };
+}
+
+const EMP_CATEGORY_LABELS = new Map<string, string>(Object.entries(EMPLOYEE_CATEGORY_LABELS));
 
 const DEFAULT_FORM_DATA = {
   name: '',
@@ -109,6 +154,7 @@ export default function TeacherDirectoryPage() {
     userRole === 'BRANCH_MANAGER';
 
   const queryClient = useQueryClient();
+  const [staffView, setStaffView] = useState<'TEACHING' | 'NON_TEACHING'>('TEACHING');
   const [isOpen, setIsOpen] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -136,6 +182,36 @@ export default function TeacherDirectoryPage() {
     placeholderData: keepPreviousData,
   });
 
+  const { data: overviewData } = useQuery<HrOverviewResponse>({
+    queryKey: ['hr-overview', activeBranchId],
+    queryFn: async () => {
+      const { data } = await apiClient.get<HrOverviewResponse>('/hr/overview');
+      return data;
+    },
+    enabled: !!activeBranchId,
+    placeholderData: keepPreviousData,
+  });
+
+  const nonTeachingStaff = useMemo(
+    () => overviewData?.nonTeaching ?? [],
+    [overviewData?.nonTeaching],
+  );
+
+  const filteredNonTeaching = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return nonTeachingStaff.filter((emp) => {
+      if (!query) return true;
+      const fullName = `${emp.firstName} ${emp.lastName}`.toLowerCase();
+      return (
+        fullName.includes(query) ||
+        emp.employeeCode.toLowerCase().includes(query) ||
+        (EMP_CATEGORY_LABELS.get(emp.category) ?? emp.category).toLowerCase().includes(query) ||
+        emp.designation?.toLowerCase().includes(query) ||
+        emp.phone.toLowerCase().includes(query)
+      );
+    });
+  }, [nonTeachingStaff, searchQuery]);
+
   const createMutation = useMutation({
     mutationFn: async (data: {
       name: string;
@@ -152,11 +228,14 @@ export default function TeacherDirectoryPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['teachers'] });
+      queryClient.invalidateQueries({ queryKey: ['hr-overview'] });
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
+      queryClient.invalidateQueries({ queryKey: ['payroll-ledger'] });
       setIsOpen(false);
       setShowPassword(false);
       setFormData(DEFAULT_FORM_DATA);
       setFormErrors({});
-      toast.success('Teacher created.');
+      toast.success('Teacher created and synced to Employees directory.');
     },
     onError: (error: unknown) => {
       toast.error(getApiErrorMessage(error, 'Failed to create teacher. Please check inputs.'));
@@ -255,15 +334,27 @@ export default function TeacherDirectoryPage() {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
-        title="HR & Faculty Directory"
-        description="Manage faculty profiles, compensation models, portal credentials, and teaching schedules."
+        title="HR & Workforce Directory"
+        description="Manage teaching faculty, office & support staff compensation, portal access, and payroll."
       >
+        <Button variant="outline" size="sm" asChild>
+          <Link href="/employees">
+            <Users className="h-4 w-4" aria-hidden="true" />
+            All Employees
+          </Link>
+        </Button>
         {canManageHR && (
           <>
             <Button variant="outline" size="sm" asChild>
               <Link href="/hr/payroll">
                 <Calculator className="h-4 w-4" aria-hidden="true" />
                 Payroll Processing
+              </Link>
+            </Button>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/employees/new">
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Add Support Staff
               </Link>
             </Button>
 
@@ -598,33 +689,60 @@ export default function TeacherDirectoryPage() {
 
           {/* Search & Filter Toolbar */}
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3.5 shadow-xs">
+            <div className="flex items-center gap-1 rounded-lg border border-border bg-muted/40 p-1">
+              <Button
+                type="button"
+                size="sm"
+                variant={staffView === 'TEACHING' ? 'default' : 'ghost'}
+                className="h-7 text-xs"
+                onClick={() => setStaffView('TEACHING')}
+              >
+                Teaching Faculty ({teachers.length})
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={staffView === 'NON_TEACHING' ? 'default' : 'ghost'}
+                className="h-7 text-xs"
+                onClick={() => setStaffView('NON_TEACHING')}
+              >
+                Office &amp; Support ({nonTeachingStaff.length})
+              </Button>
+            </div>
+
             <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
               <Search
                 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
                 aria-hidden="true"
               />
               <Input
-                placeholder="Search faculty by name, specialization, or phone..."
+                placeholder={
+                  staffView === 'TEACHING'
+                    ? 'Search faculty by name, specialization, or phone...'
+                    : 'Search staff by name, EMP code, role, or phone...'
+                }
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="bg-background pl-9"
-                aria-label="Search faculty directory"
+                aria-label="Search HR directory"
               />
             </div>
 
-            <Select
-              value={payFilter}
-              onValueChange={(value) => setPayFilter(value as 'ALL' | 'FIXED' | 'HOURLY')}
-            >
-              <SelectTrigger className="w-44 bg-background" aria-label="Filter by compensation model">
-                <SelectValue placeholder="Compensation model" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ALL">All Models</SelectItem>
-                <SelectItem value="FIXED">Fixed Salary</SelectItem>
-                <SelectItem value="HOURLY">Hourly Rate</SelectItem>
-              </SelectContent>
-            </Select>
+            {staffView === 'TEACHING' ? (
+              <Select
+                value={payFilter}
+                onValueChange={(value) => setPayFilter(value as 'ALL' | 'FIXED' | 'HOURLY')}
+              >
+                <SelectTrigger className="w-44 bg-background" aria-label="Filter by compensation model">
+                  <SelectValue placeholder="Compensation model" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">All Models</SelectItem>
+                  <SelectItem value="FIXED">Fixed Salary</SelectItem>
+                  <SelectItem value="HOURLY">Hourly Rate</SelectItem>
+                </SelectContent>
+              </Select>
+            ) : null}
 
             {hasActiveFilters && (
               <Button
@@ -642,13 +760,100 @@ export default function TeacherDirectoryPage() {
             )}
 
             <Badge variant="secondary" className="numeric ml-auto">
-              {filteredTeachers.length} of {teachers.length} faculty
+              {staffView === 'TEACHING'
+                ? `${filteredTeachers.length} of ${teachers.length} faculty`
+                : `${filteredNonTeaching.length} of ${nonTeachingStaff.length} staff`}
             </Badge>
           </div>
 
-          {/* Faculty Table */}
+          {/* Directory Table */}
           <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
-            {filteredTeachers.length === 0 ? (
+            {staffView === 'NON_TEACHING' ? (
+              filteredNonTeaching.length === 0 ? (
+                <EmptyState
+                  type={searchQuery ? 'search' : 'staff'}
+                  title={
+                    searchQuery ? 'No matching support staff' : 'No non-teaching staff added yet'
+                  }
+                  description="Add security guards, cooks, drivers, receptionists, or office staff from the unified Employees directory."
+                  action={
+                    canManageHR
+                      ? { label: 'Add Support Staff', href: '/employees/new' }
+                      : undefined
+                  }
+                />
+              ) : (
+                <Table aria-label="Office and support staff directory">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Employee</TableHead>
+                      <TableHead>Category</TableHead>
+                      <TableHead>Phone</TableHead>
+                      <TableHead className="text-right">Monthly Salary</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead className="text-right">Profile</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredNonTeaching.map((emp) => {
+                      const fullName = `${emp.firstName} ${emp.lastName}`.trim();
+                      return (
+                        <TableRow key={emp.id}>
+                          <TableCell>
+                            <div className="flex items-center gap-3">
+                              <Avatar className="h-9 w-9 rounded-lg border border-border">
+                                {emp.photoUrl ? (
+                                  <AvatarImage src={emp.photoUrl} alt={fullName} />
+                                ) : null}
+                                <AvatarFallback className="rounded-lg bg-primary-subtle text-xs font-bold text-primary">
+                                  {getInitials(fullName)}
+                                </AvatarFallback>
+                              </Avatar>
+                              <div>
+                                <Link
+                                  href={`/employees/${emp.id}`}
+                                  className="font-semibold text-foreground transition-colors hover:text-primary"
+                                >
+                                  {fullName}
+                                </Link>
+                                <div className="text-xs text-muted-foreground">
+                                  <span className="font-mono">{emp.employeeCode}</span>
+                                  {emp.designation ? ` • ${emp.designation}` : ''}
+                                </div>
+                              </div>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="outline">
+                              {EMP_CATEGORY_LABELS.get(emp.category) ?? emp.category}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="numeric text-xs text-muted-foreground">
+                            {emp.phone}
+                          </TableCell>
+                          <TableCell className="numeric text-right font-semibold">
+                            {formatCurrencyFromPaise(emp.baseSalary)}/mo
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant={emp.status === 'ACTIVE' ? 'success' : 'secondary'}>
+                              {emp.status}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <Button variant="ghost" size="sm" asChild>
+                              <Link href={`/employees/${emp.id}`}>
+                                View
+                                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                              </Link>
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              )
+            ) : filteredTeachers.length === 0 ? (
               <EmptyState
                 type={hasActiveFilters ? 'search' : 'staff'}
                 title={hasActiveFilters ? 'No matching faculty profiles' : 'No teachers added yet'}
@@ -698,6 +903,9 @@ export default function TeacherDirectoryPage() {
                         <TableCell>
                           <div className="flex items-center gap-3">
                             <Avatar className="h-9 w-9 rounded-lg border border-border">
+                              {teacher.employee?.photoUrl ? (
+                                <AvatarImage src={teacher.employee.photoUrl} alt={teacher.name} />
+                              ) : null}
                               <AvatarFallback className="rounded-lg bg-primary-subtle text-xs font-bold text-primary">
                                 {getInitials(teacher.name)}
                               </AvatarFallback>
@@ -709,8 +917,11 @@ export default function TeacherDirectoryPage() {
                               >
                                 {teacher.name}
                               </Link>
-                              <div className="text-xs text-muted-foreground">
-                                {teacher.specialization || 'General Faculty'}
+                              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                {teacher.employee?.employeeCode ? (
+                                  <span className="font-mono">{teacher.employee.employeeCode}</span>
+                                ) : null}
+                                <span>{teacher.specialization || 'General Faculty'}</span>
                               </div>
                             </div>
                           </div>
@@ -748,12 +959,19 @@ export default function TeacherDirectoryPage() {
                           </Badge>
                         </TableCell>
                         <TableCell className="text-right">
-                          <Button variant="ghost" size="sm" asChild>
-                            <Link href={`/hr/${teacher.id}`}>
-                              View
-                              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-                            </Link>
-                          </Button>
+                          <div className="flex items-center justify-end gap-1">
+                            {teacher.employee?.id ? (
+                              <Button variant="ghost" size="sm" asChild>
+                                <Link href={`/employees/${teacher.employee.id}`}>HR File</Link>
+                              </Button>
+                            ) : null}
+                            <Button variant="ghost" size="sm" asChild>
+                              <Link href={`/hr/${teacher.id}`}>
+                                View
+                                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                              </Link>
+                            </Button>
+                          </div>
                         </TableCell>
                       </TableRow>
                     );

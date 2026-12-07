@@ -24,7 +24,7 @@ import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAuthStore } from '@/store/auth-store';
-import { Avatar, AvatarFallback } from '@/components/ui/avatar';
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import {
   Breadcrumb,
@@ -74,6 +74,15 @@ interface TeacherProfile {
   user?: {
     email: string;
     isActive: boolean;
+  } | null;
+  employee?: {
+    id: string;
+    employeeCode: string;
+    category: string;
+    designation: string | null;
+    department: string | null;
+    status: string;
+    photoUrl: string | null;
   } | null;
   teacherSubjects: Array<{ subject: { name: string } }>;
   payrollRecords: Array<{
@@ -260,6 +269,11 @@ export default function TeacherProfilePage({
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['teacher', teacherId] });
       queryClient.invalidateQueries({ queryKey: ['teachers'] });
+      queryClient.invalidateQueries({ queryKey: ['hr-overview'] });
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
+      if (teacher?.employee?.id) {
+        queryClient.invalidateQueries({ queryKey: ['employee', teacher.employee.id] });
+      }
       setIsEditOpen(false);
       toast.success('Teacher profile updated.');
     },
@@ -369,6 +383,13 @@ export default function TeacherProfilePage({
             Directory
           </Link>
         </Button>
+        {teacher.employee?.id ? (
+          <Button variant="outline" size="sm" asChild>
+            <Link href={`/employees/${teacher.employee.id}`}>
+              Employee File &amp; Docs
+            </Link>
+          </Button>
+        ) : null}
         <Button variant="default" size="sm" onClick={openEditModal}>
           <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
           Edit Profile
@@ -380,6 +401,9 @@ export default function TeacherProfilePage({
         <CardContent className="flex flex-col justify-between gap-5 p-6 lg:flex-row lg:items-center">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
             <Avatar className="h-16 w-16 rounded-2xl border border-primary/25">
+              {teacher.employee?.photoUrl ? (
+                <AvatarImage src={teacher.employee.photoUrl} alt={teacher.name} />
+              ) : null}
               <AvatarFallback className="rounded-2xl bg-primary-subtle text-lg font-bold text-primary">
                 {getInitials(teacher.name)}
               </AvatarFallback>
@@ -388,6 +412,11 @@ export default function TeacherProfilePage({
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-xl font-semibold text-foreground">{teacher.name}</h2>
+                {teacher.employee?.employeeCode ? (
+                  <Badge variant="outline" className="font-mono">
+                    {teacher.employee.employeeCode}
+                  </Badge>
+                ) : null}
                 <Badge variant={isHourly ? 'warning' : 'info'}>
                   {isHourly ? 'Hourly Visiting' : 'Fixed Salaried'}
                 </Badge>
