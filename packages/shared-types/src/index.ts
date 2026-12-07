@@ -63,3 +63,4 @@ export interface ReadinessCheckResponse {
 
 export * from './student.js';
 export * from './branch.js';
+export * from './operations.js';

@@ -53,6 +53,12 @@ export class StudentsController {
     return this.studentsService.findOne(id, branchId);
   }
 
+  @Get(':id/performance')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
+  getPerformance(@Param('id', new ParseUUIDPipe()) id: string, @ActiveBranch() branchId: string) {
+    return this.studentsService.getPerformance(id, branchId);
+  }
+
   @Patch(':id')
   @CheckPolicies((ability) => ability.can(Action.Update, 'Student'))
   @UsePipes(new ZodValidationPipe(BackendUpdateStudentSchema))

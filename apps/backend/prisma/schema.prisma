@@ -172,6 +172,17 @@ enum ExpenseStatus {
   RESOLVED
 }
 
+enum RoomType {
+  CLASSROOM
+  SCIENCE_LAB
+  COMPUTER_LAB
+  SEMINAR_HALL
+  AUDITORIUM
+  LIBRARY
+  OFFICE
+  OTHER
+}
+
 // ─── Branch ───────────────────────────────────────────────────────────────────
 // Top-level multi-tenant isolation unit. Every domain entity links back here.
 
@@ -332,14 +343,21 @@ model Student {
   lastName         String        @map("last_name") @db.VarChar(100)
   dob              DateTime      @db.Date
   gender           Gender
-  bloodGroup       BloodGroup?   @map("blood_group")
-  branchId         String        @map("branch_id") @db.Uuid
-  courseId         String?       @map("course_id") @db.Uuid
-  sessionId        String?       @map("session_id") @db.Uuid
-  status           StudentStatus @default(ENROLLED)
-  photoUrl         String?       @map("photo_url") @db.Text
-  address          String?       @db.Text
-  email            String?       @db.VarChar(255)
+  bloodGroup            BloodGroup?   @map("blood_group")
+  category              String?       @db.VarChar(40)
+  nationality           String?       @db.VarChar(80)
+  branchId              String        @map("branch_id") @db.Uuid
+  courseId              String?       @map("course_id") @db.Uuid
+  sessionId             String?       @map("session_id") @db.Uuid
+  status                StudentStatus @default(ENROLLED)
+  photoUrl              String?       @map("photo_url") @db.Text
+  address               String?       @db.Text
+  city                  String?       @db.VarChar(100)
+  state                 String?       @db.VarChar(100)
+  pincode               String?       @db.VarChar(12)
+  emergencyContactName  String?       @map("emergency_contact_name") @db.VarChar(150)
+  emergencyContactPhone String?       @map("emergency_contact_phone") @db.VarChar(20)
+  email                 String?       @db.VarChar(255)
   phone            String?       @db.VarChar(20)
   aadharNumber     String?       @unique @map("aadhar_number") @db.VarChar(20)
   admissionDate    DateTime      @default(now()) @map("admission_date") @db.Date
@@ -523,6 +541,7 @@ model Exam {
   examDate      DateTime   @map("exam_date") @db.Date
   totalMarks    Int        @map("total_marks") // sum of all subject maxMarks
   invigilatorId String?    @map("invigilator_id") @db.Uuid
+  roomId        String?    @map("room_id") @db.Uuid
   status        ExamStatus @default(SCHEDULED)
   createdAt     DateTime   @default(now()) @map("created_at") @db.Timestamptz
   updatedAt     DateTime   @updatedAt @map("updated_at") @db.Timestamptz
@@ -531,6 +550,7 @@ model Exam {
   session     AcademicSession? @relation(fields: [sessionId], references: [id])
   branch      Branch           @relation(fields: [branchId], references: [id])
   invigilator TeacherProfile?  @relation("ExamInvigilator", fields: [invigilatorId], references: [id])
+  room        Room?            @relation(fields: [roomId], references: [id], onDelete: SetNull)
   subjects    ExamSubject[]
   results     ExamResult[]
 
@@ -538,6 +558,7 @@ model Exam {
   @@index([branchId, examDate])
   @@index([branchId, status, examDate])
   @@index([branchId, sessionId])
+  @@index([branchId, roomId])
   @@map("exams")
 }
 
@@ -560,7 +581,8 @@ model ExamResult {
   examId        String   @map("exam_id") @db.Uuid
   studentId     String   @map("student_id") @db.Uuid
   subjectId     String   @map("subject_id") @db.Uuid
-  marksObtained Int      @map("marks_obtained")
+  marksObtained Float    @map("marks_obtained")
+  isAbsent      Boolean  @default(false) @map("is_absent")
   remarks       String?  @db.Text
   createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz
@@ -790,18 +812,28 @@ model Receipt {
 // ─── Phase 8: Timetable Scheduling & Conflict Engine ──────────────────────────
 
 model Room {
-  id         String   @id @default(uuid()) @db.Uuid
-  name       String   @db.VarChar(100)
-  capacity   Int
-  branchId   String   @map("branch_id") @db.Uuid
-  isArchived Boolean  @default(false) @map("is_archived")
-  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @db.VarChar(100)
+  capacity    Int
+  roomType    RoomType @default(CLASSROOM) @map("room_type")
+  floor       String?  @db.VarChar(50)
+  building    String?  @db.VarChar(100)
+  facilities  String[] @default([])
+  description String?  @db.Text
+  isActive    Boolean  @default(true) @map("is_active")
+  branchId    String   @map("branch_id") @db.Uuid
+  isArchived  Boolean  @default(false) @map("is_archived")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
-  branch            Branch             @relation(fields: [branchId], references: [id])
-  timetableSessions TimetableSession[]
+  branch              Branch               @relation(fields: [branchId], references: [id])
+  timetableSessions   TimetableSession[]
+  exams               Exam[]
+  maintenanceExpenses MaintenanceExpense[]
 
   @@index([branchId, isArchived])
+  @@index([branchId, roomType])
+  @@index([branchId, isActive])
   @@map("rooms")
 }
 
@@ -1020,6 +1052,7 @@ model MaterialIssue {
 model MaintenanceExpense {
   id          String          @id @default(uuid()) @db.Uuid
   branchId    String          @map("branch_id") @db.Uuid
+  roomId      String?         @map("room_id") @db.Uuid
   title       String          @db.VarChar(200)
   category    ExpenseCategory
   amount      Int             // Stored in paise/cents
@@ -1031,8 +1064,10 @@ model MaintenanceExpense {
   updatedAt   DateTime        @updatedAt @map("updated_at") @db.Timestamptz
 
   branch      Branch          @relation(fields: [branchId], references: [id])
+  room        Room?           @relation(fields: [roomId], references: [id], onDelete: SetNull)
 
   @@index([branchId, status])
   @@index([branchId, createdAt])
+  @@index([branchId, roomId])
   @@map("maintenance_expenses")
 }

@@ -4,7 +4,10 @@ import assert from 'node:assert';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { CreateAcademicSessionDto, CreateBatchDto } from './dto/operations.dto';
+import { CreateAcademicSessionDto, CreateBatchDto, CreateRoomDto } from './dto/operations.dto';
+import { OperationsController } from './operations.controller';
+import { TimetableService } from '../timetable/timetable.service';
+import { MaintenanceService } from '../maintenance/maintenance.service';
 import { CreateLeadDto } from '../admissions/dto/admissions.dto';
 import { CreateFeeStructureDto } from '../fees/dto/fees.dto';
 import { CreateExamDto } from '../exams/dto/exams.dto';
@@ -15,7 +18,7 @@ import {
 import { AdmissionsService } from '../admissions/admissions.service';
 import { FeesService } from '../fees/fees.service';
 import { ExamsService } from '../exams/exams.service';
-import { LeadStatus } from '@prisma/client';
+import { LeadStatus, RoomType } from '@prisma/client';
 
 const UUID_1 = '11111111-1111-4111-8111-111111111111';
 const UUID_2 = '22222222-2222-4222-8222-222222222222';
@@ -368,6 +371,176 @@ describe('Feature Sprint 1 — Strict Validation & Module Course/Session Wiring'
           subjects: [{ name: 'Physics', maxMarks: 100, passingMarks: 33 }],
         }),
       (err: any) => err instanceof BadRequestException,
+    );
+  });
+
+  it('OperationsController defaults batch dates from AcademicSession when omitted, validates bounds, and filters rich Rooms by roomType', async () => {
+    let createdBatchData: any = null;
+    let capturedRoomWhere: any = null;
+    const sessionStart = new Date('2026-04-01T00:00:00.000Z');
+    const sessionEnd = new Date('2027-03-31T00:00:00.000Z');
+
+    const mockPrisma: any = {
+      course: {
+        findFirst: async () => ({ id: UUID_1 }),
+      },
+      academicSession: {
+        findFirst: async () => ({
+          id: UUID_2,
+          name: '2026-27',
+          startDate: sessionStart,
+          endDate: sessionEnd,
+        }),
+      },
+      batch: {
+        create: async ({ data }: any) => {
+          createdBatchData = data;
+          return { id: UUID_3, ...data };
+        },
+      },
+      room: {
+        findMany: async ({ where }: any) => {
+          capturedRoomWhere = where;
+          return [];
+        },
+        create: async ({ data }: any) => ({ id: 'room-1', ...data }),
+      },
+    };
+
+    const controller = new OperationsController(
+      {} as any,
+      {} as any,
+      {} as any,
+      mockPrisma,
+    );
+
+    await controller.createBatch(UUID_1, {
+      name: 'Morning JEE',
+      capacity: 40,
+      courseId: UUID_1,
+      sessionId: UUID_2,
+    });
+
+    assert.strictEqual(createdBatchData.startDate.toISOString(), sessionStart.toISOString());
+    assert.strictEqual(createdBatchData.endDate.toISOString(), sessionEnd.toISOString());
+
+    await assert.rejects(
+      async () =>
+        controller.createBatch(UUID_1, {
+          name: 'Invalid Window',
+          capacity: 30,
+          courseId: UUID_1,
+          sessionId: UUID_2,
+          startDate: '2026-02-01',
+          endDate: '2027-03-31',
+        }),
+      (err: any) => err instanceof BadRequestException && err.message.includes('2026-27'),
+    );
+
+    const roomDto = plainToInstance(CreateRoomDto, {
+      name: '  Physics Lab B ',
+      capacity: 32,
+      roomType: RoomType.SCIENCE_LAB,
+      floor: ' 2nd Floor ',
+      building: ' Science Block ',
+      facilities: [' Projector ', 'Projector', 'Lab Equipment', ' '],
+      isActive: true,
+    });
+    assert.strictEqual((await validate(roomDto)).length, 0);
+    const createdRoom = await controller.createRoom(UUID_1, roomDto);
+    assert.strictEqual(createdRoom.roomType, RoomType.SCIENCE_LAB);
+    assert.strictEqual(createdRoom.floor, '2nd Floor');
+    assert.deepStrictEqual(createdRoom.facilities, ['Projector', 'Lab Equipment']);
+
+    await controller.getRooms(UUID_1, { role: 'BRANCH_ADMIN' } as any, 'COMPUTER_LAB', 'true');
+    assert.strictEqual(capturedRoomWhere.roomType, RoomType.COMPUTER_LAB);
+    assert.strictEqual(capturedRoomWhere.isActive, true);
+  });
+
+  it('TimetableService filters by sessionId and rejects inactive rooms or mismatched session batches', async () => {
+    let capturedWhere: any = null;
+    const service = new TimetableService(
+      {
+        timetableSession: {
+          findMany: async ({ where }: any) => {
+            capturedWhere = where;
+            return [];
+          },
+        },
+        batch: {
+          findFirst: async () => ({ id: UUID_1, name: 'Batch A', sessionId: UUID_2 }),
+        },
+        teacherProfile: {
+          findFirst: async () => ({ id: UUID_3 }),
+        },
+        room: {
+          findFirst: async () => ({ id: 'room-inactive', name: 'Old Hall', isActive: false }),
+        },
+      } as any,
+      { validateSession: async () => undefined } as any,
+    );
+
+    await service.getSessions(UUID_1, UUID_2);
+    assert.deepStrictEqual(capturedWhere, { branchId: UUID_1, batch: { sessionId: UUID_2 } });
+
+    await assert.rejects(
+      async () =>
+        service.createSession(
+          UUID_1,
+          UUID_1,
+          UUID_3,
+          'room-inactive',
+          'MONDAY' as any,
+          '09:00',
+          '10:00',
+          UUID_2,
+        ),
+      (err: any) => err instanceof BadRequestException && err.message.includes('inactive'),
+    );
+  });
+
+  it('MaintenanceService validates optional roomId in branch and returns linked room metadata', async () => {
+    let createdExpenseData: any = null;
+    const service = new MaintenanceService({
+      room: {
+        findFirst: async ({ where }: any) =>
+          where.id === UUID_3 ? { id: UUID_3 } : null,
+      },
+      maintenanceExpense: {
+        create: async ({ data }: any) => {
+          createdExpenseData = data;
+          return { id: 'exp-1', ...data };
+        },
+      },
+    } as any);
+
+    await service.create(
+      {
+        title: 'Projector Bulb Replacement',
+        category: 'ELECTRONICS' as any,
+        amount: 250000,
+        paymentMode: 'UPI' as any,
+        roomId: UUID_3,
+        branchId: UUID_1,
+      },
+      { id: 'u-1', role: 'BRANCH_ADMIN', branchId: UUID_1 } as any,
+    );
+    assert.strictEqual(createdExpenseData.roomId, UUID_3);
+
+    await assert.rejects(
+      async () =>
+        service.create(
+          {
+            title: 'Foreign Room Repair',
+            category: 'MAINTENANCE' as any,
+            amount: 50000,
+            paymentMode: 'CASH' as any,
+            roomId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+            branchId: UUID_1,
+          },
+          { id: 'u-1', role: 'BRANCH_ADMIN', branchId: UUID_1 } as any,
+        ),
+      (err: any) => err instanceof NotFoundException,
     );
   });
 });

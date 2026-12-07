@@ -11,6 +11,7 @@ import { STORAGE_CLIENT } from '../storage/storage.module';
 import { Redis } from 'ioredis';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { maskPii } from '../../utils/mask-pii.util';
+import { buildStudentExamHistory } from '../../common/utils/grading.util';
 import * as crypto from 'crypto';
 import {
   ALLOWED_UPLOAD_MIMES,
@@ -162,11 +163,18 @@ export class StudentsService {
           dob: dto.dob,
           gender: dto.gender,
           bloodGroup: dto.bloodGroup,
+          category: dto.category || null,
+          nationality: dto.nationality || null,
           branchId: activeBranchId, // Enforced tenant isolation
           courseId: dto.courseId,
           sessionId: dto.sessionId,
           photoUrl: dto.photoUrl || null,
           address: dto.address || null,
+          city: dto.city || null,
+          state: dto.state || null,
+          pincode: dto.pincode || null,
+          emergencyContactName: dto.emergencyContactName || null,
+          emergencyContactPhone: dto.emergencyContactPhone || null,
           email: dto.email || null,
           phone: dto.phone || null,
           aadharNumber: dto.aadharNumber || null,
@@ -306,6 +314,8 @@ export class StudentsService {
         { firstName: { contains: query.search, mode: 'insensitive' } },
         { lastName: { contains: query.search, mode: 'insensitive' } },
         { enrollmentNumber: { contains: query.search, mode: 'insensitive' } },
+        { phone: { contains: query.search, mode: 'insensitive' } },
+        { city: { contains: query.search, mode: 'insensitive' } },
       ];
     }
 
@@ -344,12 +354,25 @@ export class StudentsService {
         email: true,
         enrollmentNumber: true,
         phone: true,
+        gender: true,
+        bloodGroup: true,
+        category: true,
+        nationality: true,
+        address: true,
+        city: true,
+        state: true,
+        pincode: true,
         status: true,
         courseId: true,
         sessionId: true,
         createdAt: true,
         course: { select: { id: true, name: true, code: true } },
         session: { select: { id: true, name: true, isCurrent: true } },
+        guardians: {
+          where: { isPrimary: true },
+          take: 1,
+          select: { name: true, phone: true, relationship: true },
+        },
         enrollments: {
           select: {
             id: true,
@@ -375,26 +398,31 @@ export class StudentsService {
   }
 
   async findOne(id: string, activeBranchId: string) {
-    const [student, audits] = await Promise.all([
+    const gradeScaleDelegate = (this.prisma as any).gradeScale;
+    const [student, audits, gradeScales] = await Promise.all([
       this.prisma.student.findFirst({
         where: { id, branchId: activeBranchId, deletedAt: null },
         include: {
           course: { select: { id: true, name: true, code: true } },
-          session: { select: { id: true, name: true, isCurrent: true } },
+          session: { select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true } },
           guardians: {
             select: {
               id: true,
               name: true,
               relationship: true,
               phone: true,
+              email: true,
+              occupation: true,
+              isPrimary: true,
             },
+            orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
           },
           enrollments: {
             include: {
               batch: {
                 include: {
                   course: true,
-                  session: { select: { id: true, name: true, isCurrent: true } },
+                  session: { select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true } },
                 },
               },
             },
@@ -411,9 +439,45 @@ export class StudentsService {
             select: {
               id: true,
               marksObtained: true,
+              isAbsent: true,
+              remarks: true,
               examId: true,
-              exam: { select: { name: true, examDate: true } },
-              subject: { select: { name: true, maxMarks: true } },
+              subjectId: true,
+              exam: {
+                select: {
+                  id: true,
+                  name: true,
+                  examDate: true,
+                  totalMarks: true,
+                  status: true,
+                  session: { select: { id: true, name: true, isCurrent: true } },
+                  batch: {
+                    select: {
+                      id: true,
+                      name: true,
+                      course: { select: { id: true, name: true, code: true } },
+                    },
+                  },
+                  room: {
+                    select: {
+                      id: true,
+                      name: true,
+                      roomType: true,
+                      floor: true,
+                      building: true,
+                      capacity: true,
+                    },
+                  },
+                },
+              },
+              subject: {
+                select: {
+                  id: true,
+                  name: true,
+                  maxMarks: true,
+                  passingMarks: true,
+                },
+              },
             },
           },
         },
@@ -429,11 +493,19 @@ export class StudentsService {
           user: { select: { email: true } },
         },
       }),
+      gradeScaleDelegate?.findMany
+        ? gradeScaleDelegate.findMany({ where: { branchId: activeBranchId } })
+        : Promise.resolve([]),
     ]);
 
     if (!student) {
       throw new NotFoundException(`Student with ID ${id} not found in your branch`);
     }
+
+    const { exams: examHistory, summary: performanceSummary } = buildStudentExamHistory(
+      student.examResults as any[],
+      gradeScales,
+    );
 
     const shapedStudent = {
       ...student,
@@ -442,7 +514,10 @@ export class StudentsService {
         id: g.id,
         name: g.name,
         relationship: g.relationship,
-        phone: g.phone
+        phone: g.phone,
+        email: g.email ?? null,
+        occupation: g.occupation ?? null,
+        isPrimary: Boolean(g.isPrimary),
       })),
       documents: student.documents.map(doc => ({
         id: doc.id,
@@ -453,14 +528,116 @@ export class StudentsService {
       examResults: student.examResults.map(result => ({
         id: result.id,
         marksObtained: result.marksObtained,
+        isAbsent: Boolean((result as any).isAbsent),
+        remarks: (result as any).remarks ?? null,
         examId: result.examId,
-        exam: { name: result.exam.name, examDate: result.exam.examDate },
-        subject: { name: result.subject.name, maxMarks: result.subject.maxMarks }
+        subjectId: (result as any).subjectId,
+        exam: {
+          id: (result.exam as any).id ?? result.examId,
+          name: result.exam.name,
+          examDate: result.exam.examDate,
+          totalMarks: (result.exam as any).totalMarks,
+          status: (result.exam as any).status,
+          session: (result.exam as any).session ?? null,
+          batch: (result.exam as any).batch ?? null,
+          room: (result.exam as any).room ?? null,
+        },
+        subject: {
+          id: (result.subject as any).id,
+          name: result.subject.name,
+          maxMarks: result.subject.maxMarks,
+          passingMarks: (result.subject as any).passingMarks,
+        },
       })),
+      examHistory,
+      performanceSummary,
       auditHistory: audits
     };
 
     return shapedStudent;
+  }
+
+  async getPerformance(id: string, activeBranchId: string) {
+    const gradeScaleDelegate = (this.prisma as any).gradeScale;
+    const [student, gradeScales] = await Promise.all([
+      this.prisma.student.findFirst({
+        where: { id, branchId: activeBranchId, deletedAt: null },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          enrollmentNumber: true,
+          examResults: {
+            select: {
+              id: true,
+              marksObtained: true,
+              isAbsent: true,
+              remarks: true,
+              examId: true,
+              subjectId: true,
+              exam: {
+                select: {
+                  id: true,
+                  name: true,
+                  examDate: true,
+                  totalMarks: true,
+                  status: true,
+                  session: { select: { id: true, name: true, isCurrent: true } },
+                  batch: {
+                    select: {
+                      id: true,
+                      name: true,
+                      course: { select: { id: true, name: true, code: true } },
+                    },
+                  },
+                  room: {
+                    select: {
+                      id: true,
+                      name: true,
+                      roomType: true,
+                      floor: true,
+                      building: true,
+                      capacity: true,
+                    },
+                  },
+                },
+              },
+              subject: {
+                select: {
+                  id: true,
+                  name: true,
+                  maxMarks: true,
+                  passingMarks: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+      gradeScaleDelegate?.findMany
+        ? gradeScaleDelegate.findMany({ where: { branchId: activeBranchId } })
+        : Promise.resolve([]),
+    ]);
+
+    if (!student) {
+      throw new NotFoundException(`Student with ID ${id} not found in your branch`);
+    }
+
+    const { exams, summary } = buildStudentExamHistory(
+      student.examResults as any[],
+      gradeScales,
+    );
+
+    return {
+      student: {
+        id: student.id,
+        firstName: student.firstName,
+        lastName: student.lastName,
+        enrollmentNumber: student.enrollmentNumber,
+      },
+      summary,
+      exams,
+    };
   }
 
   async update(id: string, dto: BackendUpdateStudentDto, activeBranchId: string, user: User, auditContext?: { ip?: string; userAgent?: string }) {

@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-06
+> Last verified against codebase: 2026-12-07
 > Update this file when: any Prisma migration runs, a column is added/changed/removed, or a new enum value is introduced.
 
 # NKC IMS — Database Schema Reference
@@ -38,6 +38,7 @@
 | `StockTransactionType` | `IN` `OUT` |
 | `ExpenseCategory` | `ELECTRONICS` `FURNITURE` `MAINTENANCE` `STATIONERY` `UTILITIES` `OTHER` |
 | `ExpenseStatus` | `PENDING` `RESOLVED` |
+| `RoomType` | `CLASSROOM` `SCIENCE_LAB` `COMPUTER_LAB` `SEMINAR_HALL` `AUDITORIUM` `LIBRARY` `OFFICE` `OTHER` |
 
 ---
 
@@ -123,12 +124,18 @@
 | `dob` | Date | |
 | `gender` | Gender enum | |
 | `blood_group` | BloodGroup? | |
+| `category` | VarChar(40)? | |
+| `nationality` | VarChar(80)? | |
 | `branch_id` | UUID FK → `branches` | |
 | `course_id` | UUID FK → `courses`? | Nullable on legacy rows; required on new admissions (`SET NULL`) |
 | `session_id` | UUID FK → `academic_sessions`? | Nullable on legacy rows; required on new admissions (`SET NULL`) |
 | `status` | StudentStatus | Default `ENROLLED` |
 | `photo_url` | Text? | |
 | `address` | Text? | |
+| `city`, `state` | VarChar(100)? | |
+| `pincode` | VarChar(12)? | |
+| `emergency_contact_name` | VarChar(150)? | |
+| `emergency_contact_phone` | VarChar(20)? | |
 | `email`, `phone` | VarChar? | |
 | `aadhar_number` | VarChar(20)? | UNIQUE |
 | `admission_date` | Date | Default now() |
@@ -225,7 +232,8 @@
 | `total_marks` | Int | |
 | `status` | ExamStatus | Default `SCHEDULED` |
 | `invigilator_id` | UUID FK → `teacher_profiles`? | Nullable |
-- **Indexes:** `(branch_id, status, exam_date)`, `(branch_id, session_id)`
+| `room_id` | UUID FK → `rooms`? | Optional exam venue (`SET NULL`) |
+- **Indexes:** `(branch_id, status, exam_date)`, `(branch_id, session_id)`, `(branch_id, room_id)`
 
 ### `exam_subjects`
 | Column | Type | Notes |
@@ -243,7 +251,8 @@
 | `exam_id` | UUID FK → `exams` | Cascade delete |
 | `student_id` | UUID FK → `students` | Cascade delete |
 | `subject_id` | UUID FK → `exam_subjects` | Cascade delete |
-| `marks_obtained` | Int | |
+| `marks_obtained` | Float | `DOUBLE PRECISION` (0..maxMarks) |
+| `is_absent` | Boolean | Default `false` |
 | `remarks` | Text? | |
 - **Unique:** `(exam_id, student_id, subject_id)`
 
@@ -318,9 +327,16 @@
 |---|---|---|
 | `id` | UUID PK | |
 | `branch_id` | UUID FK | |
-| `name` | VarChar | |
+| `name` | VarChar(100) | |
 | `capacity` | Int | |
+| `room_type` | RoomType | Default `CLASSROOM` |
+| `floor` | VarChar(50)? | |
+| `building` | VarChar(100)? | |
+| `facilities` | String[] | Default `{}` |
+| `description` | Text? | |
+| `is_active` | Boolean | Default `true`; inactive rooms blocked from new scheduling |
 | `is_archived` | Boolean | Soft-archive via `DELETE /rooms/:id` |
+- **Indexes:** `(branch_id, is_archived)`, `(branch_id, room_type)`, `(branch_id, is_active)`
 
 ### `timetable_sessions`
 | Column | Type | Notes |
@@ -469,6 +485,7 @@
 |---|---|---|
 | `id` | UUID PK | |
 | `branch_id` | UUID FK | |
+| `room_id` | UUID FK → `rooms`? | Optional impacted facility room (`SET NULL`) |
 | `title` | VarChar | |
 | `category` | ExpenseCategory | |
 | `amount` | Int | **Paise** |
@@ -527,6 +544,7 @@ Each view has a **UNIQUE index** required for `REFRESH MATERIALIZED VIEW CONCURR
 | `prisma/migrations/20261201160800_add_composite_indexes/` | Additive branch-scoped and query-covering composite indexes across `students`, `enrollments`, `attendance_records`, `exams`, `fee_invoices`, `fee_installments`, `payment_transactions`, `leads`, `notices`, `notifications`, `timetable_sessions`, and `audit_logs` |
 | `prisma/migrations/20261202121500_add_academic_sessions_and_mfa_enabled/` | Added `academic_sessions` table with PostgreSQL FORCE RLS (`tenant_isolation` + `nkc_app` grants), default `'2026-27'` current session backfill per branch, `users.mfa_enabled` (backfilled for active SuperAdmins), and nullable `course_id`/`session_id` FKs + indexes on `students`, `batches`, `enrollments`, `exams`, `fee_invoices`, `leads`, and `fee_structures` |
 | `prisma/migrations/20261206150000_add_user_profile_fields_and_staff_roles/` | Added additive `users` profile columns (`name`, `phone`, `designation`) with backfill, idempotently seeded all 9 role rows + canonical resource permissions (`nkc_app` grants intact), and excluded `STUDENT` from ERP portal/staff workflows |
+| `prisma/migrations/20261206190000_sprint2_student_exam_room_upgrades/` | Added `RoomType` enum + rich `rooms` metadata (`room_type`, `floor`, `building`, `facilities`, `description`, `is_active`), `students` personal/address/emergency columns (`category`, `nationality`, `city`, `state`, `pincode`, `emergency_contact_name`, `emergency_contact_phone`), `exam_results.is_absent` & `DOUBLE PRECISION` marks, and optional `room_id` FKs on `exams` and `maintenance_expenses` with `nkc_app` grants preserved |
 | `prisma/migrations/materialized_views.sql` | **Manual SQL** — not a Prisma migration; must be run separately |
 
 ---

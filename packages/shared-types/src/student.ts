@@ -1,14 +1,32 @@
 import { z } from 'zod';
 
+export const STUDENT_CATEGORIES = [
+  'GENERAL',
+  'OBC',
+  'SC',
+  'ST',
+  'EWS',
+  'OTHER',
+] as const;
+
+export type StudentCategory = (typeof STUDENT_CATEGORIES)[number];
+
 export const CreateStudentSchema = z.object({
   firstName: z.string().min(2, 'First name is too short').max(100),
   lastName: z.string().min(1, 'Last name is required').max(100),
   dob: z.coerce.date(),
   gender: z.enum(['MALE', 'FEMALE', 'OTHER']),
   bloodGroup: z.enum(['A_POS', 'A_NEG', 'B_POS', 'B_NEG', 'AB_POS', 'AB_NEG', 'O_POS', 'O_NEG']).optional(),
+  category: z.string().max(40).or(z.literal('')).optional(),
+  nationality: z.string().max(80).or(z.literal('')).optional(),
   branchId: z.string().uuid(),
   photoUrl: z.string().url().optional(),
   address: z.string().optional(),
+  city: z.string().max(100).or(z.literal('')).optional(),
+  state: z.string().max(100).or(z.literal('')).optional(),
+  pincode: z.string().max(12).or(z.literal('')).optional(),
+  emergencyContactName: z.string().max(150).or(z.literal('')).optional(),
+  emergencyContactPhone: z.string().min(10).max(20).or(z.literal('')).optional(),
   skills: z.array(z.string()).optional(),
   email: z.string().email().or(z.literal('')).optional(),
   phone: z.string().min(10).max(20).or(z.literal('')).optional(),

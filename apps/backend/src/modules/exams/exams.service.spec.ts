@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import {
+  BadRequestException,
   NotFoundException,
   ServiceUnavailableException,
   BadGatewayException,
@@ -297,5 +298,163 @@ describe('ExamsService — findFirst Scoping & Soft-Delete Model Separation', ()
         return true;
       }
     );
+  });
+
+  it('getMarksRoster returns enrolled batch roster joined with saved marks, session/course/room context', async () => {
+    const service = createService({
+      exam: {
+        findFirst: async () => ({
+          ...mockExam,
+          batchId: 'batch-1',
+          sessionId: 'session-1',
+          totalMarks: 100,
+          session: { id: 'session-1', name: '2026-27', startDate: new Date(), endDate: new Date(), isCurrent: true },
+          batch: {
+            id: 'batch-1',
+            name: 'Batch 10A',
+            sessionId: 'session-1',
+            course: { id: 'course-1', name: 'Foundation', code: 'FND' },
+            session: { id: 'session-1', name: '2026-27', startDate: new Date(), endDate: new Date(), isCurrent: true },
+          },
+          room: { id: 'room-1', name: 'Room 101', roomType: 'CLASSROOM', floor: '1st', building: 'Main', capacity: 40 },
+          subjects: [{ id: 'sub-1', name: 'Physics', maxMarks: 100, passingMarks: 35 }],
+        }),
+      },
+      enrollment: {
+        findMany: async () => [
+          {
+            student: {
+              id: studentId,
+              firstName: 'Rohan',
+              lastName: 'Gupta',
+              enrollmentNumber: 'NKC-001',
+              email: null,
+              phone: '9876543210',
+            },
+          },
+        ],
+      },
+      examResult: {
+        findMany: async () => [
+          {
+            id: 'res-1',
+            examId,
+            studentId,
+            subjectId: 'sub-1',
+            marksObtained: 84.5,
+            isAbsent: false,
+            remarks: 'Consistent',
+          },
+        ],
+      },
+    });
+
+    const roster = await service.getMarksRoster(branchId, examId);
+    assert.strictEqual(roster.session?.name, '2026-27');
+    assert.strictEqual(roster.course?.code, 'FND');
+    assert.strictEqual(roster.room?.name, 'Room 101');
+    assert.strictEqual(roster.students.length, 1);
+    assert.strictEqual(roster.students[0].results['sub-1'].marksObtained, 84.5);
+    assert.strictEqual(roster.students[0].percentage, 84.5);
+    assert.strictEqual(roster.students[0].grade, 'A');
+    assert.strictEqual(roster.students[0].passed, true);
+  });
+
+  it('saveExamResults enforces batch enrollment, rejects out-of-bounds marks, supports isAbsent, and updates status to MARKING', async () => {
+    let updatedStatus: string | null = null;
+    let upsertedData: any[] = [];
+
+    const mockPrisma: any = {
+      exam: {
+        findFirst: async () => ({
+          id: examId,
+          branchId,
+          batchId: 'batch-1',
+          name: 'Mid-Term',
+          status: 'SCHEDULED',
+          totalMarks: 100,
+          subjects: [{ id: 'sub-1', name: 'Physics', maxMarks: 100, passingMarks: 35 }],
+        }),
+        update: async ({ data }: any) => {
+          updatedStatus = data.status;
+          return { id: examId, status: data.status };
+        },
+      },
+      student: {
+        findMany: async ({ where }: any) =>
+          (where.id.in as string[]).map((id) => ({ id, firstName: 'Rohan', lastName: 'Gupta' })),
+      },
+      enrollment: {
+        findMany: async () => [{ studentId }],
+      },
+      examResult: {
+        upsert: async ({ create }: any) => {
+          upsertedData.push(create);
+          return create;
+        },
+      },
+      $transaction: async (fn: any) => fn(mockPrisma),
+    };
+
+    const service = createService(mockPrisma);
+
+    await assert.rejects(
+      async () =>
+        service.saveExamResults(branchId, examId, {
+          entries: [{ studentId, subjectId: 'sub-1', marksObtained: 120 }],
+        }),
+      (err: any) => err instanceof BadRequestException && err.message.includes('between 0 and 100'),
+    );
+
+    await assert.rejects(
+      async () =>
+        service.saveExamResults(branchId, examId, {
+          entries: [{ studentId: 'other-student', subjectId: 'sub-1', marksObtained: 50 }],
+        }),
+      (err: any) => err instanceof BadRequestException && err.message.includes('not actively enrolled'),
+    );
+
+    const res = await service.saveExamResults(branchId, examId, {
+      entries: [{ studentId, subjectId: 'sub-1', marksObtained: 80, isAbsent: true, remarks: 'Medical leave' }],
+    });
+
+    assert.strictEqual(res.status, 'MARKING');
+    assert.strictEqual(updatedStatus, 'MARKING');
+    assert.strictEqual(upsertedData[0].isAbsent, true);
+    assert.strictEqual(upsertedData[0].marksObtained, 0);
+  });
+
+  it('calculateRankings includes student id, enrollmentNumber, percentage, grade, passed, and handles empty results safely', async () => {
+    const service = createService({
+      exam: {
+        findFirst: async () => ({
+          ...mockExam,
+          totalMarks: 100,
+          subjects: [{ id: 'sub-1', name: 'Physics', maxMarks: 100, passingMarks: 35 }],
+        }),
+      },
+      examResult: {
+        findMany: async () => [
+          {
+            examId,
+            studentId,
+            subjectId: 'sub-1',
+            marksObtained: 92,
+            isAbsent: false,
+            student: { id: studentId, firstName: 'Rohan', lastName: 'Gupta', enrollmentNumber: 'NKC-001' },
+            subject: { id: 'sub-1', name: 'Physics', maxMarks: 100, passingMarks: 35 },
+          },
+        ],
+      },
+    });
+
+    const rankings = await service.calculateRankings(branchId, examId);
+    assert.strictEqual(rankings.students.length, 1);
+    assert.strictEqual(rankings.students[0].id, studentId);
+    assert.strictEqual(rankings.students[0].enrollmentNumber, 'NKC-001');
+    assert.strictEqual(rankings.students[0].percentage, 92);
+    assert.strictEqual(rankings.students[0].grade, 'A+');
+    assert.strictEqual(rankings.students[0].passed, true);
+    assert.strictEqual(rankings.median, 92);
   });
 });

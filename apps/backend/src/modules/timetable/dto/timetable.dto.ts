@@ -8,6 +8,10 @@ export class CreateTimetableSessionDto {
   @IsUUID()
   batchId!: string;
 
+  @IsOptional()
+  @IsUUID('4', { message: 'Invalid Academic Session (sessionId) format' })
+  sessionId?: string;
+
   @IsUUID()
   teacherId!: string;
 
@@ -32,6 +36,10 @@ export class UpdateTimetableSessionDto {
   @IsOptional()
   @IsUUID()
   batchId?: string;
+
+  @IsOptional()
+  @IsUUID('4', { message: 'Invalid Academic Session (sessionId) format' })
+  sessionId?: string;
 
   @IsOptional()
   @IsUUID()

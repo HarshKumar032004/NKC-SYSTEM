@@ -1,7 +1,7 @@
-import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { ExamsService } from './exams.service';
-import { CreateExamDto, BulkMarksDto } from './dto/exams.dto';
+import { CreateExamDto, BulkMarksDto, SaveExamResultsDto } from './dto/exams.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
 import { CheckPolicies } from '../../casl/check-policies.decorator';
@@ -39,10 +39,43 @@ export class ExamsController {
     return this.examsService.getExam(branchId, examId);
   }
 
+  @Get(':examId/marks-roster')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'ExamResult') || ability.can(Action.Read, 'Exam'))
+  getMarksRoster(
+    @Param('examId', new ParseUUIDPipe()) examId: string,
+    @ActiveBranch() branchId: string,
+  ) {
+    return this.examsService.getMarksRoster(branchId, examId);
+  }
+
   @Post(':examId/marks')
   @CheckPolicies((ability) => ability.can(Action.Update, 'ExamResult'))
-  saveMarks(@Param('examId') examId: string, @Body() payload: BulkMarksDto, @ActiveBranch() branchId: string) {
+  saveMarks(
+    @Param('examId', new ParseUUIDPipe()) examId: string,
+    @Body() payload: BulkMarksDto,
+    @ActiveBranch() branchId: string,
+  ) {
     return this.examsService.saveMarks(branchId, examId, payload);
+  }
+
+  @Put(':examId/marks')
+  @CheckPolicies((ability) => ability.can(Action.Update, 'ExamResult'))
+  putExamMarks(
+    @Param('examId', new ParseUUIDPipe()) examId: string,
+    @Body() payload: SaveExamResultsDto,
+    @ActiveBranch() branchId: string,
+  ) {
+    return this.examsService.saveExamResults(branchId, examId, payload);
+  }
+
+  @Post(':examId/results')
+  @CheckPolicies((ability) => ability.can(Action.Update, 'ExamResult'))
+  saveExamResults(
+    @Param('examId', new ParseUUIDPipe()) examId: string,
+    @Body() payload: SaveExamResultsDto,
+    @ActiveBranch() branchId: string,
+  ) {
+    return this.examsService.saveExamResults(branchId, examId, payload);
   }
 
   @Get(':examId/rankings')

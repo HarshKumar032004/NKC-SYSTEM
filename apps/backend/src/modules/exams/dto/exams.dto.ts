@@ -2,9 +2,11 @@ import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsDateString,
   IsInt,
   IsNotEmpty,
+  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
@@ -55,6 +57,11 @@ export class CreateExamDto {
   @IsUUID()
   invigilatorId?: string;
 
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid room (roomId) format' })
+  roomId?: string;
+
   @IsArray()
   @ArrayMinSize(1)
   @ValidateNested({ each: true })
@@ -67,9 +74,13 @@ export class MarkEntryDto {
   studentId!: string;
 
   @Type(() => Number)
-  @IsInt()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   marksObtained!: number;
+
+  @IsOptional()
+  @IsBoolean()
+  isAbsent?: boolean;
 
   @IsOptional()
   @EmptyToUndefined()
@@ -87,4 +98,43 @@ export class BulkMarksDto {
   @ValidateNested({ each: true })
   @Type(() => MarkEntryDto)
   marks!: MarkEntryDto[];
+
+  @IsOptional()
+  @IsBoolean()
+  publish?: boolean;
+}
+
+export class ExamResultEntryDto {
+  @IsUUID()
+  studentId!: string;
+
+  @IsUUID()
+  subjectId!: string;
+
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  marksObtained!: number;
+
+  @IsOptional()
+  @IsBoolean()
+  isAbsent?: boolean;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsString()
+  @MaxLength(500)
+  remarks?: string;
+}
+
+export class SaveExamResultsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => ExamResultEntryDto)
+  entries!: ExamResultEntryDto[];
+
+  @IsOptional()
+  @IsBoolean()
+  publish?: boolean;
 }

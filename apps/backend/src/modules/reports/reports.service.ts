@@ -6,6 +6,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Redis } from 'ioredis';
 import { REDIS_CLIENT } from '../../redis/redis.module';
+import { roundPercentage } from '../../common/utils/grading.util';
 
 @Injectable()
 export class ReportsService {
@@ -62,7 +63,34 @@ export class ReportsService {
         this.prisma.lead.count({ where: { branchId, status: { in: ['NEW', 'CONTACTED'] } } }),
         this.prisma.feeInvoice.findMany({ where: { student: { branchId, deletedAt: null }, deletedAt: null, status: 'PAID', paidDate: { gte: startOfMonth } }, select: { amount: true } }),
         this.prisma.exam.findMany({ where: { branchId, examDate: { gte: new Date() }, status: 'SCHEDULED' }, orderBy: { examDate: 'asc' }, take: 3, select: { id: true, name: true, examDate: true, batch: { select: { id: true, name: true } } } }),
-        this.prisma.timetableSession.findMany({ where: { branchId, dayOfWeek: currentDay }, orderBy: { startTime: 'asc' }, select: { id: true, startTime: true, endTime: true, batch: { select: { name: true } }, teacher: { select: { name: true } }, room: { select: { name: true } } } }),
+        this.prisma.timetableSession.findMany({
+          where: { branchId, dayOfWeek: currentDay },
+          orderBy: { startTime: 'asc' },
+          select: {
+            id: true,
+            startTime: true,
+            endTime: true,
+            batch: {
+              select: {
+                id: true,
+                name: true,
+                session: { select: { id: true, name: true, isCurrent: true } },
+              },
+            },
+            teacher: { select: { name: true } },
+            room: {
+              select: {
+                id: true,
+                name: true,
+                roomType: true,
+                floor: true,
+                building: true,
+                capacity: true,
+                isActive: true,
+              },
+            },
+          },
+        }),
         this.prisma.feeInvoice.findMany({ where: { student: { branchId, deletedAt: null }, deletedAt: null, status: 'PENDING' }, orderBy: { amount: 'desc' }, take: 5, select: { id: true, amount: true, dueDate: true, student: { select: { firstName: true, lastName: true } } } }),
         this.prisma.notice.findMany({ where: { createdBy: { branchId } }, orderBy: { publishedAt: 'desc' }, take: 3, select: { id: true, title: true, body: true, audience: true, publishedAt: true, expiresAt: true } }),
         this.prisma.student.findMany({ where: { branchId, status: 'ENROLLED', deletedAt: null }, orderBy: { admissionDate: 'desc' }, take: 5, select: { id: true, firstName: true, lastName: true, admissionDate: true, enrollments: { where: { deletedAt: null }, select: { batch: { select: { name: true } } } } } })
@@ -122,7 +150,34 @@ export class ReportsService {
           this.prisma.lead.count({ where: { branchId, status: { in: ['NEW', 'CONTACTED'] } } }),
           this.prisma.feeInvoice.findMany({ where: { student: { branchId, deletedAt: null }, deletedAt: null, status: 'PAID', paidDate: { gte: startOfMonth } }, select: { amount: true } }),
           this.prisma.exam.findMany({ where: { branchId, examDate: { gte: new Date() }, status: 'SCHEDULED' }, orderBy: { examDate: 'asc' }, take: 3, select: { id: true, name: true, examDate: true, batch: { select: { id: true, name: true } } } }),
-          this.prisma.timetableSession.findMany({ where: { branchId, dayOfWeek: currentDay }, orderBy: { startTime: 'asc' }, select: { id: true, startTime: true, endTime: true, batch: { select: { name: true } }, teacher: { select: { name: true } }, room: { select: { name: true } } } }),
+          this.prisma.timetableSession.findMany({
+            where: { branchId, dayOfWeek: currentDay },
+            orderBy: { startTime: 'asc' },
+            select: {
+              id: true,
+              startTime: true,
+              endTime: true,
+              batch: {
+                select: {
+                  id: true,
+                  name: true,
+                  session: { select: { id: true, name: true, isCurrent: true } },
+                },
+              },
+              teacher: { select: { name: true } },
+              room: {
+                select: {
+                  id: true,
+                  name: true,
+                  roomType: true,
+                  floor: true,
+                  building: true,
+                  capacity: true,
+                  isActive: true,
+                },
+              },
+            },
+          }),
           this.prisma.feeInvoice.findMany({ where: { student: { branchId, deletedAt: null }, deletedAt: null, status: 'PENDING' }, orderBy: { amount: 'desc' }, take: 5, select: { id: true, amount: true, dueDate: true, student: { select: { firstName: true, lastName: true } } } }),
           this.prisma.notice.findMany({ where: { createdBy: { branchId } }, orderBy: { publishedAt: 'desc' }, take: 3, select: { id: true, title: true, body: true, audience: true, publishedAt: true, expiresAt: true } }),
           this.prisma.student.findMany({ where: { branchId, status: 'ENROLLED', deletedAt: null }, orderBy: { admissionDate: 'desc' }, take: 5, select: { id: true, firstName: true, lastName: true, admissionDate: true, enrollments: { where: { deletedAt: null }, select: { batch: { select: { name: true } } } } } })
@@ -213,6 +268,166 @@ export class ReportsService {
   async triggerDataExport(payload: any) {
     this.logger.log(`Queueing data export for user ${payload.userId}`);
     await this.exportQueue.add('export-job', payload);
+  }
+
+  async getAcademicPerformance(branchId: string, sessionId?: string, batchId?: string) {
+    const exams = await this.prisma.exam.findMany({
+      where: {
+        branchId,
+        ...(sessionId ? { sessionId } : {}),
+        ...(batchId ? { batchId } : {}),
+      },
+      include: {
+        session: { select: { id: true, name: true, isCurrent: true } },
+        batch: {
+          select: {
+            id: true,
+            name: true,
+            course: { select: { id: true, name: true, code: true } },
+            _count: { select: { enrollments: { where: { status: 'ACTIVE', deletedAt: null } } } },
+          },
+        },
+        room: {
+          select: {
+            id: true,
+            name: true,
+            roomType: true,
+            floor: true,
+            building: true,
+            capacity: true,
+          },
+        },
+        subjects: true,
+        results: {
+          where: {
+            student: { branchId, deletedAt: null },
+          },
+          include: {
+            subject: { select: { id: true, name: true, maxMarks: true, passingMarks: true } },
+          },
+        },
+      },
+      orderBy: { examDate: 'desc' },
+      take: 100,
+    });
+
+    const subjectStatsMap = new Map<
+      string,
+      {
+        subjectName: string;
+        examIds: Set<string>;
+        attempts: number;
+        passedCount: number;
+        pctSum: number;
+      }
+    >();
+
+    let totalStudentsEvaluated = 0;
+    let totalPassedStudents = 0;
+    let pctSumAllExams = 0;
+    let totalResultRows = 0;
+
+    const examSummaries = exams.map((exam) => {
+      const totalExamMax = exam.subjects.reduce((sum, s) => sum + s.maxMarks, 0) || exam.totalMarks;
+      const byStudent = new Map<
+        string,
+        { totalObtained: number; passedAll: boolean }
+      >();
+
+      for (const r of exam.results) {
+        totalResultRows += 1;
+        const isAbsent = Boolean((r as any).isAbsent);
+        const obtained = isAbsent ? 0 : Number(r.marksObtained ?? 0);
+        const subjPassed = !isAbsent && obtained >= r.subject.passingMarks;
+
+        const st = byStudent.get(r.studentId) ?? { totalObtained: 0, passedAll: true };
+        st.totalObtained += obtained;
+        if (!subjPassed) st.passedAll = false;
+        byStudent.set(r.studentId, st);
+
+        const subjKey = r.subject.name.trim().toLowerCase();
+        const subjStat = subjectStatsMap.get(subjKey) ?? {
+          subjectName: r.subject.name,
+          examIds: new Set<string>(),
+          attempts: 0,
+          passedCount: 0,
+          pctSum: 0,
+        };
+        subjStat.examIds.add(exam.id);
+        subjStat.attempts += 1;
+        if (subjPassed) subjStat.passedCount += 1;
+        subjStat.pctSum += roundPercentage(obtained, r.subject.maxMarks);
+        subjectStatsMap.set(subjKey, subjStat);
+      }
+
+      const studentEntries = Array.from(byStudent.values());
+      const evaluated = studentEntries.length;
+      const percentages = studentEntries.map((s) => roundPercentage(s.totalObtained, totalExamMax));
+      const passed = studentEntries.filter((s) => s.passedAll).length;
+      const avgPct =
+        evaluated > 0
+          ? Math.round((percentages.reduce((a, b) => a + b, 0) / evaluated) * 10) / 10
+          : 0;
+      const highestPct = evaluated > 0 ? Math.max(...percentages) : 0;
+      const lowestPct = evaluated > 0 ? Math.min(...percentages) : 0;
+      const passRate = evaluated > 0 ? Math.round((passed / evaluated) * 1000) / 10 : 0;
+
+      totalStudentsEvaluated += evaluated;
+      totalPassedStudents += passed;
+      pctSumAllExams += percentages.reduce((a, b) => a + b, 0);
+
+      return {
+        examId: exam.id,
+        name: exam.name,
+        examDate: exam.examDate,
+        status: exam.status,
+        totalMarks: totalExamMax,
+        session: exam.session ?? null,
+        batch: exam.batch
+          ? { id: exam.batch.id, name: exam.batch.name }
+          : null,
+        course: exam.batch?.course ?? null,
+        room: exam.room ?? null,
+        enrolledCount: exam.batch?._count?.enrollments ?? 0,
+        studentsEvaluated: evaluated,
+        passCount: passed,
+        passRate,
+        averagePercentage: avgPct,
+        highestPercentage: highestPct,
+        lowestPercentage: lowestPct,
+      };
+    });
+
+    const subjectAverages = Array.from(subjectStatsMap.values())
+      .map((s) => ({
+        subjectName: s.subjectName,
+        examCount: s.examIds.size,
+        attempts: s.attempts,
+        averagePercentage: s.attempts > 0 ? Math.round((s.pctSum / s.attempts) * 10) / 10 : 0,
+        passRate: s.attempts > 0 ? Math.round((s.passedCount / s.attempts) * 1000) / 10 : 0,
+      }))
+      .sort((a, b) => b.averagePercentage - a.averagePercentage);
+
+    const overallAveragePercentage =
+      totalStudentsEvaluated > 0
+        ? Math.round((pctSumAllExams / totalStudentsEvaluated) * 10) / 10
+        : 0;
+    const overallPassRate =
+      totalStudentsEvaluated > 0
+        ? Math.round((totalPassedStudents / totalStudentsEvaluated) * 1000) / 10
+        : 0;
+
+    return {
+      summary: {
+        totalExams: exams.length,
+        evaluatedSubmissions: totalStudentsEvaluated,
+        totalResultRows,
+        averagePercentage: overallAveragePercentage,
+        passRate: overallPassRate,
+      },
+      exams: examSummaries,
+      subjectAverages,
+    };
   }
 
   @Cron(CronExpression.EVERY_HOUR)

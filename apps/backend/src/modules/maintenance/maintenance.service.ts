@@ -28,9 +28,24 @@ export class CreateExpenseDto {
   explanation?: string;
 
   @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid roomId format' })
+  roomId?: string;
+
+  @IsOptional()
   @IsUUID()
   branchId?: string;
 }
+
+const EXPENSE_ROOM_SELECT = {
+  id: true,
+  name: true,
+  roomType: true,
+  floor: true,
+  building: true,
+  capacity: true,
+  isActive: true,
+} as const;
 
 @Injectable()
 export class MaintenanceService {
@@ -45,7 +60,7 @@ export class MaintenanceService {
     }
   }
 
-  async findAll(branchId: string, search?: string, status?: ExpenseStatus, user?: User) {
+  async findAll(branchId: string, search?: string, status?: ExpenseStatus, user?: User, roomId?: string) {
     this.assertAdminRole(user, 'You do not have permission to view expenses.');
 
     const where: any = { branchId };
@@ -61,8 +76,15 @@ export class MaintenanceService {
       where.status = status;
     }
 
+    if (roomId) {
+      where.roomId = roomId;
+    }
+
     return this.prisma.maintenanceExpense.findMany({
       where,
+      include: {
+        room: { select: EXPENSE_ROOM_SELECT },
+      },
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
@@ -73,6 +95,16 @@ export class MaintenanceService {
 
     const activeBranchId = (user as any).role === 'SUPER_ADMIN' ? (dto.branchId ?? user.branchId) : user.branchId;
 
+    if (dto.roomId) {
+      const room = await this.prisma.room.findFirst({
+        where: { id: dto.roomId, branchId: activeBranchId, isArchived: false },
+        select: { id: true },
+      });
+      if (!room) {
+        throw new NotFoundException('Selected room does not exist in this branch.');
+      }
+    }
+
     return this.prisma.maintenanceExpense.create({
       data: {
         title: dto.title,
@@ -80,7 +112,11 @@ export class MaintenanceService {
         amount: dto.amount,
         paymentMode: dto.paymentMode,
         explanation: dto.explanation,
+        roomId: dto.roomId || null,
         branchId: activeBranchId,
+      },
+      include: {
+        room: { select: EXPENSE_ROOM_SELECT },
       },
     });
   }
@@ -101,6 +137,9 @@ export class MaintenanceService {
       data: {
         status: 'RESOLVED',
         resolvedAt: new Date(),
+      },
+      include: {
+        room: { select: EXPENSE_ROOM_SELECT },
       },
     });
   }

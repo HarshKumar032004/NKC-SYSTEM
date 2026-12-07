@@ -596,8 +596,24 @@ export class AttendanceService {
     return this.prisma.timetableSession.findMany({
       where: whereClause,
       include: {
-        batch: { select: { id: true, name: true } },
-        room: { select: { name: true } },
+        batch: {
+          select: {
+            id: true,
+            name: true,
+            session: { select: { id: true, name: true, isCurrent: true } },
+          },
+        },
+        room: {
+          select: {
+            id: true,
+            name: true,
+            roomType: true,
+            floor: true,
+            building: true,
+            capacity: true,
+            isActive: true,
+          },
+        },
       },
       orderBy: {
         startTime: 'asc',

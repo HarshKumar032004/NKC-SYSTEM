@@ -91,6 +91,34 @@ const GuardianInputSchema = z.object({
   ),
 });
 
+const PINCODE_REGEX = /^[0-9A-Za-z\-\s]{4,12}$/;
+
+const optionalCategorySchema = z.preprocess(
+  blankOrNullToUndefined,
+  z.string().trim().max(40, 'Category cannot exceed 40 characters').optional(),
+);
+
+const optionalNationalitySchema = z.preprocess(
+  blankOrNullToUndefined,
+  z.string().trim().max(80, 'Nationality cannot exceed 80 characters').optional(),
+);
+
+const optionalCityOrStateSchema = (label: string) =>
+  z.preprocess(
+    blankOrNullToUndefined,
+    z.string().trim().max(100, `${label} cannot exceed 100 characters`).optional(),
+  );
+
+const optionalPincodeSchema = z.preprocess(
+  blankOrNullToUndefined,
+  z.string().trim().regex(PINCODE_REGEX, 'Pincode must be 4-12 valid characters').optional(),
+);
+
+const optionalEmergencyNameSchema = z.preprocess(
+  blankOrNullToUndefined,
+  z.string().trim().max(150, 'Emergency contact name cannot exceed 150 characters').optional(),
+);
+
 export const BackendCreateStudentSchema = CreateStudentSchema.extend({
   firstName: z
     .string()
@@ -104,12 +132,19 @@ export const BackendCreateStudentSchema = CreateStudentSchema.extend({
     .max(100),
   photoUrl: optionalPhotoUrlSchema,
   bloodGroup: optionalBloodGroupSchema,
+  category: optionalCategorySchema,
+  nationality: optionalNationalitySchema,
   email: optionalStudentEmailSchema,
   phone: optionalStudentPhoneSchema,
-  address: z.preprocess(blankOrNullToUndefined, z.string().optional()),
+  address: z.preprocess(blankOrNullToUndefined, z.string().trim().optional()),
+  city: optionalCityOrStateSchema('City'),
+  state: optionalCityOrStateSchema('State'),
+  pincode: optionalPincodeSchema,
+  emergencyContactName: optionalEmergencyNameSchema,
+  emergencyContactPhone: optionalStudentPhoneSchema,
   aadharNumber: optionalAadharSchema,
   admissionDate: optionalDateSchema,
-  previousSchool: z.preprocess(blankOrNullToUndefined, z.string().max(255).optional()),
+  previousSchool: z.preprocess(blankOrNullToUndefined, z.string().trim().max(255).optional()),
   skills: z.preprocess(nullToUndefined, z.array(z.string()).optional()),
   leadId: z.preprocess(blankOrNullToUndefined, z.string().uuid().optional()),
   guardians: z.array(GuardianInputSchema).min(1, 'At least one guardian is required'),

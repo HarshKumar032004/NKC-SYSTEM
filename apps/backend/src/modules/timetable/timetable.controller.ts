@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { TimetableService } from './timetable.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -7,6 +7,8 @@ import { CheckPolicies } from '../../casl/check-policies.decorator';
 import { Action } from '../../casl/action.enum';
 import { CreateTimetableSessionDto, UpdateTimetableSessionDto } from './dto/timetable.dto';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 @Controller('timetable')
 @UseGuards(JwtAuthGuard, PoliciesGuard)
 export class TimetableController {
@@ -14,8 +16,12 @@ export class TimetableController {
 
   @Get()
   @CheckPolicies((ability) => ability.can(Action.Read, 'TimetableSession'))
-  getSessions(@ActiveBranch() branchId: string) {
-    return this.timetableService.getSessions(branchId);
+  getSessions(@ActiveBranch() branchId: string, @Query('sessionId') sessionId?: string) {
+    const trimmed = sessionId?.trim();
+    if (trimmed && !UUID_REGEX.test(trimmed)) {
+      throw new BadRequestException('Invalid sessionId filter format; expected UUID');
+    }
+    return this.timetableService.getSessions(branchId, trimmed || undefined);
   }
 
   @Post()
@@ -28,7 +34,8 @@ export class TimetableController {
       body.roomId,
       body.dayOfWeek,
       body.startTime,
-      body.endTime
+      body.endTime,
+      body.sessionId,
     );
   }
 

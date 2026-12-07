@@ -107,6 +107,9 @@ export class AcademicSessionsService {
       );
     }
 
+    const shouldSyncBatchDates = dto.syncBatchDates ?? true;
+    const datesSubmitted = dto.startDate !== undefined || dto.endDate !== undefined;
+
     return this.prisma.$transaction(async (tx) => {
       if (dto.isCurrent === true) {
         await tx.academicSession.updateMany({
@@ -115,7 +118,7 @@ export class AcademicSessionsService {
         });
       }
 
-      return tx.academicSession.update({
+      const updatedSession = await tx.academicSession.update({
         where: { id },
         data: {
           ...(dto.name !== undefined ? { name: dto.name } : {}),
@@ -125,6 +128,36 @@ export class AcademicSessionsService {
           ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
         },
       });
+
+      let updatedBatchesCount = 0;
+      const batchDelegate = (tx as any).batch;
+      if (shouldSyncBatchDates && datesSubmitted && batchDelegate?.updateMany) {
+        const syncedResult = await batchDelegate.updateMany({
+          where: {
+            branchId,
+            sessionId: id,
+            ...(dto.syncBatchDates === true
+              ? {}
+              : {
+                  OR: [
+                    { startDate: existing.startDate, endDate: existing.endDate },
+                    { startDate: { lt: startDate } },
+                    { endDate: { gt: endDate } },
+                  ],
+                }),
+          },
+          data: {
+            startDate,
+            endDate,
+          },
+        });
+        updatedBatchesCount = syncedResult?.count ?? 0;
+      }
+
+      return {
+        ...updatedSession,
+        updatedBatchesCount,
+      };
     });
   }
 

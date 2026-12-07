@@ -552,4 +552,70 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
       }
     }
   });
+
+  it('ADV-15: Sprint 2 Room metadata and Student extended fields honor strict PostgreSQL RLS isolation under nkc_app', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    let createdRoomId: string | undefined;
+
+    try {
+      const room = await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv15-room-create' },
+        async () =>
+          prismaService.room.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              name: `ADV-Lab-${suffix}`,
+              capacity: 30,
+              roomType: 'COMPUTER_LAB',
+              floor: '3rd Floor',
+              building: 'Tech Wing',
+              facilities: ['AC', 'Projector', 'WiFi'],
+              description: 'RLS verified computer lab',
+              isActive: true,
+            },
+          }),
+      );
+
+      createdRoomId = room.id;
+      assert.strictEqual(room.roomType, 'COMPUTER_LAB');
+      assert.deepStrictEqual(room.facilities, ['AC', 'Projector', 'WiFi']);
+
+      // Branch B (NORTH_BRANCH_ID) must NEVER see Branch A's newly created room
+      const visibleFromNorth = await tenantAls.run(
+        { branchId: NORTH_BRANCH_ID, bypassRls: false, requestId: 'req-adv15-room-north' },
+        async () =>
+          prismaService.room.findMany({
+            where: { id: createdRoomId },
+          }),
+      );
+      assert.strictEqual(visibleFromNorth.length, 0);
+
+      // Cross-branch insert into rooms targeting NORTH while tenantAls is MAIN must trigger PostgreSQL RLS 42501
+      await assert.rejects(
+        () =>
+          tenantAls.run(
+            { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv15-room-hijack' },
+            async () =>
+              prismaService.room.create({
+                data: {
+                  branchId: NORTH_BRANCH_ID,
+                  name: `Illegal-Room-${suffix}`,
+                  capacity: 20,
+                  roomType: 'CLASSROOM',
+                },
+              }),
+          ),
+        /row-level security/i,
+      );
+    } finally {
+      if (createdRoomId) {
+        await tenantAls.run(
+          { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv15-cleanup' },
+          async () => {
+            await prismaService.room.deleteMany({ where: { id: createdRoomId } });
+          },
+        );
+      }
+    }
+  });
 });

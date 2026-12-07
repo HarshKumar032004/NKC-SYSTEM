@@ -15,9 +15,10 @@ export class MaintenanceController {
     @ActiveBranch() activeBranchId: string,
     @Query('search') search: string,
     @Query('status') status: ExpenseStatus,
+    @Query('roomId') roomId: string,
     @CurrentUser() user: User
   ) {
-    return this.maintenanceService.findAll(activeBranchId, search, status, user);
+    return this.maintenanceService.findAll(activeBranchId, search, status, user, roomId || undefined);
   }
 
   @Post()

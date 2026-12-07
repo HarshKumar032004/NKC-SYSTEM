@@ -1,4 +1,5 @@
 import {
+  IsArray,
   IsBoolean,
   IsDateString,
   IsEnum,
@@ -13,7 +14,7 @@ import {
   Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { InventoryCategory } from '@prisma/client';
+import { InventoryCategory, RoomType } from '@prisma/client';
 import { EmptyToUndefined, TrimString } from '../../../common/dto/trim.decorator';
 
 export class CreateAcademicSessionDto {
@@ -36,6 +37,10 @@ export class CreateAcademicSessionDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  syncBatchDates?: boolean;
 }
 
 export class UpdateAcademicSessionDto {
@@ -61,6 +66,10 @@ export class UpdateAcademicSessionDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  syncBatchDates?: boolean;
 }
 
 export class UpdateCourseDto {
@@ -87,11 +96,13 @@ export class CreateBatchDto {
   @IsUUID('4', { message: 'Valid Academic Session (sessionId) is required' })
   sessionId!: string;
 
+  @IsOptional()
   @IsDateString()
-  startDate!: string;
+  startDate?: string;
 
+  @IsOptional()
   @IsDateString()
-  endDate!: string;
+  endDate?: string;
 }
 
 export class UpdateBatchDto {
@@ -128,12 +139,44 @@ export class CreateRoomDto {
   @TrimString()
   @IsString()
   @IsNotEmpty({ message: 'Room name cannot be empty or whitespace' })
+  @MaxLength(100)
   name!: string;
 
   @Type(() => Number)
   @IsInt()
   @Min(1)
   capacity!: number;
+
+  @IsOptional()
+  @IsEnum(RoomType, { message: 'Invalid room type' })
+  roomType?: RoomType;
+
+  @IsOptional()
+  @TrimString()
+  @IsString()
+  @MaxLength(50)
+  floor?: string;
+
+  @IsOptional()
+  @TrimString()
+  @IsString()
+  @MaxLength(100)
+  building?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  facilities?: string[];
+
+  @IsOptional()
+  @TrimString()
+  @IsString()
+  @MaxLength(1000)
+  description?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
 }
 
 export class UpdateRoomDto {
@@ -141,6 +184,7 @@ export class UpdateRoomDto {
   @TrimString()
   @IsString()
   @IsNotEmpty({ message: 'Room name cannot be empty or whitespace' })
+  @MaxLength(100)
   name?: string;
 
   @IsOptional()
@@ -148,6 +192,37 @@ export class UpdateRoomDto {
   @IsInt()
   @Min(1)
   capacity?: number;
+
+  @IsOptional()
+  @IsEnum(RoomType, { message: 'Invalid room type' })
+  roomType?: RoomType;
+
+  @IsOptional()
+  @TrimString()
+  @IsString()
+  @MaxLength(50)
+  floor?: string;
+
+  @IsOptional()
+  @TrimString()
+  @IsString()
+  @MaxLength(100)
+  building?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  facilities?: string[];
+
+  @IsOptional()
+  @TrimString()
+  @IsString()
+  @MaxLength(1000)
+  description?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
 }
 
 export class AddInventoryItemDto {

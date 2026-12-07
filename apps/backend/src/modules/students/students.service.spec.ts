@@ -1609,5 +1609,105 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
           updated.photoUrl.includes(`r2/students/${studentId}/photos/44444444-4444-4444-8444-444444444444`),
       );
     });
+
+    it('supports extended Sprint 2 personal/address/emergency fields and builds grouped examHistory in getPerformance', async () => {
+      const validCourseUuid = '11111111-1111-4111-8111-111111111111';
+      const validSessionUuid = '22222222-2222-4222-8222-222222222222';
+      const validGuardianUuid = '33333333-3333-4333-8333-333333333333';
+
+      const parsedPatch = BackendUpdateStudentSchema.parse({
+        category: '  OBC ',
+        nationality: ' Indian ',
+        city: ' Jaipur ',
+        state: ' Rajasthan ',
+        pincode: ' 302001 ',
+        emergencyContactName: ' Suresh Sharma ',
+        emergencyContactPhone: '+919988776655',
+        courseId: validCourseUuid,
+        sessionId: validSessionUuid,
+        guardians: [
+          {
+            id: validGuardianUuid,
+            name: 'Rajesh Sharma',
+            relationship: 'Father',
+            phone: '+919876543210',
+            email: 'rajesh@example.com',
+            occupation: 'Engineer',
+            isPrimary: true,
+          },
+        ],
+      });
+
+      assert.strictEqual(parsedPatch.category, 'OBC');
+      assert.strictEqual(parsedPatch.nationality, 'Indian');
+      assert.strictEqual(parsedPatch.city, 'Jaipur');
+      assert.strictEqual(parsedPatch.state, 'Rajasthan');
+      assert.strictEqual(parsedPatch.pincode, '302001');
+      assert.strictEqual(parsedPatch.emergencyContactName, 'Suresh Sharma');
+      assert.strictEqual(parsedPatch.emergencyContactPhone, '+919988776655');
+
+      const service = createService({
+        student: {
+          findFirst: async () => ({
+            id: studentId,
+            firstName: 'Aarav',
+            lastName: 'Sharma',
+            enrollmentNumber: 'NKC-2026-0001',
+            examResults: [
+              {
+                id: 'res-1',
+                examId: 'exam-1',
+                subjectId: 'sub-phy',
+                marksObtained: 86,
+                isAbsent: false,
+                remarks: 'Good work',
+                exam: {
+                  id: 'exam-1',
+                  name: 'Unit Test 1',
+                  examDate: new Date('2026-08-15T00:00:00.000Z'),
+                  totalMarks: 200,
+                  status: 'PUBLISHED',
+                  session: { id: validSessionUuid, name: '2026-27', isCurrent: true },
+                  batch: { id: batchAId, name: 'Batch 12A', course: { id: validCourseUuid, name: 'Science', code: 'SCI' } },
+                  room: { id: 'room-1', name: 'Hall 1', roomType: 'CLASSROOM' },
+                },
+                subject: { id: 'sub-phy', name: 'Physics', maxMarks: 100, passingMarks: 35 },
+              },
+              {
+                id: 'res-2',
+                examId: 'exam-1',
+                subjectId: 'sub-chem',
+                marksObtained: 74,
+                isAbsent: false,
+                remarks: null,
+                exam: {
+                  id: 'exam-1',
+                  name: 'Unit Test 1',
+                  examDate: new Date('2026-08-15T00:00:00.000Z'),
+                  totalMarks: 200,
+                  status: 'PUBLISHED',
+                  session: { id: validSessionUuid, name: '2026-27', isCurrent: true },
+                  batch: { id: batchAId, name: 'Batch 12A', course: { id: validCourseUuid, name: 'Science', code: 'SCI' } },
+                  room: { id: 'room-1', name: 'Hall 1', roomType: 'CLASSROOM' },
+                },
+                subject: { id: 'sub-chem', name: 'Chemistry', maxMarks: 100, passingMarks: 35 },
+              },
+            ],
+          }),
+        },
+        gradeScale: {
+          findMany: async () => [],
+        },
+      });
+
+      const perf = await service.getPerformance(studentId, branchId);
+      assert.strictEqual(perf.summary.examsAttempted, 1);
+      assert.strictEqual(perf.summary.examsPassed, 1);
+      assert.strictEqual(perf.summary.averagePercentage, 80);
+      assert.strictEqual(perf.exams[0].totalObtained, 160);
+      assert.strictEqual(perf.exams[0].totalMaxMarks, 200);
+      assert.strictEqual(perf.exams[0].grade, 'A');
+      assert.strictEqual(perf.exams[0].subjects.length, 2);
+    });
   });
 });

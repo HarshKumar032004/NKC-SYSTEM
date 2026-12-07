@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { TimetableConflictService } from './timetable-conflict.service';
 import { DayOfWeek, Prisma } from '@prisma/client';
@@ -11,13 +11,30 @@ export class TimetableService {
     private readonly conflictService: TimetableConflictService
   ) {}
 
-  async getSessions(branchId: string) {
+  async getSessions(branchId: string, sessionId?: string) {
     return this.prisma.timetableSession.findMany({
-      where: { branchId },
+      where: {
+        branchId,
+        ...(sessionId ? { batch: { sessionId } } : {}),
+      },
       include: {
-        batch: { include: { course: true } },
+        batch: {
+          include: {
+            course: true,
+            session: {
+              select: {
+                id: true,
+                name: true,
+                startDate: true,
+                endDate: true,
+                isCurrent: true,
+                isActive: true,
+              },
+            },
+          },
+        },
         teacher: true,
-        room: true
+        room: true,
       },
       orderBy: [
         { dayOfWeek: 'asc' },
@@ -28,15 +45,20 @@ export class TimetableService {
 
   private async verifySessionReferences(
     branchId: string,
-    refs: { batchId?: string; teacherId?: string; roomId?: string }
+    refs: { batchId?: string; sessionId?: string; teacherId?: string; roomId?: string }
   ): Promise<void> {
     if (refs.batchId) {
       const batch = await this.prisma.batch.findFirst({
         where: { id: refs.batchId, branchId },
-        select: { id: true },
+        select: { id: true, name: true, sessionId: true },
       });
       if (!batch) {
         throw new NotFoundException('Batch not found in this branch');
+      }
+      if (refs.sessionId && batch.sessionId !== refs.sessionId) {
+        throw new BadRequestException(
+          `Batch "${batch.name}" does not belong to the selected Academic Session.`,
+        );
       }
     }
 
@@ -52,11 +74,16 @@ export class TimetableService {
 
     if (refs.roomId) {
       const room = await this.prisma.room.findFirst({
-        where: { id: refs.roomId, branchId },
-        select: { id: true },
+        where: { id: refs.roomId, branchId, isArchived: false },
+        select: { id: true, name: true, isActive: true },
       });
       if (!room) {
         throw new NotFoundException('Room not found in this branch');
+      }
+      if (!room.isActive) {
+        throw new BadRequestException(
+          `Room "${room.name}" is currently marked inactive and cannot be scheduled.`,
+        );
       }
     }
   }
@@ -68,10 +95,11 @@ export class TimetableService {
     roomId: string,
     dayOfWeek: DayOfWeek,
     startTime: string,
-    endTime: string
+    endTime: string,
+    sessionId?: string,
   ) {
-    // 0. Verify referenced batch, teacher, and room belong to the active branch
-    await this.verifySessionReferences(branchId, { batchId, teacherId, roomId });
+    // 0. Verify referenced batch, session, teacher, and active room belong to the active branch
+    await this.verifySessionReferences(branchId, { batchId, sessionId, teacherId, roomId });
 
     // 1. Validate against conflicts
     await this.conflictService.validateSession(
@@ -88,7 +116,19 @@ export class TimetableService {
         dayOfWeek,
         startTime,
         endTime
-      }
+      },
+      include: {
+        batch: {
+          include: {
+            course: true,
+            session: {
+              select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true },
+            },
+          },
+        },
+        teacher: true,
+        room: true,
+      },
     });
   }
 
@@ -103,16 +143,18 @@ export class TimetableService {
 
     if (!existing) throw new NotFoundException('Session not found');
 
+    const batchId = data.batchId || existing.batchId;
+
     // Verify any updated foreign keys belong to the active branch
     await this.verifySessionReferences(branchId, {
-      batchId: data.batchId,
+      batchId,
+      sessionId: data.sessionId,
       teacherId: data.teacherId,
       roomId: data.roomId,
     });
 
     const teacherId = data.teacherId || existing.teacherId;
     const roomId = data.roomId || existing.roomId;
-    const batchId = data.batchId || existing.batchId;
     const dayOfWeek = data.dayOfWeek || existing.dayOfWeek;
     const startTime = data.startTime || existing.startTime;
     const endTime = data.endTime || existing.endTime;
@@ -133,7 +175,19 @@ export class TimetableService {
 
     return this.prisma.timetableSession.update({
       where: { id },
-      data: updateData
+      data: updateData,
+      include: {
+        batch: {
+          include: {
+            course: true,
+            session: {
+              select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true },
+            },
+          },
+        },
+        teacher: true,
+        room: true,
+      },
     });
   }
 

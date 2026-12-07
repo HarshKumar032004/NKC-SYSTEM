@@ -145,4 +145,65 @@ describe('AcademicSessionsService — CRUD, Current Toggle & Delete Protection',
       (err: any) => err instanceof NotFoundException,
     );
   });
+
+  it('transactionally propagates updated startDate/endDate to linked batches and returns updatedBatchesCount', async () => {
+    let capturedBatchUpdateMany: any = null;
+    const oldStart = new Date('2026-04-01T00:00:00.000Z');
+    const oldEnd = new Date('2027-03-31T00:00:00.000Z');
+
+    const service = createService({
+      academicSession: {
+        findFirst: async ({ where }: any) => {
+          if (where.id === sessionId && !where.NOT) {
+            return {
+              id: sessionId,
+              branchId,
+              name: '2026-27',
+              startDate: oldStart,
+              endDate: oldEnd,
+              isCurrent: true,
+              isActive: true,
+            };
+          }
+          return null;
+        },
+        update: async ({ data }: any) => ({
+          id: sessionId,
+          branchId,
+          name: '2026-27',
+          startDate: data.startDate ?? oldStart,
+          endDate: data.endDate ?? oldEnd,
+          isCurrent: true,
+          isActive: true,
+        }),
+        updateMany: async () => ({ count: 0 }),
+      },
+      batch: {
+        count: async () => 0,
+        updateMany: async (args: any) => {
+          capturedBatchUpdateMany = args;
+          return { count: 3 };
+        },
+      },
+    });
+
+    const updated = await service.update(branchId, sessionId, {
+      startDate: '2026-05-01',
+      endDate: '2027-04-30',
+      syncBatchDates: true,
+    });
+
+    assert.strictEqual(updated.updatedBatchesCount, 3);
+    assert.ok(capturedBatchUpdateMany);
+    assert.strictEqual(capturedBatchUpdateMany.where.branchId, branchId);
+    assert.strictEqual(capturedBatchUpdateMany.where.sessionId, sessionId);
+    assert.strictEqual(
+      capturedBatchUpdateMany.data.startDate.toISOString().slice(0, 10),
+      '2026-05-01',
+    );
+    assert.strictEqual(
+      capturedBatchUpdateMany.data.endDate.toISOString().slice(0, 10),
+      '2027-04-30',
+    );
+  });
 });

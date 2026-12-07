@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, UseGuards, Req, UsePipes, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Body, Query, UseGuards, Req, UsePipes, BadRequestException } from '@nestjs/common';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { ReportsService } from './reports.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -8,6 +8,8 @@ import { AppAbility } from '../../casl/casl-ability.factory';
 import { Action } from '../../casl/action.enum';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { TriggerExportDto, TriggerExportSchema } from './dto/export-report.dto';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Controller('reports')
 @UseGuards(JwtAuthGuard, PoliciesGuard)
@@ -19,6 +21,34 @@ export class ReportsController {
   async getDashboardKpis(@ActiveBranch() branchId: string) {
     if (!branchId) throw new BadRequestException('Branch ID is required');
     return this.reportsService.getDashboardKpis(branchId);
+  }
+
+  @Get('academic-performance')
+  @CheckPolicies(
+    (ability: AppAbility) =>
+      ability.can(Action.Read, 'Branch') ||
+      ability.can(Action.Read, 'Report') ||
+      ability.can(Action.Read, 'Exam'),
+  )
+  async getAcademicPerformance(
+    @ActiveBranch() branchId: string,
+    @Query('sessionId') sessionId?: string,
+    @Query('batchId') batchId?: string,
+  ) {
+    if (!branchId) throw new BadRequestException('Branch ID is required');
+    const trimmedSessionId = sessionId?.trim();
+    const trimmedBatchId = batchId?.trim();
+    if (trimmedSessionId && !UUID_REGEX.test(trimmedSessionId)) {
+      throw new BadRequestException('Invalid sessionId filter format; expected UUID');
+    }
+    if (trimmedBatchId && !UUID_REGEX.test(trimmedBatchId)) {
+      throw new BadRequestException('Invalid batchId filter format; expected UUID');
+    }
+    return this.reportsService.getAcademicPerformance(
+      branchId,
+      trimmedSessionId || undefined,
+      trimmedBatchId || undefined,
+    );
   }
 
   @Post('export')

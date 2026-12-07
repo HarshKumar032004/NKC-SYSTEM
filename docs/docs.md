@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-06
+> Last verified against codebase: 2026-12-07
 > Update this file when: a new page is added, an endpoint is added/changed, or a business rule changes.
 
 # NKC IMS — Frontend & Backend Reference
@@ -98,8 +98,8 @@ Standard email-submission / token-consumption pages. Call `POST /auth/forgot-pas
 
 ### `/students/[id]`
 
-**Data:** `GET /students/:id` (includes guardians, course, session, enrollments, documents, exam results, last 20 audit logs).  
-**Actions:** Edit scalar fields, Course, Academic Session, and guardians (PATCH `/students/:id`); Transfer Batch modal (`POST /students/:id/transfer-batch`); Change Status modal (`PATCH /students/:id/status`); upload docs to secure R2 via intent/confirm flow; link to `/fees/[studentId]`.
+**Data:** `GET /students/:id` (includes full personal/address/emergency profile, `course`, `session`, primary/secondary `guardians` with email/occupation/isPrimary, enrollments+batch+course+session, documents, enriched `examResults`, grouped `examHistory`, `performanceSummary`, last 20 audit logs) and `GET /students/:id/performance`.  
+**Actions:** View demographic details (including dynamically calculated age) & expandable exam report cards (`ExamsTab` with KPI strip, Recharts trajectory, and PDF downloads); Edit all personal/address/guardian fields, Course, and Academic Session (`PATCH /students/:id`); Transfer Batch modal (`POST /students/:id/transfer-batch`); Change Status modal (`PATCH /students/:id/status`); upload docs to secure R2 via intent/confirm flow; link to `/fees/[studentId]`.
 **Errors:** Malformed IDs are rejected as `400` by the route validation and valid but missing students return `404`; the profile renders separate controlled messages for each.
 **Decimal display:** The frontend formats the Prisma `discountPercent` Decimal representation with the shared lossless decimal formatter before rendering or editing it.
 **Lifecycle & Transfer UI:** Action buttons in the header open modals for Transfer Batch and Change Status with live validation, status badge display in `EnrollmentsTab` (including `TRANSFERRED`), and prompt updates.
@@ -113,8 +113,8 @@ Select batch → date → mark PRESENT/ABSENT/LATE/EXCUSED per student.
 
 ### `/exams`
 
-List (filterable by status & `?sessionId=`), schedule exam (`batchId` + synced `sessionId` + strict subject validation), bulk mark, view rankings, download report card PDF.  
-**Endpoints used:** `GET /exams`, `POST /exams`, `POST /exams/:id/marks`, `GET /exams/:id/rankings`, `GET /exams/:id/report-card/:studentId`.
+List (filterable by status & `?sessionId=`, showing Batch, Session, and optional Room metadata), schedule exam (`batchId` + synced `sessionId` + optional active `roomId` + strict subject validation), pre-joined enrolled marks roster (`GET /exams/:id/marks-roster` with decimal marks & `AB` absent toggle), save draft or publish results (`POST /exams/:id/results` / `POST /exams/:id/marks`), view rankings, download report card PDF.  
+**Endpoints used:** `GET /exams`, `POST /exams`, `GET /exams/:id/marks-roster`, `POST /exams/:id/marks`, `PUT /exams/:id/marks`, `POST /exams/:id/results`, `GET /exams/:id/rankings`, `GET /exams/:id/report-card/:studentId`.
 
 ### `/fees` + `/fees/[studentId]`
 
@@ -123,8 +123,8 @@ Branch-wide ledger & templates filterable by Academic Session (`?sessionId=`); C
 
 ### `/timetable`
 
-Weekly grid. Create session with batch/teacher/room/day/time → server runs 3-axis conflict check.  
-**Endpoints:** `GET /timetable`, `POST /timetable`, `DELETE /timetable/:id`.
+Weekly grid with Academic Session filter toolbar (`?sessionId=`, defaulted to `currentSession`), batch/teacher/room filtering, rich room & session badges on calendar cards, and session creation/edit modal filtering batches by selected session & active rooms. Server runs 3-axis conflict check plus active-room & session-match validation.  
+**Endpoints:** `GET /timetable?sessionId=`, `POST /timetable`, `PUT /timetable/:id`, `DELETE /timetable/:id`.
 
 ### `/hr` — Teacher Directory
 
@@ -144,7 +144,10 @@ Inventory (books/uniforms/merch) CRUD, stock IN, material issue to students, roo
 
 ### `/branches`, `/staff`, `/maintenance`, `/reports`, `/rooms`, `/batches`
 
-Standard CRUD / analytics pages (`batches` includes Course & Academic Session filtering/modals). See Section 2 for API details.
+- `/rooms` — Manage classrooms, labs, halls & facilities (`roomType`, `floor`, `building`, facility presets/tags, `description`, `isActive` scheduling status, filter by room type).
+- `/batches` — Course & Academic Session filtering/modals with automatic start/end date sync from the selected `AcademicSession`.
+- `/maintenance` — Campus repair & expense ledger with optional room linkage (`roomId`).
+- `/reports` — Dashboard KPI trends, async CSV exports, and live **Exam & Cohort Performance** analytics (`GET /reports/academic-performance`) filterable by Session and Batch.
 
 ---
 
@@ -233,7 +236,7 @@ Verify current password. HIBP check. Update hash and revoke all user sessions (`
 ### Students — `POST /students`
 
 **Permission:** `Create` on `Student`  
-**Request:** `BackendCreateStudentDto` — trimmed `firstName`, `lastName`, `dob`, `gender`, `bloodGroup?`, `branchId?` (SUPER_ADMIN only), `courseId` (required UUID), `sessionId` (required UUID), `photoUrl?`, `address?`, `email?`, `phone?`, `aadharNumber?`, `admissionDate?`, `previousSchool?`, `isHosteler`, `discountPercent`, `paymentType (LUMP_SUM|INSTALLMENT)`, `batchId`, `feeStructureIds[]`, `leadId?`, `guardians[]`  
+**Request:** `BackendCreateStudentDto` — trimmed `firstName`, `lastName`, `dob`, `gender`, `bloodGroup?`, `category?`, `nationality?`, `branchId?` (SUPER_ADMIN only), `courseId` (required UUID), `sessionId` (required UUID), `photoUrl?`, `address?`, `city?`, `state?`, `pincode?`, `emergencyContactName?`, `emergencyContactPhone?`, `email?`, `phone?`, `aadharNumber?`, `admissionDate?`, `previousSchool?`, `isHosteler`, `discountPercent`, `paymentType (LUMP_SUM|INSTALLMENT)`, `batchId`, `feeStructureIds[]`, `leadId?`, `guardians[]`  
 **Logic:**
 
 1. Branch isolation: non-SUPER_ADMIN forces `branchId = user.branchId`
@@ -260,9 +263,9 @@ Verify current password. HIBP check. Update hash and revoke all user sessions (`
 Always scoped to `branchId`; always `deletedAt: null`. Includes `course` and `session` summaries.
 **Response:** `{ data: Student[], meta: { hasMore: boolean, nextCursor: string | null } }`
 
-### Students — `GET /students/:id`
+### Students — `GET /students/:id`, `GET /students/:id/performance`
 
-Includes `course`, `session`, guardians, enrollments+batch+course+session, documents, examResults+exam+subject, last 20 audit logs for entity.
+`GET /students/:id` includes full personal/address/emergency fields, `course`, `session`, full `guardians` (`id`, `name`, `relationship`, `phone`, `email`, `occupation`, `isPrimary`), enrollments+batch+course+session, documents, enriched `examResults` (`isAbsent`, `remarks`, session, batch, course, room), grouped `examHistory` with percentage/grade/pass-fail summary, `performanceSummary`, and last 20 audit logs. `GET /students/:id/performance` returns `{ student, summary, exams }` directly.
 
 ### Students — `PATCH /students/:id`
 
@@ -422,25 +425,25 @@ Returns timetable sessions for the requesting user (teacher's daily schedule for
 ### Exams — `POST /exams`
 
 **Permission:** `Create` on `Exam`  
-**Request:** `{ name, batchId, sessionId?, examDate, totalMarks, invigilatorId?, subjects: [{ name, maxMarks, passingMarks }] }`  
-Verifies `batch` belongs to `branchId`; defaults `sessionId` to `batch.sessionId` if omitted (`400 BadRequest` if neither exists; `404 NotFound` if session belongs to another branch). Creates Exam + nested ExamSubject records with Status `SCHEDULED`.
+**Request:** `{ name, batchId, sessionId?, examDate, totalMarks, invigilatorId?, roomId?, subjects: [{ name, maxMarks, passingMarks }] }`  
+Verifies `batch` belongs to `branchId` and optional `roomId` belongs to `branchId` (`isArchived: false`, `isActive: true`); defaults `sessionId` to `batch.sessionId` if omitted (`400 BadRequest` if neither exists; `404 NotFound` if session/room belongs to another branch). Creates Exam + nested ExamSubject records with Status `SCHEDULED`.
 
-### Exams — `GET /exams`, `GET /exams/:examId`
+### Exams — `GET /exams`, `GET /exams/:examId`, `GET /exams/:examId/marks-roster`
 
-List or get single exam with `batch`, `subjects`, and `session`. `GET /exams` supports `?sessionId=` filter.
+List or get single exam with `batch` (including `course` and `session`), `subjects`, `session`, and `room`. `GET /exams` supports `?sessionId=` filter. `GET /exams/:examId/marks-roster` returns exam metadata alongside all actively enrolled non-deleted batch students pre-joined with existing `ExamResult` rows (`marksObtained`, `isAbsent`, `remarks`), computed totals, percentage, grade, and pass/fail status.
 
-### Exams — `POST /exams/:examId/marks` — Bulk Mark Entry
+### Exams — `POST /exams/:examId/marks`, `PUT /exams/:examId/marks`, `POST /exams/:examId/results`
 
 **Permission:** `Update` on `ExamResult`  
-**Request:** `{ subjectId, marks: [{ studentId, marksObtained, remarks? }] }`  
-Validates: subject belongs to exam; `marksObtained` ≥ 0 and ≤ `subject.maxMarks`.  
-Batch upsert on `ExamResult` unique key `(studentId, subjectId)` — **this is global, not per-exam; entering marks for the same subject in a second exam overwrites the first exam's results.**
+**Requests:**
+- Single-subject bulk entry (`POST /marks`): `{ subjectId, marks: [{ studentId, marksObtained, isAbsent?, remarks? }], publish? }`
+- Multi-subject full sheet (`PUT /marks` / `POST /results`): `{ entries: [{ studentId, subjectId, marksObtained, isAbsent?, remarks? }], publish? }`
+Validates: subject belongs to exam, student belongs to `branchId` (`deletedAt: null`) with an `ACTIVE` enrollment in `exam.batchId`, and `0 <= marksObtained <= subject.maxMarks` (fractional marks supported up to 2 decimal places; `isAbsent: true` stores `marksObtained: 0`). Upserts atomically on `@@unique([examId, studentId, subjectId])`, transitions `ExamStatus` (`SCHEDULED` → `MARKING`, or `PUBLISHED` when `publish: true`), deletes `exam_rankings:<branchId>:<examId>`, and emits `dashboard.kpis.invalidate`.
 
 ### Exams — `GET /exams/:examId/rankings`
 
-**Cache:** Redis key `exam_rankings:<branchId>:<examId>` — **no TTL** (never expires; stale after re-marking).  
-**Algorithm:** Aggregate `marksObtained` per student across all subjects → sort descending → rank 1 = highest.  
-**Stats:** highest, lowest, mean average, median.
+**Cache:** Redis key `exam_rankings:<branchId>:<examId>` (`EX 3600`, invalidated on every marks save).  
+**Algorithm:** Aggregate marks per student across exam subjects → sort descending → returns `highest`, `lowest`, `average`, `median`, and `students` with `{ id, enrollmentNumber, name, rank, total, maxMarks, percentage, grade, passed, absentCount, subjectResults }`.
 
 ### Exams — `GET /exams/:examId/report-card/:studentId`
 
@@ -464,9 +467,9 @@ Generates a PDFKit report card for a student in an exam, streams it to Cloudflar
   **Overlap condition:** `existingStart < incomingEnd AND existingEnd > incomingStart` (string comparison on HH:mm)
   **409 message** includes specific teacher/room/batch name and conflicting time range.
 
-### Timetable — `GET /timetable`, `DELETE /timetable/:id`
+### Timetable — `GET /timetable?sessionId=`, `PUT /timetable/:id`, `DELETE /timetable/:id`
 
-List all branch sessions (ordered day + startTime). Hard-delete on `DELETE`.
+List branch sessions (optionally filtered by `?sessionId=` via `batch.sessionId`, ordered day + startTime) with full `batch` (`course` + `session`), `teacher`, and rich `room` metadata. `POST`/`PUT` validate optional `sessionId` against `batch.sessionId` and reject archived or `isActive: false` rooms. Hard-delete on `DELETE`.
 
 ---
 
@@ -530,18 +533,18 @@ Standard CRUD with strict trimmed string validation. Creation/mutation requires 
 
 - `GET /operations/sessions` — Lists branch academic sessions (`?activeOnly=true` optional filter), ordered by current, startDate desc.
 - `POST /operations/sessions` — Creates a session `{ name, startDate, endDate, isCurrent?, isActive? }`; enforces unique `(branchId, name)` and `startDate < endDate`. Marking `isCurrent: true` transactionally clears `isCurrent` on other sessions in the branch.
-- `PATCH /operations/sessions/:id` — Updates dates/name/flags with transactional `isCurrent` switching.
+- `PATCH /operations/sessions/:id` — Updates dates/name/flags (`{ ..., syncBatchDates?: boolean = true }`) with transactional `isCurrent` switching, propagating date changes inside the same transaction to synced/linked batches (`updatedBatchesCount` returned).
 - `DELETE /operations/sessions/:id` — Deletes unused session; refuses with `409 Conflict` if referenced by students, batches, enrollments, exams, leads, fee structures, or fee invoices.
 
-### Operations — `GET /operations/batches`, `POST /operations/batches`, `PUT /operations/batches/:id`
+### Operations — `GET /operations/batches`, `GET /operations/batches/:id`, `POST /operations/batches`, `PUT /operations/batches/:id`
 
-Requires active branch (`@ActiveBranch()`). `GET` supports `?sessionId=` filter and returns `session` summaries, sorted in standard order (`7th`–`12th`, `NEET`, `JEE`). `POST /operations/batches` requires both `courseId` and `sessionId` belonging to the active branch (`startDate < endDate`). Auto-initialization via `POST /operations/batches/init` attaches missing standard batches to the branch's current `AcademicSession` and default `"General"` course.
+Requires active branch (`@ActiveBranch()`). `GET` supports `?sessionId=` filter and returns `course` and full `session` (`id`, `name`, `startDate`, `endDate`, `isCurrent`, `isActive`), sorted in standard order (`7th`–`12th`, `NEET`, `JEE`). `POST /operations/batches` defaults `startDate`/`endDate` from the selected `AcademicSession` when omitted and validates `session.startDate <= startDate < endDate <= session.endDate`. Auto-initialization via `POST /operations/batches/init` attaches missing standard batches using `session.startDate`/`session.endDate`.
 
 ### Operations — Rooms
 
-`GET /operations/rooms` — non-archived, branch-scoped.  
-`POST /operations/rooms` — create.  
-`PUT /operations/rooms/:id` — update.  
+`GET /operations/rooms` — non-archived, branch-scoped; supports `?roomType=` & `?activeOnly=true` filters, ordered by `roomType` then `name`, with scheduling/exam/maintenance counts.  
+`POST /operations/rooms` — create with `name`, `capacity`, `roomType`, `floor?`, `building?`, `facilities[]?`, `description?`, `isActive?`.  
+`PUT /operations/rooms/:id` — update any room metadata field or `isActive`.  
 `DELETE /operations/rooms/:id` — **soft-archive** (sets `isArchived: true`), not hard-delete.
 
 ### Operations — Inventory
@@ -608,6 +611,11 @@ Staff directory and management (`name`, `phone`, `designation`, `email`, `roleNa
 
 **Fallback:** If views don't exist (PG error 42P01) → empty arrays for chart data, real-time queries still run. If real-time queries also fail → all zeros.  
 **Caching & Invalidation:** Results are cached in Redis (`dashboard:kpis:<branchId>`) with a 60-second TTL (`EX 60`). The cache is invalidated event-driven via `@OnEvent('dashboard.kpis.invalidate')` emitted asynchronously after transaction commits in `StudentsService.createStudent`, `AdmissionsService.createLead`, `AdmissionsService.updateLeadStatus`, `AdmissionsService.convertLeadToStudent`, and `FeesService.processPayment`, as well as on hourly cron completion in `refreshMaterializedViews()` using non-blocking multi-page `redis.scan` cursor iteration.
+
+### Reports — `GET /reports/academic-performance?sessionId=&batchId=`
+
+**Permission:** `Read` on `Branch`, `Report`, or `Exam`  
+Live, non-cached branch-scoped analytics aggregating `Exam` and `ExamResult` rows filtered by optional `sessionId` and `batchId`. Returns overall `summary` (`totalExams`, `evaluatedSubmissions`, `totalResultRows`, `averagePercentage`, `passRate`), per-exam performance breakdowns (`passRate`, `averagePercentage`, `highestPercentage`, `lowestPercentage`, `enrolledCount`, `room`), and `subjectAverages`.
 
 ### Reports — `POST /reports/export`
 
