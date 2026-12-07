@@ -1,6 +1,25 @@
-import { Injectable, BadRequestException, NotFoundException, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+  Logger,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { InventoryCategory, StockTransactionType } from '@prisma/client';
+import {
+  FeeChargeType,
+  InstallmentStatus,
+  InventoryCategory,
+  InventoryIssueType,
+  Prisma,
+  StockTransactionType,
+} from '@prisma/client';
+import { resolveEffectiveInstallmentStatus } from '../fees/fee-calculator.util';
+import {
+  AddInventoryItemDto,
+  IssueInventoryDto,
+  UpdateInventoryItemDto,
+} from './dto/operations.dto';
 
 @Injectable()
 export class InventoryService {
@@ -8,134 +27,474 @@ export class InventoryService {
 
   constructor(private readonly prisma: PrismaService) {}
 
+  private toUtcDateMidnight(date: Date): Date {
+    return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  }
+
   /**
-   * Get all inventory items for a branch
+   * Resolves (or atomically creates) a branch-scoped system FeeStructure for inventory charges
+   * using a transaction-scoped PostgreSQL advisory lock to avoid duplicates under concurrency.
    */
-  async getInventory(branchId: string) {
-    return this.prisma.inventoryItem.findMany({
-      where: { branchId },
-      orderBy: { name: 'asc' },
-      take: 100,
+  private async getOrCreateInventoryFeeStructure(
+    tx: Prisma.TransactionClient,
+    branchId: string,
+    sessionId?: string | null,
+  ) {
+    const structureName = 'Inventory & Materials';
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${branchId}), hashtext(${`fee_structure:${structureName}`}))::text`;
+
+    const existing = await tx.feeStructure.findFirst({
+      where: { branchId, name: structureName, isArchived: false },
     });
+    if (existing) {
+      return existing;
+    }
+
+    return tx.feeStructure.create({
+      data: {
+        branchId,
+        name: structureName,
+        totalAmount: 100,
+        tuitionAmount: 0,
+        hostelAmount: 0,
+        messAmount: 0,
+        otherAmount: 100,
+        defaultInstallments: 1,
+        installmentIntervalDays: 30,
+        isArchived: false,
+        ...(sessionId ? { sessionId } : {}),
+      },
+    });
+  }
+
+  private shapeIssuanceWithStatus<
+    T extends {
+      feeInstallment?: {
+        id: string;
+        amountDue: number;
+        amountPaid: number;
+        status: InstallmentStatus;
+        dueDate: Date;
+      } | null;
+    },
+  >(issuance: T, now = new Date()): T {
+    if (!issuance.feeInstallment) return issuance;
+    return {
+      ...issuance,
+      feeInstallment: {
+        ...issuance.feeInstallment,
+        status: resolveEffectiveInstallmentStatus(
+          issuance.feeInstallment.status,
+          issuance.feeInstallment.dueDate,
+          issuance.feeInstallment.amountDue,
+          issuance.feeInstallment.amountPaid,
+          now,
+        ),
+      },
+    };
+  }
+
+  /**
+   * Get inventory items for a branch with optional Sprint 3 filters
+   */
+  async getInventory(
+    branchId: string,
+    filters?: {
+      category?: InventoryCategory;
+      issuableOnly?: boolean;
+      lowStockOnly?: boolean;
+      search?: string;
+    },
+  ) {
+    const search = filters?.search?.trim();
+    const items = await this.prisma.inventoryItem.findMany({
+      where: {
+        branchId,
+        ...(filters?.category ? { category: filters.category } : {}),
+        ...(filters?.issuableOnly ? { isStudentIssuable: true } : {}),
+        ...(search
+          ? {
+              OR: [
+                { name: { contains: search, mode: 'insensitive' } },
+                { sku: { contains: search, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
+      },
+      include: {
+        _count: { select: { issuances: true } },
+      },
+      orderBy: { name: 'asc' },
+      take: 200,
+    });
+
+    if (filters?.lowStockOnly) {
+      return items.filter((item) => item.stockQuantity <= item.minStockThreshold);
+    }
+    return items;
   }
 
   /**
    * Add a new inventory item
    */
-  async addInventoryItem(branchId: string, data: { name: string; category: InventoryCategory; sku: string; price: number; minStockThreshold: number; initialStock: number }) {
-    return this.prisma.$transaction(async (tx) => {
-      const item = await tx.inventoryItem.create({
-        data: {
-          branchId,
-          name: data.name,
-          category: data.category,
-          sku: data.sku,
-          price: data.price,
-          minStockThreshold: data.minStockThreshold,
-          stockQuantity: data.initialStock,
-        },
-      });
+  async addInventoryItem(branchId: string, data: AddInventoryItemDto) {
+    const isStudentIssuable = Boolean(data.isStudentIssuable);
+    const isPaidForStudent = isStudentIssuable ? Boolean(data.isPaidForStudent) : false;
+    const unit = data.unit?.trim() || 'pcs';
 
-      if (data.initialStock > 0) {
-        await tx.stockTransaction.create({
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const item = await tx.inventoryItem.create({
           data: {
-            itemId: item.id,
             branchId,
-            type: StockTransactionType.IN,
-            quantity: data.initialStock,
-            remarks: 'Initial stock',
+            name: data.name,
+            category: data.category,
+            sku: data.sku,
+            price: data.price,
+            minStockThreshold: data.minStockThreshold,
+            stockQuantity: data.initialStock,
+            isStudentIssuable,
+            isPaidForStudent,
+            unit,
           },
         });
-      }
 
-      return item;
-    });
+        if (data.initialStock > 0) {
+          await tx.stockTransaction.create({
+            data: {
+              itemId: item.id,
+              branchId,
+              type: StockTransactionType.IN,
+              quantity: data.initialStock,
+              remarks: 'Initial stock',
+            },
+          });
+        }
+
+        return item;
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        throw new ConflictException(`An inventory item with SKU '${data.sku}' already exists in this branch.`);
+      }
+      throw err;
+    }
   }
 
   /**
-   * Issue material to a student.
-   * Handles creating the MaterialIssue record and decrementing stock within a transaction.
+   * Update inventory item metadata & billing rules
    */
-  async issueMaterial(branchId: string, issuerId: string, data: { studentId: string; itemId: string; quantity: number; remarks?: string }) {
-    if (data.quantity <= 0) {
+  async updateInventoryItem(id: string, branchId: string, data: UpdateInventoryItemDto) {
+    const existing = await this.prisma.inventoryItem.findFirst({
+      where: { id, branchId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Inventory item not found in this branch.');
+    }
+
+    const nextIssuable =
+      data.isStudentIssuable !== undefined ? data.isStudentIssuable : existing.isStudentIssuable;
+    const nextPaidForStudent = nextIssuable
+      ? data.isPaidForStudent !== undefined
+        ? data.isPaidForStudent
+        : existing.isPaidForStudent
+      : false;
+
+    try {
+      return await this.prisma.inventoryItem.update({
+        where: { id },
+        data: {
+          ...(data.name !== undefined ? { name: data.name } : {}),
+          ...(data.category !== undefined ? { category: data.category } : {}),
+          ...(data.sku !== undefined ? { sku: data.sku } : {}),
+          ...(data.price !== undefined ? { price: data.price } : {}),
+          ...(data.minStockThreshold !== undefined
+            ? { minStockThreshold: data.minStockThreshold }
+            : {}),
+          ...(data.unit !== undefined ? { unit: data.unit.trim() || 'pcs' } : {}),
+          isStudentIssuable: nextIssuable,
+          isPaidForStudent: nextPaidForStudent,
+        },
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        throw new ConflictException(`An inventory item with SKU '${data.sku}' already exists in this branch.`);
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Atomically issues, internally allocates, restocks, or adjusts an inventory item.
+   * For paid student issuances, automatically generates a linked FeeInstallment in the same transaction.
+   */
+  async issueInventory(
+    branchId: string,
+    issuerId: string,
+    itemId: string,
+    dto: IssueInventoryDto,
+    options?: { skipIssuableFlagCheck?: boolean },
+  ) {
+    if (dto.quantity <= 0) {
       throw new BadRequestException('Quantity must be greater than zero.');
     }
 
     return this.prisma.$transaction(async (tx) => {
-      // 0. Verify target student belongs to the active branch and is not soft-deleted
-      const student = await tx.student.findFirst({
-        where: { id: data.studentId, branchId, deletedAt: null },
-        select: { id: true },
+      const item = await tx.inventoryItem.findFirst({
+        where: { id: itemId, branchId },
       });
-      if (!student) {
-        throw new NotFoundException('Student not found in this branch.');
+      if (!item) {
+        throw new NotFoundException('Inventory item not found in this branch.');
       }
 
-      // 1. Atomically check and decrement stock to prevent TOCTOU race conditions
-      const decrementResult = await tx.inventoryItem.updateMany({
-        where: {
-          id: data.itemId,
-          branchId,
-          stockQuantity: { gte: data.quantity },
-        },
-        data: { stockQuantity: { decrement: data.quantity } },
-      });
+      let student: { id: string; sessionId: string | null } | null = null;
+      let resolvedSessionId: string | null = dto.sessionId ?? null;
+      let createdInstallment: {
+        id: string;
+        amountDue: number;
+        amountPaid: number;
+        status: InstallmentStatus;
+        dueDate: Date;
+      } | null = null;
 
-      if (decrementResult.count === 0) {
-        const existingItem = await tx.inventoryItem.findFirst({
-          where: { id: data.itemId, branchId },
-          select: { stockQuantity: true },
+      if (dto.sessionId) {
+        const session = await tx.academicSession.findFirst({
+          where: { id: dto.sessionId, branchId },
+          select: { id: true },
         });
-        if (!existingItem) {
-          throw new NotFoundException('Inventory item not found in this branch.');
+        if (!session) {
+          throw new NotFoundException('Academic session not found in this branch.');
         }
-        throw new BadRequestException('Insufficient stock');
+      }
+
+      if (dto.issueType === InventoryIssueType.STUDENT_ISSUE) {
+        if (!dto.studentId) {
+          throw new BadRequestException('Student selection is required when issuing items to a student.');
+        }
+        if (!options?.skipIssuableFlagCheck && !item.isStudentIssuable) {
+          throw new BadRequestException(
+            'This item is configured for internal use only and cannot be issued to students.',
+          );
+        }
+
+        student = await tx.student.findFirst({
+          where: { id: dto.studentId, branchId, deletedAt: null },
+          select: { id: true, sessionId: true },
+        });
+        if (!student) {
+          throw new NotFoundException('Student not found in this branch.');
+        }
+        if (!resolvedSessionId) {
+          resolvedSessionId = student.sessionId;
+        }
+      }
+
+      const isInbound =
+        dto.issueType === InventoryIssueType.RESTOCK ||
+        (dto.issueType === InventoryIssueType.ADJUSTMENT && dto.adjustmentDirection === 'INCREASE');
+
+      if (isInbound) {
+        await tx.inventoryItem.update({
+          where: { id: item.id },
+          data: { stockQuantity: { increment: dto.quantity } },
+        });
+      } else {
+        const decrementResult = await tx.inventoryItem.updateMany({
+          where: {
+            id: item.id,
+            branchId,
+            stockQuantity: { gte: dto.quantity },
+          },
+          data: { stockQuantity: { decrement: dto.quantity } },
+        });
+
+        if (decrementResult.count === 0) {
+          throw new BadRequestException(
+            `Only ${item.stockQuantity} ${item.unit} available in stock for "${item.name}".`,
+          );
+        }
       }
 
       const updatedItem = await tx.inventoryItem.findFirst({
-        where: { id: data.itemId, branchId },
+        where: { id: item.id, branchId },
       });
 
-      // 3. Log stock transaction (OUT)
       await tx.stockTransaction.create({
         data: {
-          itemId: data.itemId,
+          itemId: item.id,
           branchId,
-          type: StockTransactionType.OUT,
-          quantity: data.quantity,
-          remarks: data.remarks || 'Material issued to student',
+          type: isInbound ? StockTransactionType.IN : StockTransactionType.OUT,
+          quantity: dto.quantity,
+          remarks:
+            dto.recipientNote ||
+            (dto.issueType === InventoryIssueType.STUDENT_ISSUE
+              ? 'Issued to student'
+              : dto.issueType === InventoryIssueType.INTERNAL_USE
+                ? 'Internal staff/branch use'
+                : dto.issueType === InventoryIssueType.RESTOCK
+                  ? 'Stock replenished'
+                  : `Stock adjustment (${dto.adjustmentDirection ?? 'DECREASE'})`),
         },
       });
 
-      // 4. Record Material Issue
-      const issue = await tx.materialIssue.create({
-        data: {
-          studentId: data.studentId,
-          itemId: data.itemId,
-          quantity: data.quantity,
-          issuedById: issuerId,
-          branchId,
-        },
-      });
+      const isPaid =
+        dto.issueType === InventoryIssueType.STUDENT_ISSUE
+          ? (dto.isPaidOverride ?? item.isPaidForStudent)
+          : false;
+      const unitPrice = isPaid ? (dto.unitPriceOverride ?? item.price) : 0;
+      const totalAmount = isPaid ? unitPrice * dto.quantity : 0;
 
-      // Fire and forget low stock check
-      if (updatedItem) {
-        this.checkLowStock(updatedItem).catch(err => this.logger.error('Failed to check low stock', err));
+      if (dto.issueType === InventoryIssueType.STUDENT_ISSUE && student && isPaid && totalAmount > 0) {
+        const sysStructure = await this.getOrCreateInventoryFeeStructure(
+          tx,
+          branchId,
+          resolvedSessionId,
+        );
+        const dueDate = dto.dueDate
+          ? this.toUtcDateMidnight(new Date(dto.dueDate))
+          : this.toUtcDateMidnight(new Date());
+
+        createdInstallment = await tx.feeInstallment.create({
+          data: {
+            studentId: student.id,
+            feeStructureId: sysStructure.id,
+            dueDate,
+            amountDue: totalAmount,
+            amountPaid: 0,
+            status: InstallmentStatus.PENDING,
+            chargeType: FeeChargeType.INVENTORY_ITEM,
+            label: `Inventory: ${item.name} × ${dto.quantity}`,
+            baseAmount: totalAmount,
+            tuitionComponent: 0,
+            hostelComponent: 0,
+            messComponent: 0,
+            discountPercent: 0,
+            discountAmount: 0,
+          },
+          select: {
+            id: true,
+            amountDue: true,
+            amountPaid: true,
+            status: true,
+            dueDate: true,
+          },
+        });
       }
 
-      return issue;
+      const issuance = await tx.inventoryIssuance.create({
+        data: {
+          branchId,
+          itemId: item.id,
+          issueType: dto.issueType,
+          studentId: student?.id ?? null,
+          sessionId: resolvedSessionId,
+          quantity: dto.quantity,
+          isPaid,
+          unitPrice,
+          totalAmount,
+          issuedById: issuerId,
+          recipientNote: dto.recipientNote || null,
+          feeInstallmentId: createdInstallment?.id ?? null,
+        },
+        include: {
+          item: { select: { id: true, name: true, sku: true, category: true, unit: true } },
+          student: {
+            select: { id: true, firstName: true, lastName: true, enrollmentNumber: true },
+          },
+          session: { select: { id: true, name: true } },
+          issuedBy: { select: { id: true, name: true, email: true } },
+          feeInstallment: {
+            select: { id: true, amountDue: true, amountPaid: true, status: true, dueDate: true },
+          },
+        },
+      });
+
+      if (updatedItem) {
+        this.checkLowStock(updatedItem).catch((err) =>
+          this.logger.error('Failed to check low stock', err),
+        );
+      }
+
+      return {
+        issuance: this.shapeIssuanceWithStatus(issuance),
+        item: updatedItem,
+        feeInstallment: createdInstallment,
+      };
     });
   }
 
   /**
-   * Add stock to an existing item
+   * Backward-compatible material issue method delegating atomically to InventoryIssuance & MaterialIssue.
+   */
+  async issueMaterial(
+    branchId: string,
+    issuerId: string,
+    data: { studentId: string; itemId: string; quantity: number; remarks?: string },
+  ) {
+    const result = await this.issueInventory(
+      branchId,
+      issuerId,
+      data.itemId,
+      {
+        issueType: InventoryIssueType.STUDENT_ISSUE,
+        studentId: data.studentId,
+        quantity: data.quantity,
+        recipientNote: data.remarks,
+      },
+      { skipIssuableFlagCheck: true },
+    );
+
+    const legacyIssue = await this.prisma.materialIssue.create({
+      data: {
+        studentId: data.studentId,
+        itemId: data.itemId,
+        quantity: data.quantity,
+        issuedById: issuerId,
+        branchId,
+      },
+    });
+
+    return {
+      ...legacyIssue,
+      issuance: result.issuance,
+      feeInstallment: result.feeInstallment,
+    };
+  }
+
+  /**
+   * Restock an item while creating an audit-trailed RESTOCK InventoryIssuance + StockTransaction.
+   */
+  async restockItem(
+    branchId: string,
+    issuerId: string,
+    itemId: string,
+    quantity: number,
+    remarks?: string,
+  ) {
+    return this.issueInventory(branchId, issuerId, itemId, {
+      issueType: InventoryIssueType.RESTOCK,
+      quantity,
+      recipientNote: remarks || 'Stock replenished',
+    });
+  }
+
+  /**
+   * Add stock to an existing item (legacy endpoint)
    */
   async addStock(branchId: string, itemId: string, quantity: number, remarks?: string) {
     if (quantity <= 0) throw new BadRequestException('Quantity must be greater than zero.');
 
     return this.prisma.$transaction(async (tx) => {
-      const item = await tx.inventoryItem.update({
+      const existing = await tx.inventoryItem.findFirst({
         where: { id: itemId, branchId },
+        select: { id: true },
+      });
+      if (!existing) {
+        throw new NotFoundException('Inventory item not found in this branch.');
+      }
+
+      const item = await tx.inventoryItem.update({
+        where: { id: itemId },
         data: { stockQuantity: { increment: quantity } },
       });
 
@@ -154,13 +513,70 @@ export class InventoryService {
   }
 
   /**
-   * Checks if item is below threshold and logs a warning.
-   * In a real production system, this would push a job to BullMQ for email/app notifications.
+   * List issuance / restock / internal-use history for the active branch
    */
-  private async checkLowStock(item: { id: string; name: string; sku: string; stockQuantity: number; minStockThreshold: number; branchId: string }) {
+  async getIssuances(
+    branchId: string,
+    filters?: {
+      issueType?: InventoryIssueType;
+      studentId?: string;
+      itemId?: string;
+    },
+  ) {
+    const rows = await this.prisma.inventoryIssuance.findMany({
+      where: {
+        branchId,
+        ...(filters?.issueType ? { issueType: filters.issueType } : {}),
+        ...(filters?.studentId ? { studentId: filters.studentId } : {}),
+        ...(filters?.itemId ? { itemId: filters.itemId } : {}),
+      },
+      include: {
+        item: { select: { id: true, name: true, sku: true, category: true, unit: true, price: true } },
+        student: { select: { id: true, firstName: true, lastName: true, enrollmentNumber: true } },
+        session: { select: { id: true, name: true } },
+        issuedBy: { select: { id: true, name: true, email: true } },
+        feeInstallment: {
+          select: { id: true, amountDue: true, amountPaid: true, status: true, dueDate: true },
+        },
+      },
+      orderBy: { issuedAt: 'desc' },
+      take: 200,
+    });
+
+    const now = new Date();
+    return rows.map((row) => this.shapeIssuanceWithStatus(row, now));
+  }
+
+  /**
+   * Fetch all inventory items issued to a specific student along with live fee payment state
+   */
+  async getStudentInventory(studentId: string, branchId: string) {
+    const student = await this.prisma.student.findFirst({
+      where: { id: studentId, branchId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!student) {
+      throw new NotFoundException('Student not found in this branch.');
+    }
+
+    return this.getIssuances(branchId, {
+      issueType: InventoryIssueType.STUDENT_ISSUE,
+      studentId,
+    });
+  }
+
+  private async checkLowStock(item: {
+    id: string;
+    name: string;
+    sku: string;
+    stockQuantity: number;
+    minStockThreshold: number;
+    branchId: string;
+  }) {
     if (item.stockQuantity <= item.minStockThreshold) {
-      this.logger.warn(`LOW STOCK ALERT: Item [${item.sku}] ${item.name} is at ${item.stockQuantity} (Threshold: ${item.minStockThreshold}). Branch: ${item.branchId}`);
-      // Integrate with NotificationsModule here to alert Branch Admin
+      this.logger.warn(
+        `LOW STOCK ALERT: Item [${item.sku}] ${item.name} is at ${item.stockQuantity} (Threshold: ${item.minStockThreshold}). Branch: ${item.branchId}`,
+      );
     }
   }
 }

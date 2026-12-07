@@ -3,6 +3,7 @@ import {
   IsBoolean,
   IsDateString,
   IsEnum,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsNumber,
@@ -13,8 +14,8 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import { Type } from 'class-transformer';
-import { InventoryCategory, RoomType } from '@prisma/client';
+import { Transform, Type } from 'class-transformer';
+import { InventoryCategory, InventoryIssueType, RoomType } from '@prisma/client';
 import { EmptyToUndefined, TrimString } from '../../../common/dto/trim.decorator';
 
 export class CreateAcademicSessionDto {
@@ -253,6 +254,68 @@ export class AddInventoryItemDto {
   @IsInt()
   @Min(0)
   initialStock!: number;
+
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  isStudentIssuable?: boolean;
+
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  isPaidForStudent?: boolean;
+
+  @IsOptional()
+  @TrimString()
+  @IsString()
+  @MaxLength(30)
+  unit?: string;
+}
+
+export class UpdateInventoryItemDto {
+  @IsOptional()
+  @TrimString()
+  @IsString()
+  @IsNotEmpty({ message: 'Item name cannot be empty or whitespace' })
+  name?: string;
+
+  @IsOptional()
+  @IsEnum(InventoryCategory)
+  category?: InventoryCategory;
+
+  @IsOptional()
+  @TrimString()
+  @IsString()
+  @IsNotEmpty({ message: 'SKU cannot be empty or whitespace' })
+  sku?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  price?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  minStockThreshold?: number;
+
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  isStudentIssuable?: boolean;
+
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  isPaidForStudent?: boolean;
+
+  @IsOptional()
+  @TrimString()
+  @IsString()
+  @MaxLength(30)
+  unit?: string;
 }
 
 export class AddStockDto {
@@ -268,6 +331,65 @@ export class AddStockDto {
   @EmptyToUndefined()
   @IsString()
   remarks?: string;
+}
+
+export class RestockInventoryItemDto {
+  @Type(() => Number)
+  @IsInt()
+  @IsPositive()
+  quantity!: number;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsString()
+  @MaxLength(500)
+  remarks?: string;
+}
+
+export class IssueInventoryDto {
+  @IsEnum(InventoryIssueType)
+  issueType!: InventoryIssueType;
+
+  @Type(() => Number)
+  @IsInt()
+  @IsPositive()
+  quantity!: number;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid studentId format' })
+  studentId?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid sessionId format' })
+  sessionId?: string;
+
+  @IsOptional()
+  @IsIn(['INCREASE', 'DECREASE'])
+  adjustmentDirection?: 'INCREASE' | 'DECREASE';
+
+  @IsOptional()
+  @Transform(({ value }) => (value === undefined ? undefined : value === true || value === 'true'))
+  @IsBoolean()
+  isPaidOverride?: boolean;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  unitPriceOverride?: number;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsDateString({}, { message: 'dueDate must be a valid ISO date' })
+  dueDate?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsString()
+  @MaxLength(500)
+  recipientNote?: string;
 }
 
 export class IssueMaterialDto {
@@ -286,4 +408,26 @@ export class IssueMaterialDto {
   @EmptyToUndefined()
   @IsString()
   remarks?: string;
+}
+
+export class BulkIdCardDto {
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid sessionId format' })
+  sessionId?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid courseId format' })
+  courseId?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid batchId format' })
+  batchId?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  studentIds?: string[];
 }

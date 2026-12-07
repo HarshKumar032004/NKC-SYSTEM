@@ -34,7 +34,9 @@
 | `NotificationChannel` | `IN_APP` `WHATSAPP` `SMS` `EMAIL` |
 | `NotificationStatus` | `QUEUED` `SENT` `DELIVERED` `FAILED` |
 | `PayrollStatus` | `PENDING` `PROCESSED` `PAID` |
-| `InventoryCategory` | `BOOK` `UNIFORM` `MERCH` |
+| `InventoryCategory` | `BOOK` `STUDY_MATERIAL` `UNIFORM` `LAB_KIT` `STATIONERY` `ID_ACCESSORIES` `MERCH` `EQUIPMENT` `CONSUMABLE` `FURNITURE` `OTHER` |
+| `FeeChargeType` | `TUITION_INSTALLMENT` `HOSTEL_MESS` `COMBINED_INSTALLMENT` `INVENTORY_ITEM` `OTHER` |
+| `InventoryIssueType` | `STUDENT_ISSUE` `INTERNAL_USE` `RESTOCK` `ADJUSTMENT` |
 | `StockTransactionType` | `IN` `OUT` |
 | `ExpenseCategory` | `ELECTRONICS` `FURNITURE` `MAINTENANCE` `STATIONERY` `UTILITIES` `OTHER` |
 | `ExpenseStatus` | `PENDING` `RESOLVED` |
@@ -283,11 +285,19 @@
 |---|---|---|
 | `id` | UUID PK | |
 | `branch_id` | UUID FK | |
+| `course_id` | UUID FK → `courses`? | Optional course template linkage (`SET NULL`) |
+| `batch_id` | UUID FK → `batches`? | Optional batch template linkage (`SET NULL`) |
 | `session_id` | UUID FK → `academic_sessions`? | Required on new fee structures (`SET NULL`) |
 | `name` | VarChar | |
-| `total_amount` | Int | **Paise/cents** |
+| `tuition_amount` | Int | **Paise/cents** |
+| `hostel_amount` | Int | **Paise/cents** — included only if student `isHosteler` |
+| `mess_amount` | Int | **Paise/cents** — included only if student `isHosteler` |
+| `other_amount` | Int | **Paise/cents** |
+| `total_amount` | Int | **Paise/cents** (sum of components) |
+| `default_installments` | Int | Default `1` (`1..12`) |
+| `installment_interval_days` | Int | Default `30` |
 | `is_archived` | Boolean | Default false — filter `isArchived: false` in queries |
-- **Indexes:** `(branch_id, session_id)`
+- **Indexes:** `(branch_id, is_archived)`, `(branch_id, session_id)`, `(branch_id, course_id)`, `(branch_id, batch_id)`
 
 ### `fee_installments`
 | Column | Type | Notes |
@@ -295,10 +305,21 @@
 | `id` | UUID PK | |
 | `student_id` | UUID FK → `students` | |
 | `fee_structure_id` | UUID FK → `fee_structures` | |
-| `amount_due` | Int | **Paise/cents** |
+| `charge_type` | FeeChargeType | Default `COMBINED_INSTALLMENT` (incl. `INVENTORY_ITEM`) |
+| `installment_number` | Int? | `1..N` sequence number |
+| `total_installments` | Int? | Total installments in assigned plan |
+| `label` | VarChar(200)? | Descriptive charge/tranche label |
+| `base_amount` | Int | **Paise** gross before percentage discount |
+| `tuition_component` | Int | **Paise** |
+| `hostel_component` | Int | **Paise** |
+| `mess_component` | Int | **Paise** |
+| `discount_percent` | Decimal(5,2) | Default `0` |
+| `discount_amount` | Int | **Paise** |
+| `amount_due` | Int | **Paise/cents** (net payable) |
 | `amount_paid` | Int | **Paise/cents** — starts at 0 |
-| `status` | InstallmentStatus | Default `PENDING` |
+| `status` | InstallmentStatus | Default `PENDING` (`OVERDUE` dynamically evaluated on read) |
 | `due_date` | Date | |
+- **Indexes:** `(student_id, status)`, `(student_id, due_date)`, `(status, due_date)`, `(fee_structure_id)`, `(student_id, charge_type)`
 
 ### `payment_transactions`
 | Column | Type | Notes |
@@ -453,9 +474,32 @@
 | `category` | InventoryCategory | |
 | `sku` | VarChar | |
 | `price` | Int | **Paise** |
+| `unit` | VarChar(30) | Default `'pcs'` |
+| `is_student_issuable` | Boolean | Default `false` |
+| `is_paid_for_student` | Boolean | Default `false` — auto-generates `FeeInstallment` when issued |
 | `stock_quantity` | Int | |
 | `min_stock_threshold` | Int | Low-stock alert threshold |
 - **Unique:** `(branch_id, sku)`
+- **Indexes:** `(branch_id)`, `(branch_id, is_student_issuable)`
+
+### `inventory_issuances`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK → `branches` | Direct PostgreSQL RLS `tenant_isolation` + `nkc_app` grants |
+| `item_id` | UUID FK → `inventory_items` | Cascade delete |
+| `issue_type` | InventoryIssueType | `STUDENT_ISSUE`, `INTERNAL_USE`, `RESTOCK`, `ADJUSTMENT` |
+| `student_id` | UUID FK → `students`? | Optional (`SET NULL`, populated on `STUDENT_ISSUE`) |
+| `session_id` | UUID FK → `academic_sessions`? | Optional (`SET NULL`) |
+| `quantity` | Int | |
+| `is_paid` | Boolean | Default `false` |
+| `unit_price` | Int | **Paise** |
+| `total_amount` | Int | **Paise** |
+| `issued_by_id` | UUID FK → `users` | |
+| `issued_at` | Timestamptz | |
+| `recipient_note` | Text? | |
+| `fee_installment_id` | UUID? Unique FK → `fee_installments` | Auto-linked billing installment (`SET NULL`) |
+- **Indexes:** `(branch_id, issued_at)`, `(branch_id, student_id)`, `(item_id)`, `(branch_id, issue_type)`
 
 ### `stock_transactions`
 | Column | Type | Notes |

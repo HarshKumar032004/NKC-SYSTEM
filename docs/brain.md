@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-01
+> Last verified against codebase: 2026-12-07
 > Update this file when: the fundamental architecture changes, a new non-negotiable rule is added, or the vocabulary shifts.
 
 # NKC IMS — Brain (AI Entry Point)
@@ -39,7 +39,7 @@ NKC IMS (NKC Institute Management System) is a multi-branch, multi-tenant SaaS p
 
 5. **Payment processing requires an `Idempotency-Key` header** (UUID). Redis `SETNX` enforces deduplication. Never remove this from the pay endpoint.
 
-6. **Payment amounts must exactly equal remaining due.** Partial payments are disabled by policy in `fees.service.ts`. A mismatch fires a security alert email. Do not change without explicit business approval.
+6. **Payment amounts must not exceed remaining due (`0 < amount <= remainingDue`).** Partial and full installment settlements (`PARTIALLY_PAID` / `PAID`) are supported with `Serializable` transaction isolation and Redis idempotency; overpayments (`amount > remainingDue`) trigger a security alert email + 400 error.
 
 7. **Refresh token rotation is JTI-based.** Each refresh DELetes the old Redis key and issues a new pair. The `jti` claim must stay in all refresh tokens.
 
@@ -60,8 +60,9 @@ NKC IMS (NKC Institute Management System) is a multi-branch, multi-tenant SaaS p
 | **Lead** | Prospective student in CRM pipeline; moves through a strict state machine |
 | **Enrollment** | Junction: Student ↔ Batch; soft-deletable |
 | **Batch** | A class group tied to a Course (e.g. "10th", "NEET") |
-| **Fee Structure** | Named fee template with `totalAmount` (paise); assigned at enrolment |
-| **Installment** | A slice of a Fee Structure owed by a specific student |
+| **Fee Structure** | Named fee template with integer paise breakdown (`tuitionAmount`, `hostelAmount`, `messAmount`, `otherAmount`, `totalAmount`, `defaultInstallments`); optionally linked to Course/Batch/Session |
+| **Installment** | A slice of a Fee Structure (or `INVENTORY_ITEM` charge) owed by a specific student; dynamically evaluates overdue status |
+| **InventoryIssuance** | Atomic log of stock movements (`STUDENT_ISSUE`, `INTERNAL_USE`, `RESTOCK`, `ADJUSTMENT`); paid student issues auto-create a linked `FeeInstallment` |
 | **PaymentTransaction** | A single payment event; always `SUCCESS` when created |
 | **Receipt** | Document for a transaction; number format: `REC/<BRANCH_CODE>/<YEAR>/<SEQ4>` |
 | **TeacherProfile** | HR record for a teacher; `userId` is nullable (can exist without login) |

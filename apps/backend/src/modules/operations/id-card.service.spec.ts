@@ -100,4 +100,85 @@ describe('IdCardService — Student ID Card Generation & Query Scoping', () => {
     );
     assert.strictEqual(capturedWhere.deletedAt, null);
   });
+
+  it('embeds valid PNG photo fetched from R2 S3Client and gracefully falls back if photo fetch errors', async () => {
+    const minimalPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2Z0AAAAASUVORK5CYII=',
+      'base64',
+    );
+    let capturedKey = '';
+
+    const mockPrisma: any = {
+      branch: {
+        findFirst: async () => ({
+          id: branchId,
+          name: 'Jaipur Main Campus',
+          code: 'JAIP',
+          address: '14 MI Road, Jaipur',
+          contactPhone: '+91-141-2223344',
+          email: 'jaipur@nkc.edu.in',
+          city: 'Jaipur',
+        }),
+      },
+      student: {
+        findFirst: async () => ({
+          ...mockStudentRecord,
+          photoUrl: 'r2/students/stu-1/photo.png',
+        }),
+      },
+    };
+    const mockS3Client: any = {
+      send: async (cmd: any) => {
+        capturedKey = cmd.input.Key;
+        return {
+          Body: {
+            transformToByteArray: async () => new Uint8Array(minimalPng),
+          },
+        };
+      },
+    };
+    const mockConfig: any = { get: () => 'nkc-ims-vault' };
+
+    const service = new IdCardService(mockPrisma, mockS3Client, mockConfig);
+    const pdf = await service.generateIdCard(branchId, studentId);
+    assert.strictEqual(capturedKey, 'r2/students/stu-1/photo.png');
+    assert(Buffer.isBuffer(pdf));
+    assert(pdf.length > 1000);
+
+    // Falling back when R2 fails must still produce a valid PDF without crashing
+    const failingS3: any = {
+      send: async () => {
+        throw new Error('R2 temporary timeout');
+      },
+    };
+    const fallbackService = new IdCardService(mockPrisma, failingS3, mockConfig);
+    const fallbackPdf = await fallbackService.generateIdCard(branchId, studentId);
+    assert(Buffer.isBuffer(fallbackPdf));
+    assert(fallbackPdf.length > 500);
+  });
+
+  it('bulkGenerateIdCards supports sessionId + courseId + batchId filter objects', async () => {
+    let capturedWhere: any;
+    const mockPrisma: any = {
+      student: {
+        findMany: async ({ where }: any) => {
+          capturedWhere = where;
+          return [mockStudentRecord];
+        },
+      },
+    };
+
+    const service = new IdCardService(mockPrisma);
+    const pdf = await service.bulkGenerateIdCards(branchId, {
+      sessionId: 'sess-2026',
+      courseId: 'course-1',
+      batchId: 'batch-1',
+    });
+
+    assert.strictEqual(capturedWhere.branchId, branchId);
+    assert.strictEqual(capturedWhere.deletedAt, null);
+    assert.ok(Array.isArray(capturedWhere.AND));
+    assert.strictEqual(capturedWhere.AND.length, 3);
+    assert(Buffer.isBuffer(pdf));
+  });
 });

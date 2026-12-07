@@ -12,6 +12,7 @@ import { Redis } from 'ioredis';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { maskPii } from '../../utils/mask-pii.util';
 import { buildStudentExamHistory } from '../../common/utils/grading.util';
+import { calculateFeePlan, resolveEffectiveInstallmentStatus } from '../fees/fee-calculator.util';
 import * as crypto from 'crypto';
 import {
   ALLOWED_UPLOAD_MIMES,
@@ -210,43 +211,126 @@ export class StudentsService {
       });
 
       // Create Fee Installments based on selected fee structures
+      let structureIncludesBoarding = false;
       if (dto.feeStructureIds && dto.feeStructureIds.length > 0) {
         const structures = await tx.feeStructure.findMany({
           where: { id: { in: dto.feeStructureIds }, branchId: activeBranchId }
         });
         
-        const installmentsToCreate = [];
+        const installmentsToCreate: any[] = [];
         const now = new Date();
         
         for (const struct of structures) {
-          const structAmount = struct.totalAmount; // cents
-          const discountedAmount = Math.max(0, structAmount - Math.floor(structAmount * (dto.discountPercent || 0) / 100));
-          
-          if (dto.paymentType === 'INSTALLMENT') {
-            // Split into 2 installments
-            const halfFee = Math.floor(discountedAmount / 2);
-            installmentsToCreate.push({
-              studentId: student.id,
-              feeStructureId: struct.id,
-              amountDue: halfFee,
-              dueDate: addMonthsClamped(now, 1),
+          const tuitionAmt = (struct as any).tuitionAmount ?? 0;
+          const hostelAmt = (struct as any).hostelAmount ?? 0;
+          const messAmt = (struct as any).messAmount ?? 0;
+          const otherAmt = (struct as any).otherAmount ?? 0;
+          const defaultInst = (struct as any).defaultInstallments ?? 1;
+          const intervalDays = (struct as any).installmentIntervalDays ?? 30;
+          const hasUnifiedPlan =
+            hostelAmt > 0 || messAmt > 0 || otherAmt > 0 || defaultInst > 1 || (dto.installmentsCount ?? 0) > 1;
+
+          if (hostelAmt > 0 || messAmt > 0) {
+            structureIncludesBoarding = true;
+          }
+
+          if (hasUnifiedPlan) {
+            const firstDueDate = new Date(now.getTime());
+            firstDueDate.setDate(firstDueDate.getDate() + 15);
+            const resolvedCount =
+              dto.installmentsCount ??
+              (dto.paymentType === 'INSTALLMENT' ? Math.max(2, defaultInst) : defaultInst);
+
+            const plan = calculateFeePlan({
+              tuitionAmount: tuitionAmt > 0 ? tuitionAmt : struct.totalAmount,
+              hostelAmount: hostelAmt,
+              messAmount: messAmt,
+              otherAmount: otherAmt,
+              isHosteler: Boolean(dto.isHosteler),
+              discountPercent: dto.discountPercent ?? 0,
+              installmentsCount: resolvedCount,
+              firstDueDate,
+              intervalDays,
+              structureName: struct.name,
             });
-            installmentsToCreate.push({
-              studentId: student.id,
-              feeStructureId: struct.id,
-              amountDue: discountedAmount - halfFee,
-              dueDate: addMonthsClamped(now, 4),
-            });
+
+            for (const item of plan.installments) {
+              installmentsToCreate.push({
+                studentId: student.id,
+                feeStructureId: struct.id,
+                dueDate: item.dueDate,
+                amountDue: item.amountDue,
+                amountPaid: 0,
+                status: item.status,
+                chargeType: item.chargeType,
+                installmentNumber: item.installmentNumber,
+                totalInstallments: item.totalInstallments,
+                label: item.label,
+                baseAmount: item.baseAmount,
+                tuitionComponent: item.tuitionComponent,
+                hostelComponent: item.hostelComponent,
+                messComponent: item.messComponent,
+                discountPercent: item.discountPercent,
+                discountAmount: item.discountAmount,
+              });
+            }
           } else {
-            // Lump sum - single installment
-            const lumpDueDate = new Date(now.getTime());
-            lumpDueDate.setDate(lumpDueDate.getDate() + 15);
-            installmentsToCreate.push({
-              studentId: student.id,
-              feeStructureId: struct.id,
-              amountDue: discountedAmount,
-              dueDate: lumpDueDate, // 15 days from now
-            });
+            const structAmount = struct.totalAmount; // cents
+            const discountPct = dto.discountPercent || 0;
+            const discountAmt = Math.floor((structAmount * discountPct) / 100);
+            const discountedAmount = Math.max(0, structAmount - discountAmt);
+
+            if (dto.paymentType === 'INSTALLMENT') {
+              // Split into 2 installments
+              const halfFee = Math.floor(discountedAmount / 2);
+              const halfBase = Math.floor(structAmount / 2);
+              installmentsToCreate.push({
+                studentId: student.id,
+                feeStructureId: struct.id,
+                amountDue: halfFee,
+                dueDate: addMonthsClamped(now, 1),
+                chargeType: 'TUITION_INSTALLMENT',
+                installmentNumber: 1,
+                totalInstallments: 2,
+                label: `${struct.name} — Installment 1 of 2`,
+                baseAmount: halfBase,
+                tuitionComponent: halfBase,
+                discountPercent: discountPct,
+                discountAmount: Math.max(0, halfBase - halfFee),
+              });
+              installmentsToCreate.push({
+                studentId: student.id,
+                feeStructureId: struct.id,
+                amountDue: discountedAmount - halfFee,
+                dueDate: addMonthsClamped(now, 4),
+                chargeType: 'TUITION_INSTALLMENT',
+                installmentNumber: 2,
+                totalInstallments: 2,
+                label: `${struct.name} — Installment 2 of 2`,
+                baseAmount: structAmount - halfBase,
+                tuitionComponent: structAmount - halfBase,
+                discountPercent: discountPct,
+                discountAmount: Math.max(0, (structAmount - halfBase) - (discountedAmount - halfFee)),
+              });
+            } else {
+              // Lump sum - single installment
+              const lumpDueDate = new Date(now.getTime());
+              lumpDueDate.setDate(lumpDueDate.getDate() + 15);
+              installmentsToCreate.push({
+                studentId: student.id,
+                feeStructureId: struct.id,
+                amountDue: discountedAmount,
+                dueDate: lumpDueDate, // 15 days from now
+                chargeType: 'TUITION_INSTALLMENT',
+                installmentNumber: 1,
+                totalInstallments: 1,
+                label: `${struct.name} (Full Fee)`,
+                baseAmount: structAmount,
+                tuitionComponent: structAmount,
+                discountPercent: discountPct,
+                discountAmount: discountAmt,
+              });
+            }
           }
         }
         
@@ -255,7 +339,7 @@ export class StudentsService {
         }
       }
 
-      if (dto.isHosteler) {
+      if (dto.isHosteler && !structureIncludesBoarding) {
         await this.ensureBoardingInstallments(tx, student.id, activeBranchId, dto.paymentType, dto.sessionId);
       }
 
@@ -399,7 +483,8 @@ export class StudentsService {
 
   async findOne(id: string, activeBranchId: string) {
     const gradeScaleDelegate = (this.prisma as any).gradeScale;
-    const [student, audits, gradeScales] = await Promise.all([
+    const issuanceDelegate = (this.prisma as any).inventoryIssuance;
+    const [student, audits, gradeScales, rawIssuances] = await Promise.all([
       this.prisma.student.findFirst({
         where: { id, branchId: activeBranchId, deletedAt: null },
         include: {
@@ -496,11 +581,44 @@ export class StudentsService {
       gradeScaleDelegate?.findMany
         ? gradeScaleDelegate.findMany({ where: { branchId: activeBranchId } })
         : Promise.resolve([]),
+      issuanceDelegate?.findMany
+        ? issuanceDelegate.findMany({
+            where: { studentId: id, branchId: activeBranchId },
+            include: {
+              item: { select: { id: true, name: true, sku: true, category: true, unit: true, price: true } },
+              session: { select: { id: true, name: true } },
+              issuedBy: { select: { id: true, name: true, email: true } },
+              feeInstallment: {
+                select: { id: true, amountDue: true, amountPaid: true, status: true, dueDate: true },
+              },
+            },
+            orderBy: { issuedAt: 'desc' },
+          })
+        : Promise.resolve([]),
     ]);
 
     if (!student) {
       throw new NotFoundException(`Student with ID ${id} not found in your branch`);
     }
+
+    const now = new Date();
+    const issuedInventory = (rawIssuances as any[]).map((issuance) =>
+      issuance.feeInstallment
+        ? {
+            ...issuance,
+            feeInstallment: {
+              ...issuance.feeInstallment,
+              status: resolveEffectiveInstallmentStatus(
+                issuance.feeInstallment.status,
+                issuance.feeInstallment.dueDate,
+                issuance.feeInstallment.amountDue,
+                issuance.feeInstallment.amountPaid,
+                now,
+              ),
+            },
+          }
+        : issuance,
+    );
 
     const { exams: examHistory, summary: performanceSummary } = buildStudentExamHistory(
       student.examResults as any[],
@@ -551,10 +669,53 @@ export class StudentsService {
       })),
       examHistory,
       performanceSummary,
+      issuedInventory,
       auditHistory: audits
     };
 
     return shapedStudent;
+  }
+
+  async getStudentInventory(id: string, activeBranchId: string) {
+    const student = await this.prisma.student.findFirst({
+      where: { id, branchId: activeBranchId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!student) {
+      throw new NotFoundException(`Student with ID ${id} not found in your branch`);
+    }
+
+    const issuances = await this.prisma.inventoryIssuance.findMany({
+      where: { studentId: id, branchId: activeBranchId },
+      include: {
+        item: { select: { id: true, name: true, sku: true, category: true, unit: true, price: true } },
+        session: { select: { id: true, name: true } },
+        issuedBy: { select: { id: true, name: true, email: true } },
+        feeInstallment: {
+          select: { id: true, amountDue: true, amountPaid: true, status: true, dueDate: true },
+        },
+      },
+      orderBy: { issuedAt: 'desc' },
+    });
+
+    const now = new Date();
+    return issuances.map((issuance) =>
+      issuance.feeInstallment
+        ? {
+            ...issuance,
+            feeInstallment: {
+              ...issuance.feeInstallment,
+              status: resolveEffectiveInstallmentStatus(
+                issuance.feeInstallment.status,
+                issuance.feeInstallment.dueDate,
+                issuance.feeInstallment.amountDue,
+                issuance.feeInstallment.amountPaid,
+                now,
+              ),
+            },
+          }
+        : issuance,
+    );
   }
 
   async getPerformance(id: string, activeBranchId: string) {

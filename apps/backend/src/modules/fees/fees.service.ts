@@ -1,8 +1,24 @@
-import { Injectable, NotFoundException, BadRequestException, Inject, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Logger,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AlertsService } from '../alerts/alerts.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { Prisma, PaymentMethod, PaymentStatus, InstallmentStatus, AuditAction, User } from '@prisma/client';
+import {
+  Prisma,
+  PaymentMethod,
+  PaymentStatus,
+  PaymentType,
+  InstallmentStatus,
+  FeeChargeType,
+  AuditAction,
+  User,
+} from '@prisma/client';
 import PDFDocument from 'pdfkit';
 import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -11,7 +27,15 @@ import { maskPii } from '../../utils/mask-pii.util';
 import { Redis } from 'ioredis';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
-import { CreateFeeStructureDto } from './dto/fees.dto';
+import {
+  AssignFeePlanDto,
+  CreateFeeStructureDto,
+  UpdateFeeStructureDto,
+} from './dto/fees.dto';
+import {
+  calculateFeePlan,
+  resolveEffectiveInstallmentStatus,
+} from './fee-calculator.util';
 
 @Injectable()
 export class FeesService {
@@ -38,6 +62,8 @@ export class FeesService {
       },
       include: {
         session: { select: { id: true, name: true, isCurrent: true } },
+        course: { select: { id: true, name: true, code: true } },
+        batch: { select: { id: true, name: true } },
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -52,22 +78,296 @@ export class FeesService {
       throw new NotFoundException('Academic session not found in this branch');
     }
 
+    if (data.courseId) {
+      const course = await this.prisma.course.findFirst({
+        where: { id: data.courseId, branchId },
+        select: { id: true },
+      });
+      if (!course) {
+        throw new NotFoundException('Course not found in this branch');
+      }
+    }
+
+    if (data.batchId) {
+      const batch = await this.prisma.batch.findFirst({
+        where: {
+          id: data.batchId,
+          branchId,
+          ...(data.courseId ? { courseId: data.courseId } : {}),
+        },
+        select: { id: true },
+      });
+      if (!batch) {
+        throw new NotFoundException('Batch not found in this branch or course');
+      }
+    }
+
+    const hasComponentBreakdown =
+      data.tuitionAmount !== undefined ||
+      data.hostelAmount !== undefined ||
+      data.messAmount !== undefined ||
+      data.otherAmount !== undefined;
+
+    const tuitionAmount = hasComponentBreakdown
+      ? (data.tuitionAmount ?? 0)
+      : (data.totalAmount ?? 0);
+    const hostelAmount = data.hostelAmount ?? 0;
+    const messAmount = data.messAmount ?? 0;
+    const otherAmount = data.otherAmount ?? 0;
+    const totalAmount = tuitionAmount + hostelAmount + messAmount + otherAmount;
+
+    if (totalAmount <= 0) {
+      throw new BadRequestException('Fee structure total amount must be greater than 0');
+    }
+
     return this.prisma.feeStructure.create({
       data: {
         name: data.name,
-        totalAmount: data.totalAmount,
+        totalAmount,
+        tuitionAmount,
+        hostelAmount,
+        messAmount,
+        otherAmount,
+        defaultInstallments: data.defaultInstallments ?? 1,
+        installmentIntervalDays: data.installmentIntervalDays ?? 30,
+        courseId: data.courseId || null,
+        batchId: data.batchId || null,
         sessionId: data.sessionId,
         branchId,
       },
       include: {
         session: { select: { id: true, name: true, isCurrent: true } },
+        course: { select: { id: true, name: true, code: true } },
+        batch: { select: { id: true, name: true } },
       },
     });
   }
 
+  async updateFeeStructure(id: string, branchId: string, data: UpdateFeeStructureDto) {
+    const existing = await this.prisma.feeStructure.findFirst({
+      where: { id, branchId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Fee structure not found');
+    }
+
+    if (data.sessionId) {
+      const session = await this.prisma.academicSession.findFirst({
+        where: { id: data.sessionId, branchId },
+        select: { id: true },
+      });
+      if (!session) {
+        throw new NotFoundException('Academic session not found in this branch');
+      }
+    }
+
+    const targetCourseId = data.courseId !== undefined ? data.courseId : existing.courseId;
+    if (data.courseId) {
+      const course = await this.prisma.course.findFirst({
+        where: { id: data.courseId, branchId },
+        select: { id: true },
+      });
+      if (!course) {
+        throw new NotFoundException('Course not found in this branch');
+      }
+    }
+
+    if (data.batchId) {
+      const batch = await this.prisma.batch.findFirst({
+        where: {
+          id: data.batchId,
+          branchId,
+          ...(targetCourseId ? { courseId: targetCourseId } : {}),
+        },
+        select: { id: true },
+      });
+      if (!batch) {
+        throw new NotFoundException('Batch not found in this branch or course');
+      }
+    }
+
+    const hasComponentBreakdown =
+      data.tuitionAmount !== undefined ||
+      data.hostelAmount !== undefined ||
+      data.messAmount !== undefined ||
+      data.otherAmount !== undefined;
+
+    const tuitionAmount = hasComponentBreakdown
+      ? (data.tuitionAmount ?? existing.tuitionAmount)
+      : data.totalAmount !== undefined
+        ? Math.max(0, data.totalAmount - existing.hostelAmount - existing.messAmount - existing.otherAmount)
+        : existing.tuitionAmount;
+    const hostelAmount = data.hostelAmount ?? existing.hostelAmount;
+    const messAmount = data.messAmount ?? existing.messAmount;
+    const otherAmount = data.otherAmount ?? existing.otherAmount;
+    const totalAmount = tuitionAmount + hostelAmount + messAmount + otherAmount;
+
+    if (totalAmount <= 0) {
+      throw new BadRequestException('Fee structure total amount must be greater than 0');
+    }
+
+    return this.prisma.feeStructure.update({
+      where: { id },
+      data: {
+        ...(data.name !== undefined ? { name: data.name } : {}),
+        ...(data.sessionId !== undefined ? { sessionId: data.sessionId } : {}),
+        ...(data.courseId !== undefined ? { courseId: data.courseId } : {}),
+        ...(data.batchId !== undefined ? { batchId: data.batchId } : {}),
+        ...(data.defaultInstallments !== undefined ? { defaultInstallments: data.defaultInstallments } : {}),
+        ...(data.installmentIntervalDays !== undefined
+          ? { installmentIntervalDays: data.installmentIntervalDays }
+          : {}),
+        ...(data.isArchived !== undefined ? { isArchived: data.isArchived } : {}),
+        tuitionAmount,
+        hostelAmount,
+        messAmount,
+        otherAmount,
+        totalAmount,
+      },
+      include: {
+        session: { select: { id: true, name: true, isCurrent: true } },
+        course: { select: { id: true, name: true, code: true } },
+        batch: { select: { id: true, name: true } },
+      },
+    });
+  }
+
+  async assignFeePlan(branchId: string, dto: AssignFeePlanDto) {
+    const [student, feeStructure] = await Promise.all([
+      this.prisma.student.findFirst({
+        where: { id: dto.studentId, branchId, deletedAt: null },
+        select: {
+          id: true,
+          isHosteler: true,
+          discountPercent: true,
+        },
+      }),
+      this.prisma.feeStructure.findFirst({
+        where: { id: dto.feeStructureId, branchId, isArchived: false },
+      }),
+    ]);
+
+    if (!student) {
+      throw new NotFoundException('Student not found in this branch');
+    }
+    if (!feeStructure) {
+      throw new NotFoundException('Fee structure not found in this branch');
+    }
+
+    const effectiveIsHosteler = dto.isHosteler ?? student.isHosteler;
+    const effectiveDiscount =
+      dto.discountPercent !== undefined
+        ? dto.discountPercent
+        : Number(student.discountPercent ?? 0);
+    const effectiveInstallmentsCount =
+      dto.installmentsCount ?? feeStructure.defaultInstallments ?? 1;
+    const effectiveIntervalDays =
+      dto.intervalDays ?? feeStructure.installmentIntervalDays ?? 30;
+
+    const tuitionBase =
+      feeStructure.tuitionAmount > 0 ||
+      feeStructure.hostelAmount > 0 ||
+      feeStructure.messAmount > 0 ||
+      feeStructure.otherAmount > 0
+        ? feeStructure.tuitionAmount
+        : feeStructure.totalAmount;
+
+    const plan = calculateFeePlan({
+      tuitionAmount: tuitionBase,
+      hostelAmount: feeStructure.hostelAmount,
+      messAmount: feeStructure.messAmount,
+      otherAmount: feeStructure.otherAmount,
+      isHosteler: effectiveIsHosteler,
+      discountPercent: effectiveDiscount,
+      installmentsCount: effectiveInstallmentsCount,
+      firstDueDate: dto.firstDueDate ? new Date(dto.firstDueDate) : new Date(),
+      intervalDays: effectiveIntervalDays,
+      structureName: feeStructure.name,
+    });
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      if (dto.replaceUnpaid) {
+        const planInstallments = await tx.feeInstallment.findMany({
+          where: {
+            studentId: student.id,
+            chargeType: {
+              in: [
+                FeeChargeType.TUITION_INSTALLMENT,
+                FeeChargeType.HOSTEL_MESS,
+                FeeChargeType.COMBINED_INSTALLMENT,
+              ],
+            },
+          },
+          select: { id: true, amountPaid: true },
+        });
+        if (planInstallments.some((inst) => inst.amountPaid > 0)) {
+          throw new ConflictException(
+            'Cannot replace an active fee plan after payments have been recorded. Collect remaining installments or record an adjustment instead.',
+          );
+        }
+        if (planInstallments.length > 0) {
+          await tx.feeInstallment.deleteMany({
+            where: {
+              id: { in: planInstallments.map((inst) => inst.id) },
+            },
+          });
+        }
+      }
+
+      if (dto.isHosteler !== undefined || dto.discountPercent !== undefined) {
+        await tx.student.update({
+          where: { id: student.id },
+          data: {
+            ...(dto.isHosteler !== undefined ? { isHosteler: dto.isHosteler } : {}),
+            ...(dto.discountPercent !== undefined
+              ? { discountPercent: dto.discountPercent }
+              : {}),
+            paymentType: effectiveInstallmentsCount > 1 ? PaymentType.INSTALLMENT : PaymentType.LUMP_SUM,
+          },
+        });
+      }
+
+      if (plan.installments.length === 0) {
+        return [];
+      }
+
+      await tx.feeInstallment.createMany({
+        data: plan.installments.map((item) => ({
+          studentId: student.id,
+          feeStructureId: feeStructure.id,
+          dueDate: item.dueDate,
+          amountDue: item.amountDue,
+          amountPaid: 0,
+          status: item.status,
+          chargeType: item.chargeType,
+          installmentNumber: item.installmentNumber,
+          totalInstallments: item.totalInstallments,
+          label: item.label,
+          baseAmount: item.baseAmount,
+          tuitionComponent: item.tuitionComponent,
+          hostelComponent: item.hostelComponent,
+          messComponent: item.messComponent,
+          discountPercent: item.discountPercent,
+          discountAmount: item.discountAmount,
+        })),
+      });
+
+      return tx.feeInstallment.findMany({
+        where: { studentId: student.id, feeStructureId: feeStructure.id },
+        orderBy: { dueDate: 'asc' },
+      });
+    });
+
+    return {
+      plan,
+      installmentsCreated: created.length,
+      installments: created,
+    };
+  }
+
   async getFeeLedger(branchId: string, sessionId?: string) {
     // Lean select: fetch only the fields required by the branch fee ledger
-    return this.prisma.student.findMany({
+    const students = await this.prisma.student.findMany({
       where: {
         branchId,
         deletedAt: null,
@@ -81,6 +381,8 @@ export class FeesService {
         phone: true,
         courseId: true,
         sessionId: true,
+        isHosteler: true,
+        discountPercent: true,
         course: { select: { id: true, name: true } },
         session: { select: { id: true, name: true, isCurrent: true } },
         feeInstallments: {
@@ -91,6 +393,12 @@ export class FeesService {
             amountPaid: true,
             dueDate: true,
             status: true,
+            chargeType: true,
+            installmentNumber: true,
+            totalInstallments: true,
+            label: true,
+            baseAmount: true,
+            discountAmount: true,
           },
           orderBy: { dueDate: 'asc' },
         },
@@ -98,10 +406,25 @@ export class FeesService {
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
+
+    const now = new Date();
+    return students.map((student) => ({
+      ...student,
+      feeInstallments: student.feeInstallments.map((inst) => ({
+        ...inst,
+        status: resolveEffectiveInstallmentStatus(
+          inst.status,
+          inst.dueDate,
+          inst.amountDue,
+          inst.amountPaid,
+          now,
+        ),
+      })),
+    }));
   }
 
   async getStudentLedger(studentId: string, branchId: string) {
-    const [student, feeInstallments, paymentTransactions] = await Promise.all([
+    const [student, rawInstallments, paymentTransactions] = await Promise.all([
       this.prisma.student.findFirst({
         where: { id: studentId, branchId, deletedAt: null },
         select: {
@@ -136,6 +459,16 @@ export class FeesService {
           amountDue: true,
           amountPaid: true,
           status: true,
+          chargeType: true,
+          installmentNumber: true,
+          totalInstallments: true,
+          label: true,
+          baseAmount: true,
+          tuitionComponent: true,
+          hostelComponent: true,
+          messComponent: true,
+          discountPercent: true,
+          discountAmount: true,
           createdAt: true,
           updatedAt: true,
           feeStructure: {
@@ -143,6 +476,24 @@ export class FeesService {
               id: true,
               name: true,
               totalAmount: true,
+              tuitionAmount: true,
+              hostelAmount: true,
+              messAmount: true,
+              otherAmount: true,
+              defaultInstallments: true,
+            },
+          },
+          inventoryIssuance: {
+            select: {
+              id: true,
+              quantity: true,
+              unitPrice: true,
+              totalAmount: true,
+              isPaid: true,
+              issuedAt: true,
+              item: {
+                select: { id: true, name: true, sku: true, category: true, unit: true },
+              },
             },
           },
         },
@@ -173,8 +524,55 @@ export class FeesService {
     ]);
 
     if (!student) throw new NotFoundException('Student not found');
+
+    const now = new Date();
+    const feeInstallments = rawInstallments.map((inst) => ({
+      ...inst,
+      status: resolveEffectiveInstallmentStatus(
+        inst.status,
+        inst.dueDate,
+        inst.amountDue,
+        inst.amountPaid,
+        now,
+      ),
+    }));
+
+    const summary = feeInstallments.reduce(
+      (acc, inst) => {
+        const gross = inst.baseAmount > 0 ? inst.baseAmount : inst.amountDue;
+        acc.grossTotal += gross;
+        acc.discountTotal += inst.discountAmount;
+        acc.netTotal += inst.amountDue;
+        acc.totalPaid += inst.amountPaid;
+        acc.tuitionTotal += inst.tuitionComponent;
+        acc.hostelTotal += inst.hostelComponent;
+        acc.messTotal += inst.messComponent;
+        if (inst.chargeType === FeeChargeType.INVENTORY_ITEM) {
+          acc.inventoryChargesTotal += inst.amountDue;
+        }
+        if (inst.status === InstallmentStatus.OVERDUE) {
+          acc.overdueCount += 1;
+        }
+        return acc;
+      },
+      {
+        grossTotal: 0,
+        discountTotal: 0,
+        netTotal: 0,
+        totalPaid: 0,
+        balanceDue: 0,
+        tuitionTotal: 0,
+        hostelTotal: 0,
+        messTotal: 0,
+        inventoryChargesTotal: 0,
+        overdueCount: 0,
+      },
+    );
+    summary.balanceDue = Math.max(0, summary.netTotal - summary.totalPaid);
+
     return {
       ...student,
+      summary,
       feeInstallments,
       paymentTransactions,
     };
@@ -212,32 +610,34 @@ export class FeesService {
 
           if (!installment) throw new NotFoundException('Fee Installment not found');
 
-          // 2. Validate Amount
+          // 2. Validate Amount (allow partial or full payments up to remaining due)
           const remainingDue = installment.amountDue - installment.amountPaid;
-          
-          // Enforce full payment of the remaining installment to prevent underpayment vulnerabilities
-          if (amount !== remainingDue) {
+
+          if (remainingDue <= 0) {
+            throw new BadRequestException('This installment is already fully paid');
+          }
+
+          if (amount > remainingDue) {
             void this.alertsService
               .sendSecurityAlert(
                 'Payment Anomaly Detected',
-                `A partial payment attempt was made which is disabled by system policy.`,
-                { studentId, installmentId, amountAttempted: amount, remainingDue }
+                `A payment attempt exceeded the remaining installment balance.`,
+                { studentId, installmentId, amountAttempted: amount, remainingDue },
               )
               .catch((alertErr) =>
-                this.logger.error('Failed to send background payment alert', alertErr)
+                this.logger.error('Failed to send background payment alert', alertErr),
               );
-            throw new BadRequestException(`Partial payments are disabled. Payment amount (${amount}) must exactly match the remaining due (${remainingDue})`);
+            throw new BadRequestException(
+              `Payment amount (${amount}) cannot exceed remaining due (${remainingDue})`,
+            );
           }
 
           // 3 & 4 & 5. Create PaymentTransaction, update Installment, and allocate Receipt sequence concurrently
           const newPaidAmount = installment.amountPaid + amount;
-          let newStatus = installment.status;
-
-          if (newPaidAmount === installment.amountDue) {
-            newStatus = InstallmentStatus.PAID;
-          } else if (newPaidAmount > 0) {
-            newStatus = InstallmentStatus.PARTIALLY_PAID;
-          }
+          const newStatus =
+            newPaidAmount >= installment.amountDue
+              ? InstallmentStatus.PAID
+              : InstallmentStatus.PARTIALLY_PAID;
 
           const currentYear = new Date().getFullYear();
           const seqKey = `seq:receipt:${effectiveBranchId}:${currentYear}`;

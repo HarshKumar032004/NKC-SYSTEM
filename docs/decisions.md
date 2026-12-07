@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-06
+> Last verified against codebase: 2026-12-07
 > Update this file when: a significant architectural choice is made or changed.
 
 # NKC IMS — Architectural Decisions
@@ -92,6 +92,11 @@
 - **Reason:**
   1. Persistent `maxAge` cookies keep staff logged in across closed browser windows on shared reception/admin desktops; `sessionStorage` alone survives `F5` refreshes, and `BroadcastChannel` + heartbeats distinguish new sibling tabs from reopening after full close.
   2. Prisma model queries return lazy `PrismaPromise` thenables; returning a `PrismaPromise` synchronously from `tenantAls.run` exits the `AsyncLocalStorage` context before `.then()` executes, causing silent `undefined` ALS stores (`ctx === undefined`) under real PostgreSQL `nkc_app` RLS. Using `async () => await ...` guarantees `.then()` runs inside the ALS boundary.
-  3. Native HTML `<input type="number">` suffers from sticky leading zeros (`05` on controlled fields / empty-string `0` snap-back) and scroll-wheel accidental increments. Sanitized text mode eliminates leading-zero and decimal truncation bugs completely.
+## 20. Why Unified Integer-Paise Fee Plans, Atomic Inventory-to-Fee Billing & R2-Photo PDFKit ID Cards?
+- **Decision:**
+  1. Extended existing `FeeStructure` and `FeeInstallment` tables (keeping all amounts in integer paise) with Tuition/Hostel/Mess/Other breakdown, percentage-only discounts, installment splitting (`1..12` tranches with final-tranche remainder absorption), dynamic `OVERDUE` evaluation, and partial/full payment collection (`0 < amount <= remainingDue`).
+  2. Added `InventoryIssuance` (`inventory_issuances`) with strict PostgreSQL `tenant_isolation` RLS and `nkc_app` grants; `InventoryService.issueInventory` atomically decrements stock (`stockQuantity: { gte: quantity }`), logs `StockTransaction` + `InventoryIssuance`, and — when `isPaid` — uses an advisory-locked `'Inventory & Materials'` `FeeStructure` to insert a linked `INVENTORY_ITEM` `FeeInstallment` in the same database transaction.
+  3. Upgraded `IdCardService` with `@Optional()` `STORAGE_CLIENT` injection to embed JPEG/PNG student portraits fetched from R2 (`GetObjectCommand`) with initials monogram fallback, branch contact headers, `qrcode` PNG verification badges, and multi-filter bulk `2×2` A4 PDF generation (`sessionId`, `courseId`, `batchId`, `studentIds`).
+- **Reason:** Keeping fees on `FeeInstallment` avoids fragmenting receipts, payment idempotency, and BullMQ reminders across legacy `fee_invoices`, while atomic inventory-to-fee transactions prevent stock leaks or unbilled paid material issues, and `@Optional()` S3 injection preserves fast standalone unit testing without disabling R2 portrait embedding at runtime.
 
 

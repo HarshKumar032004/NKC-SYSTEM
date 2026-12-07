@@ -1,0 +1,206 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert';
+import { BadRequestException } from '@nestjs/common';
+import { FeeChargeType, InstallmentStatus, PaymentMethod } from '@prisma/client';
+import { calculateFeePlan, resolveEffectiveInstallmentStatus } from './fee-calculator.util';
+import { FeesService } from './fees.service';
+
+describe('Sprint 3 Fee Calculator & FeesService Partial Payment Policy', () => {
+  it('excludes Hostel and Mess components for day scholars while including them for hostelers', () => {
+    const baseInput = {
+      tuitionAmount: 6000000, // ₹60,000
+      hostelAmount: 3600000,  // ₹36,000
+      messAmount: 2400000,    // ₹24,000
+      otherAmount: 500000,    // ₹5,000
+      discountPercent: 0,
+      installmentsCount: 1,
+      firstDueDate: new Date('2026-07-01T00:00:00.000Z'),
+      structureName: 'JEE Annual Plan',
+    };
+
+    const dayScholarPlan = calculateFeePlan({ ...baseInput, isHosteler: false });
+    assert.strictEqual(dayScholarPlan.tuitionTotal, 6000000);
+    assert.strictEqual(dayScholarPlan.hostelTotal, 0);
+    assert.strictEqual(dayScholarPlan.messTotal, 0);
+    assert.strictEqual(dayScholarPlan.grossTotal, 6500000);
+    assert.strictEqual(dayScholarPlan.netTotal, 6500000);
+    assert.strictEqual(dayScholarPlan.installments[0].chargeType, FeeChargeType.TUITION_INSTALLMENT);
+
+    const hostelerPlan = calculateFeePlan({ ...baseInput, isHosteler: true });
+    assert.strictEqual(hostelerPlan.hostelTotal, 3600000);
+    assert.strictEqual(hostelerPlan.messTotal, 2400000);
+    assert.strictEqual(hostelerPlan.grossTotal, 12500000);
+    assert.strictEqual(hostelerPlan.netTotal, 12500000);
+    assert.strictEqual(hostelerPlan.installments[0].chargeType, FeeChargeType.COMBINED_INSTALLMENT);
+  });
+
+  it('applies percentage discount and splits rounding remainders evenly onto the final installment', () => {
+    const plan = calculateFeePlan({
+      tuitionAmount: 100010, // ₹1,000.10
+      hostelAmount: 0,
+      messAmount: 0,
+      otherAmount: 0,
+      isHosteler: false,
+      discountPercent: 10, // ₹100.01 -> net ₹900.09 (90009 paise)
+      installmentsCount: 4,
+      firstDueDate: new Date('2026-07-01T00:00:00.000Z'),
+      intervalDays: 30,
+      structureName: 'Foundation Plan',
+    });
+
+    assert.strictEqual(plan.discountAmount, 10001);
+    assert.strictEqual(plan.netTotal, 90009);
+    assert.strictEqual(plan.installments.length, 4);
+
+    const totalNet = plan.installments.reduce((sum, i) => sum + i.amountDue, 0);
+    const totalBase = plan.installments.reduce((sum, i) => sum + i.baseAmount, 0);
+    const totalDisc = plan.installments.reduce((sum, i) => sum + i.discountAmount, 0);
+
+    assert.strictEqual(totalNet, plan.netTotal);
+    assert.strictEqual(totalBase, plan.grossTotal);
+    assert.strictEqual(totalDisc, plan.discountAmount);
+    for (const inst of plan.installments) {
+      assert.strictEqual(inst.baseAmount - inst.discountAmount, inst.amountDue);
+    }
+    assert.strictEqual(plan.installments[0].dueDate.toISOString().slice(0, 10), '2026-07-01');
+    assert.strictEqual(plan.installments[1].dueDate.toISOString().slice(0, 10), '2026-07-31');
+  });
+
+  it('resolves effective OVERDUE status dynamically when unpaid due date is in the past', () => {
+    const now = new Date('2026-12-07T10:00:00.000Z');
+    assert.strictEqual(
+      resolveEffectiveInstallmentStatus(
+        InstallmentStatus.PENDING,
+        new Date('2026-12-06T00:00:00.000Z'),
+        10000,
+        0,
+        now,
+      ),
+      InstallmentStatus.OVERDUE,
+    );
+    assert.strictEqual(
+      resolveEffectiveInstallmentStatus(
+        InstallmentStatus.PENDING,
+        new Date('2026-12-07T00:00:00.000Z'),
+        10000,
+        4000,
+        now,
+      ),
+      InstallmentStatus.PARTIALLY_PAID,
+    );
+    assert.strictEqual(
+      resolveEffectiveInstallmentStatus(
+        InstallmentStatus.OVERDUE,
+        new Date('2026-12-01T00:00:00.000Z'),
+        10000,
+        10000,
+        now,
+      ),
+      InstallmentStatus.PAID,
+    );
+  });
+
+  it('FeesService.processPayment accepts valid partial payments (PARTIALLY_PAID) and rejects overpayments', async () => {
+    const installmentState = {
+      id: 'inst-1',
+      studentId: 'stu-1',
+      amountDue: 100000,
+      amountPaid: 0,
+      status: InstallmentStatus.PENDING,
+    };
+    const alerts: string[] = [];
+
+    const mockPrisma: any = {
+      $transaction: async (cb: any) =>
+        cb({
+          feeInstallment: {
+            findFirst: async () => ({ ...installmentState }),
+            update: async ({ data }: any) => {
+              installmentState.amountPaid = data.amountPaid;
+              installmentState.status = data.status;
+              return { ...installmentState };
+            },
+          },
+          paymentTransaction: {
+            create: async ({ data }: any) => ({ id: 'tx-1', ...data }),
+          },
+          receipt: {
+            count: async () => 5,
+            create: async ({ data }: any) => ({ id: 'rcp-1', ...data }),
+          },
+          auditLog: {
+            create: async () => ({ id: 'aud-1' }),
+          },
+        }),
+    };
+    const mockRedis: any = {
+      incr: async () => 6,
+      set: async () => 'OK',
+    };
+    const mockAlerts: any = {
+      sendSecurityAlert: async (title: string) => {
+        alerts.push(title);
+      },
+    };
+    const mockConfig: any = { get: () => 'nkc-ims-vault' };
+    const mockEmitter: any = { emit: () => true };
+
+    const service = new FeesService(
+      mockPrisma,
+      {} as any,
+      mockConfig,
+      mockRedis,
+      mockAlerts,
+      mockEmitter,
+    );
+
+    const user: any = { id: 'admin-1', branchId: 'branch-1' };
+
+    // 1. Partial payment of 40000 out of 100000
+    const partial = await service.processPayment(
+      'stu-1',
+      'inst-1',
+      40000,
+      PaymentMethod.UPI,
+      'UTR123',
+      user,
+      undefined,
+      'branch-1',
+    );
+    assert.strictEqual(partial.transaction.amount, 40000);
+    assert.strictEqual(installmentState.amountPaid, 40000);
+    assert.strictEqual(installmentState.status, InstallmentStatus.PARTIALLY_PAID);
+
+    // 2. Overpayment (70000 > remaining 60000) is blocked
+    await assert.rejects(
+      () =>
+        service.processPayment(
+          'stu-1',
+          'inst-1',
+          70000,
+          PaymentMethod.CASH,
+          null,
+          user,
+          undefined,
+          'branch-1',
+        ),
+      (err: any) =>
+        err instanceof BadRequestException && err.message.includes('cannot exceed remaining due'),
+    );
+    assert.strictEqual(alerts.length, 1);
+
+    // 3. Paying remaining 60000 marks PAID
+    await service.processPayment(
+      'stu-1',
+      'inst-1',
+      60000,
+      PaymentMethod.CASH,
+      null,
+      user,
+      undefined,
+      'branch-1',
+    );
+    assert.strictEqual(installmentState.amountPaid, 100000);
+    assert.strictEqual(installmentState.status, InstallmentStatus.PAID);
+  });
+});

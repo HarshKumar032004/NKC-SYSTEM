@@ -543,4 +543,61 @@ describe('Feature Sprint 1 — Strict Validation & Module Course/Session Wiring'
       (err: any) => err instanceof NotFoundException,
     );
   });
+
+  it('validates Sprint 3 FeeStructure, AssignFeePlan, Inventory, and BulkIdCard DTO constraints', async () => {
+    const { CreateFeeStructureDto, AssignFeePlanDto } = await import('../fees/dto/fees.dto');
+    const { AddInventoryItemDto, IssueInventoryDto, BulkIdCardDto } = await import('./dto/operations.dto');
+
+    const badFeeStruct = plainToInstance(CreateFeeStructureDto, {
+      name: 'Annual Batch',
+      tuitionAmount: -100,
+      sessionId: UUID_1,
+    });
+    assert.ok((await validate(badFeeStruct)).length > 0);
+
+    const goodFeeStruct = plainToInstance(CreateFeeStructureDto, {
+      name: 'Annual Batch',
+      tuitionAmount: 5000000,
+      hostelAmount: 2500000,
+      messAmount: 1500000,
+      defaultInstallments: 4,
+      installmentIntervalDays: 30,
+      sessionId: UUID_1,
+    });
+    assert.strictEqual((await validate(goodFeeStruct)).length, 0);
+
+    const badAssign = plainToInstance(AssignFeePlanDto, {
+      studentId: UUID_1,
+      feeStructureId: UUID_2,
+      discountPercent: 120,
+    });
+    assert.ok((await validate(badAssign)).length > 0);
+
+    const goodItem = plainToInstance(AddInventoryItemDto, {
+      name: 'Lab Uniform Kit',
+      category: 'UNIFORM',
+      sku: 'UNI-2026',
+      price: 45000,
+      minStockThreshold: 5,
+      initialStock: 20,
+      isStudentIssuable: true,
+      isPaidForStudent: true,
+      unit: 'set',
+    });
+    assert.strictEqual((await validate(goodItem)).length, 0);
+
+    const goodIssue = plainToInstance(IssueInventoryDto, {
+      issueType: 'STUDENT_ISSUE',
+      studentId: UUID_1,
+      quantity: 2,
+    });
+    assert.strictEqual((await validate(goodIssue)).length, 0);
+
+    const goodBulkId = plainToInstance(BulkIdCardDto, {
+      sessionId: UUID_1,
+      courseId: UUID_2,
+      batchId: UUID_3,
+    });
+    assert.strictEqual((await validate(goodBulkId)).length, 0);
+  });
 });

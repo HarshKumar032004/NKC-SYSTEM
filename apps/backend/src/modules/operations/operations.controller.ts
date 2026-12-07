@@ -29,17 +29,21 @@ import { PoliciesGuard } from '../../casl/policies.guard';
 import { CheckPolicies } from '../../casl/check-policies.decorator';
 import { Action } from '../../casl/action.enum';
 import { PrismaService } from '../../prisma/prisma.service';
-import { RoomType } from '@prisma/client';
+import { InventoryCategory, InventoryIssueType, RoomType } from '@prisma/client';
 import {
   AddInventoryItemDto,
   AddStockDto,
+  BulkIdCardDto,
   CreateAcademicSessionDto,
   CreateBatchDto,
   CreateRoomDto,
+  IssueInventoryDto,
   IssueMaterialDto,
+  RestockInventoryItemDto,
   UpdateAcademicSessionDto,
   UpdateBatchDto,
   UpdateCourseDto,
+  UpdateInventoryItemDto,
   UpdateRoomDto,
 } from './dto/operations.dto';
 
@@ -638,8 +642,56 @@ export class OperationsController {
     (ability) =>
       ability.can(Action.Read, 'InventoryItem') || ability.can(Action.Read, 'Branch'),
   )
-  async getInventory(@ActiveBranch() branchId: string) {
-    return this.inventoryService.getInventory(branchId);
+  async getInventory(
+    @ActiveBranch() branchId: string,
+    @Query('category') category?: string,
+    @Query('issuableOnly') issuableOnly?: string,
+    @Query('lowStockOnly') lowStockOnly?: string,
+    @Query('search') search?: string,
+  ) {
+    let parsedCategory: InventoryCategory | undefined;
+    if (category && category.trim()) {
+      const normalized = category.trim().toUpperCase();
+      if (!(normalized in InventoryCategory)) {
+        throw new BadRequestException(`Invalid inventory category filter: ${category}`);
+      }
+      parsedCategory = normalized as InventoryCategory;
+    }
+
+    return this.inventoryService.getInventory(branchId, {
+      category: parsedCategory,
+      issuableOnly: issuableOnly === 'true',
+      lowStockOnly: lowStockOnly === 'true',
+      search: search?.trim() || undefined,
+    });
+  }
+
+  @Get('inventory/issuances')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'InventoryItem') || ability.can(Action.Read, 'Branch'),
+  )
+  async getInventoryIssuances(
+    @ActiveBranch() branchId: string,
+    @Query('issueType') issueType?: string,
+    @Query('studentId') studentId?: string,
+    @Query('itemId') itemId?: string,
+  ) {
+    let parsedIssueType: InventoryIssueType | undefined;
+    if (issueType && issueType.trim()) {
+      const normalized = issueType.trim().toUpperCase();
+      if (!(normalized in InventoryIssueType)) {
+        throw new BadRequestException(`Invalid issueType filter: ${issueType}`);
+      }
+      parsedIssueType = normalized as InventoryIssueType;
+    }
+
+    return this.inventoryService.getIssuances(branchId, {
+      issueType: parsedIssueType,
+      studentId: studentId?.trim() || undefined,
+      itemId: itemId?.trim() || undefined,
+    });
   }
 
   @Post('inventory')
@@ -655,6 +707,58 @@ export class OperationsController {
     @Body() data: AddInventoryItemDto
   ) {
     return this.inventoryService.addInventoryItem(branchId, data);
+  }
+
+  @Patch('inventory/:id')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Update, 'InventoryItem') ||
+      ability.can(Action.Manage, 'InventoryItem') ||
+      ability.can(Action.Manage, 'Branch'),
+  )
+  async updateInventoryItem(
+    @ActiveBranch() branchId: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() data: UpdateInventoryItemDto,
+  ) {
+    return this.inventoryService.updateInventoryItem(id, branchId, data);
+  }
+
+  @Post('inventory/:id/issue')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Create, 'MaterialIssue') ||
+      ability.can(Action.Update, 'InventoryItem') ||
+      ability.can(Action.Manage, 'InventoryItem') ||
+      ability.can(Action.Manage, 'Branch'),
+  )
+  async issueInventoryById(
+    @ActiveBranch() branchId: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() req: any,
+    @Body() data: IssueInventoryDto,
+  ) {
+    return this.inventoryService.issueInventory(branchId, req.user.id, id, data);
+  }
+
+  @Post('inventory/:id/restock')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Create, 'StockTransaction') ||
+      ability.can(Action.Update, 'InventoryItem') ||
+      ability.can(Action.Manage, 'InventoryItem') ||
+      ability.can(Action.Manage, 'Branch'),
+  )
+  async restockInventoryById(
+    @ActiveBranch() branchId: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() req: any,
+    @Body() data: RestockInventoryItemDto,
+  ) {
+    return this.inventoryService.restockItem(branchId, req.user.id, id, data.quantity, data.remarks);
   }
 
   @Post('inventory/stock')
@@ -692,6 +796,25 @@ export class OperationsController {
 
   // --- ID Card Endpoints ---
 
+  @Get('id-cards/eligible')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'Student') || ability.can(Action.Read, 'User'),
+  )
+  async getEligibleIdCardStudents(
+    @ActiveBranch() branchId: string,
+    @Query('sessionId', new ParseUUIDPipe({ optional: true })) sessionId?: string,
+    @Query('courseId', new ParseUUIDPipe({ optional: true })) courseId?: string,
+    @Query('batchId', new ParseUUIDPipe({ optional: true })) batchId?: string,
+  ) {
+    return this.idCardService.getEligibleStudents(branchId, {
+      sessionId,
+      courseId,
+      batchId,
+    });
+  }
+
   @Get('id-cards/student/:studentId')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
   @CheckPolicies(
@@ -727,6 +850,31 @@ export class OperationsController {
     
     res.header('Content-Type', 'application/pdf');
     res.header('Content-Disposition', `attachment; filename="batch_${batchId}_id_cards.pdf"`);
+    res.header('Content-Length', pdfBuffer.length.toString());
+
+    res.send(pdfBuffer);
+  }
+
+  @Post('id-cards/bulk')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'Student') || ability.can(Action.Read, 'User'),
+  )
+  async generateFilteredBulkIdCards(
+    @ActiveBranch() branchId: string,
+    @Res() res: FastifyReply,
+    @Body() body: BulkIdCardDto,
+  ) {
+    const pdfBuffer = await this.idCardService.bulkGenerateIdCards(branchId, {
+      sessionId: body.sessionId,
+      courseId: body.courseId,
+      batchId: body.batchId,
+      studentIds: body.studentIds,
+    });
+
+    res.header('Content-Type', 'application/pdf');
+    res.header('Content-Disposition', 'attachment; filename="bulk_student_id_cards.pdf"');
     res.header('Content-Length', pdfBuffer.length.toString());
 
     res.send(pdfBuffer);

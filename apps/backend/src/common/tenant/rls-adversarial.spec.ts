@@ -618,4 +618,101 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
       }
     }
   });
+
+  it('ADV-16: Sprint 3 InventoryIssuance table honors strict PostgreSQL RLS isolation under nkc_app', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    let createdItemId: string | undefined;
+    let createdIssuanceId: string | undefined;
+
+    try {
+      const result = await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv16-create' },
+        async () => {
+          const staffUser = await prismaService.user.findFirst({
+            where: { branchId: MAIN_BRANCH_ID },
+            select: { id: true },
+          });
+          assert.ok(staffUser, 'Expected seeded staff user in MAIN_BRANCH_ID for RLS test');
+
+          const item = await prismaService.inventoryItem.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              name: `ADV-Workbook-${suffix}`,
+              category: 'STUDY_MATERIAL',
+              sku: `ADV-SKU-${suffix}`,
+              stockQuantity: 25,
+              minStockThreshold: 5,
+              price: 35000,
+              isStudentIssuable: true,
+              isPaidForStudent: true,
+              unit: 'pcs',
+            },
+          });
+
+          const issuance = await prismaService.inventoryIssuance.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              itemId: item.id,
+              issueType: 'INTERNAL_USE',
+              quantity: 2,
+              isPaid: false,
+              unitPrice: 0,
+              totalAmount: 0,
+              issuedById: staffUser.id,
+              recipientNote: 'RLS verification issuance',
+            },
+          });
+
+          return { item, issuance, staffId: staffUser.id };
+        },
+      );
+
+      createdItemId = result.item.id;
+      createdIssuanceId = result.issuance.id;
+
+      // Branch B (NORTH_BRANCH_ID) must NEVER see Branch A's inventory_issuances row
+      const visibleFromNorth = await tenantAls.run(
+        { branchId: NORTH_BRANCH_ID, bypassRls: false, requestId: 'req-adv16-north-read' },
+        async () =>
+          prismaService.inventoryIssuance.findMany({
+            where: { id: createdIssuanceId },
+          }),
+      );
+      assert.strictEqual(visibleFromNorth.length, 0);
+
+      // Cross-branch insert into inventory_issuances targeting NORTH while tenantAls is MAIN triggers RLS 42501
+      await assert.rejects(
+        () =>
+          tenantAls.run(
+            { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv16-hijack' },
+            async () =>
+              prismaService.inventoryIssuance.create({
+                data: {
+                  branchId: NORTH_BRANCH_ID,
+                  itemId: createdItemId!,
+                  issueType: 'INTERNAL_USE',
+                  quantity: 1,
+                  isPaid: false,
+                  unitPrice: 0,
+                  totalAmount: 0,
+                  issuedById: result.staffId,
+                },
+              }),
+          ),
+        /row-level security/i,
+      );
+    } finally {
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv16-cleanup' },
+        async () => {
+          if (createdIssuanceId) {
+            await prismaService.inventoryIssuance.deleteMany({ where: { id: createdIssuanceId } });
+          }
+          if (createdItemId) {
+            await prismaService.inventoryItem.deleteMany({ where: { id: createdItemId } });
+          }
+        },
+      );
+    }
+  });
 });

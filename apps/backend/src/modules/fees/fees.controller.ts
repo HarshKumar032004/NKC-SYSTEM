@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  Patch,
   Post,
   Body,
   Param,
@@ -21,7 +22,12 @@ import { CheckPolicies } from '../../casl/check-policies.decorator';
 import { Action } from '../../casl/action.enum';
 import { REDIS_CLIENT } from '../../redis/redis.module';
 import { Redis } from 'ioredis';
-import { CreateFeeStructureDto, ProcessPaymentDto } from './dto/fees.dto';
+import {
+  AssignFeePlanDto,
+  CreateFeeStructureDto,
+  ProcessPaymentDto,
+  UpdateFeeStructureDto,
+} from './dto/fees.dto';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UUID_V4_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -51,6 +57,22 @@ export class FeesController {
   @CheckPolicies((ability) => ability.can(Action.Create, 'FeeStructure'))
   createFeeStructure(@Body() body: CreateFeeStructureDto, @ActiveBranch() branchId: string) {
     return this.feesService.createFeeStructure(branchId, body);
+  }
+
+  @Patch('structures/:id')
+  @CheckPolicies((ability) => ability.can(Action.Update, 'FeeStructure'))
+  updateFeeStructure(
+    @Param('id') id: string,
+    @Body() body: UpdateFeeStructureDto,
+    @ActiveBranch() branchId: string,
+  ) {
+    return this.feesService.updateFeeStructure(id, branchId, body);
+  }
+
+  @Post('assign-plan')
+  @CheckPolicies((ability) => ability.can(Action.Create, 'FeeInstallment'))
+  assignFeePlan(@Body() body: AssignFeePlanDto, @ActiveBranch() branchId: string) {
+    return this.feesService.assignFeePlan(branchId, body);
   }
 
   @Get()

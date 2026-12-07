@@ -98,8 +98,8 @@ Standard email-submission / token-consumption pages. Call `POST /auth/forgot-pas
 
 ### `/students/[id]`
 
-**Data:** `GET /students/:id` (includes full personal/address/emergency profile, `course`, `session`, primary/secondary `guardians` with email/occupation/isPrimary, enrollments+batch+course+session, documents, enriched `examResults`, grouped `examHistory`, `performanceSummary`, last 20 audit logs) and `GET /students/:id/performance`.  
-**Actions:** View demographic details (including dynamically calculated age) & expandable exam report cards (`ExamsTab` with KPI strip, Recharts trajectory, and PDF downloads); Edit all personal/address/guardian fields, Course, and Academic Session (`PATCH /students/:id`); Transfer Batch modal (`POST /students/:id/transfer-batch`); Change Status modal (`PATCH /students/:id/status`); upload docs to secure R2 via intent/confirm flow; link to `/fees/[studentId]`.
+**Data:** `GET /students/:id` (includes full personal/address/emergency profile, `course`, `session`, primary/secondary `guardians` with email/occupation/isPrimary, enrollments+batch+course+session, documents, enriched `examResults`, grouped `examHistory`, `performanceSummary`, `issuedInventory` synced with fee payment status, last 20 audit logs), `GET /students/:id/performance`, and `GET /students/:id/inventory`.  
+**Actions:** View demographic details & expandable exam report cards (`ExamsTab`); inspect distributed materials & fee charge status (`IssuedItemsTab`); Edit personal/address/guardian fields (`PATCH /students/:id`); Transfer Batch (`POST /students/:id/transfer-batch`); Change Status (`PATCH /students/:id/status`); upload docs to R2; link to `/fees/[studentId]`.
 **Errors:** Malformed IDs are rejected as `400` by the route validation and valid but missing students return `404`; the profile renders separate controlled messages for each.
 **Decimal display:** The frontend formats the Prisma `discountPercent` Decimal representation with the shared lossless decimal formatter before rendering or editing it.
 **Lifecycle & Transfer UI:** Action buttons in the header open modals for Transfer Batch and Change Status with live validation, status badge display in `EnrollmentsTab` (including `TRANSFERRED`), and prompt updates.
@@ -118,7 +118,7 @@ List (filterable by status & `?sessionId=`, showing Batch, Session, and optional
 
 ### `/fees` + `/fees/[studentId]`
 
-Branch-wide ledger & templates filterable by Academic Session (`?sessionId=`); Create Fee Structure validates Course + Academic Session (`{ name, totalAmount, sessionId }`). Per-student: Course/Session hero badges, installment history + payment action.  
+Branch-wide ledger & smart fee templates filterable by Academic Session (`?sessionId=`); Create/Edit Fee Structure (`POST /fees/structures`, `PATCH /fees/structures/:id`) with Tuition/Hostel/Mess/Other paise breakdown, optional Course/Batch scoping, default installments, and Day Scholar vs Hosteler preview. Assign customized plans (`POST /fees/assign-plan`) with Hosteler toggle, percentage discounts, and installment splits; collect partial or full installment payments (`PaymentModal`) including auto-billed `Inventory Charge` items.  
 **Payment must include `Idempotency-Key` header** (UUID) — enforced by controller.
 
 ### `/timetable`
@@ -138,9 +138,10 @@ Salary entered as ₹ (float in form) → multiplied ×100 before POST (backend 
 Generate payroll for a month: `POST /hr/payroll/generate { month, year }`.  
 Adjust + mark paid: `PUT /hr/payroll/:id { bonus, deductions, status }`.
 
-### `/operations/inventory`
+### `/operations/inventory` & `/operations/id-cards`
 
-Inventory (books/uniforms/merch) CRUD, stock IN, material issue to students, room management, batch management (`courseId` + `sessionId` + `?sessionId=` filter), ID card PDF downloads with live Course & Academic Session pass preview.
+- `/operations/inventory` — Catalog CRUD across 11 `InventoryCategory` values (`isStudentIssuable`, `isPaidForStudent`, `unit`), atomic stock replenishment & issuance (`STUDENT_ISSUE`, `INTERNAL_USE`, `RESTOCK`, `ADJUSTMENT`), auto-generated student `FeeInstallment` billing for paid student issues, and unified issuance/ledger history tab.
+- `/operations/id-cards` (nested under `Inventory` in sidebar nav for roles with both permissions) — Single & bulk (`2×2` A4 cut-grid) ID Card Studio filtering by Academic Session, Course, Batch, and selective student checkboxes with live R2 photo preview, branch contact details, and embedded QR verification PDFs.
 
 ### `/branches`, `/staff`, `/maintenance`, `/reports`, `/rooms`, `/batches`
 
@@ -357,31 +358,31 @@ Reads lead data → creates Student (forwarding/validating `courseId` and `sessi
 
 ---
 
-### Fees — `GET /fees/structures` + `POST /fees/structures`
+### Fees — `GET /fees/structures`, `POST /fees/structures`, `PATCH /fees/structures/:id`, `POST /fees/assign-plan`
 
-Get/create non-archived fee structures for branch. `GET` supports `?sessionId=`; `POST` requires `sessionId` (validated in active branch) and trimmed `name`.
+Get/create/update non-archived fee structures with component breakdown (`tuitionAmount`, `hostelAmount`, `messAmount`, `otherAmount`, `defaultInstallments`, `installmentIntervalDays`, optional `courseId`, `batchId`, required `sessionId`). `POST /fees/assign-plan` runs `calculateFeePlan` to assign custom Hosteler/Day Scholar + percentage-discounted installments (`1..12` tranches, with `replaceUnpaid` support when `amountPaid === 0`).
 
 ### Fees — `GET /fees`
 
-Branch fee ledger: students (with `course` and `session`) + their installments. Supports `?sessionId=`. Limit 100, ordered by `createdAt desc`.
+Branch fee ledger: students (with `course`, `session`, `isHosteler`, `discountPercent`) + installments with dynamically resolved `OVERDUE` status. Supports `?sessionId=`.
 
 ### Fees — `GET /fees/student/:studentId`
 
-Student ledger with `course`, `session`, `feeInstallments` (+ feeStructure), and `paymentTransactions` (+ receipt).
+Student ledger with `summary` totals, `course`, `session`, itemized `feeInstallments` (including `chargeType`, `discountAmount`, component breakdown, `inventoryIssuance` link, dynamic `OVERDUE` status), and `paymentTransactions` (+ receipt).
 
 ### Fees — `POST /fees/student/:studentId/installments/:installmentId/pay`
 
 **Required header:** `Idempotency-Key: <UUIDv4>`  
 **Request:** `{ amount: number (paise), paymentMethod, referenceNumber? }`  
-**Idempotency:**
+**Idempotency & Validation:**
 
 1. `GET idempotency:payment:<branchId>:<studentId>:<installmentId>:<key>` — if `'PROCESSING'` → 400; if cached JSON has mismatched SHA-256 payload hash → 409; if matching → return cached response immediately
 2. `SET idempotency:payment:<branchId>:<studentId>:<installmentId>:<key> 'PROCESSING' EX 60 NX`  
    **Transaction (Serializable isolation, 3 retries on P2034/P2002):**
 3. Fetch installment — must belong to student + branch
-4. `amount` must exactly equal `amountDue - amountPaid` — mismatch → security alert email + 400
+4. Allows partial or full payment: `0 < amount <= (amountDue - amountPaid)`; exceeding remaining due fires a security alert email + 400 error
 5. Create `PaymentTransaction` (status: SUCCESS)
-6. Update installment: `amountPaid += amount`; status → PAID or PARTIALLY_PAID
+6. Update installment: `amountPaid += amount`; status → `PAID` (when `amountPaid >= amountDue`) or `PARTIALLY_PAID`
 7. Receipt number: Redis incr `seq:receipt:<branchId>:<year>` → `REC/<CODE>/<YEAR>/<SEQ4>`
 8. Create `Receipt` DB record
 9. Create `AuditLog`
@@ -549,15 +550,21 @@ Requires active branch (`@ActiveBranch()`). `GET` supports `?sessionId=` filter 
 
 ### Operations — Inventory
 
-`GET /operations/inventory` — items with stock.  
-`POST /operations/inventory` — add item.  
-`POST /operations/inventory/stock` — `{ itemId, quantity, remarks? }` → stock IN transaction.  
-`POST /operations/inventory/issue` — `{ studentId, itemId, quantity, remarks? }` → stock OUT + creates MaterialIssue.
+`GET /operations/inventory` — filterable items (`?category=`, `?issuableOnly=true`, `?lowStockOnly=true`, `?search=`).  
+`GET /operations/inventory/issuances` — issuance/restock audit trail (`?issueType=`, `?studentId=`, `?itemId=`) with live `feeInstallment` status.  
+`POST /operations/inventory` — create item (`isStudentIssuable`, `isPaidForStudent`, `unit`, `price` paise).  
+`PATCH /operations/inventory/:id` — update item metadata and student billing settings.  
+`POST /operations/inventory/:id/issue` — atomic `STUDENT_ISSUE` / `INTERNAL_USE` / `RESTOCK` / `ADJUSTMENT`; paid student issuances create a linked `INVENTORY_ITEM` `FeeInstallment` in the same transaction.  
+`POST /operations/inventory/:id/restock` — restock units with `InventoryIssuance` + `StockTransaction`.  
+`POST /operations/inventory/stock` & `POST /operations/inventory/issue` — backward-compatible legacy endpoints.  
+`GET /students/:id/inventory` — student-specific issued inventory ledger with live fee status.
 
 ### Operations — ID Cards
 
-`GET /operations/id-cards/student/:studentId` — PDFKit single card (includes Course, Batch, and Academic Session) → streamed as `application/pdf`.  
-`GET /operations/id-cards/batch/:batchId` — PDFKit multi-page PDF for active non-deleted batch students (includes Course, Batch, and Academic Session) → streamed.
+`GET /operations/id-cards/eligible` — preview active students matching `?sessionId=`, `?courseId=`, `?batchId=` with signed R2 photo readiness.  
+`GET /operations/id-cards/student/:studentId` — PDFKit single executive card with R2 photo (fallback initials monogram), Branch contact header, Course/Batch/Session/Blood Group/Emergency/Address, Valid Thru, and `qrcode` PNG verification → streamed as `application/pdf`.  
+`GET /operations/id-cards/batch/:batchId` — backward-compatible batch bulk PDF (`2×2` A4 cut-grid).  
+`POST /operations/id-cards/bulk` — `{ sessionId?, courseId?, batchId?, studentIds? }` multi-filter `2×2` A4 cut-grid bulk PDF.
 
 ---
 
@@ -662,25 +669,16 @@ Queues a BullMQ `data-export` job. Requests are validated via `ZodValidationPipe
 
 ## Part 3 — Core Business Logic
 
-### Fee Installment Calculation (at enrolment)
+### Fee Installment Calculation (`fee-calculator.util.ts`)
 
-```
-discountedAmount = max(0, totalAmount - floor(totalAmount × discountPercent / 100))
-
-LUMP_SUM:
-  1 installment, amountDue = discountedAmount, dueDate = today + 15 days
-
-INSTALLMENT:
-  installment 1: amountDue = floor(discountedAmount / 2), dueDate = today + 1 month
-  installment 2: amountDue = discountedAmount - floor(discountedAmount / 2), dueDate = today + 4 months
-```
-
-All amounts in paise. Branch `hostelFee`/`messFee` are informational only — not automatically included.
+1. Tuition + Other apply to all students; Hostel & Mess apply ONLY when `isHosteler: true`.
+2. `discountAmount = Math.round(grossTotal × discountPercent / 100)`, `netTotal = grossTotal - discountAmount` (percentage-only `0..100%`).
+3. Splits evenly across `1..12` due-dated installments (`intervalDays` spacing) with final-tranche remainder absorption so exact sums hold (`baseAmount - discountAmount === amountDue`). Unpaid structures without Sprint 3 boarding components continue falling back safely to `ensureBoardingInstallments` (`Branch.hostelFee`/`messFee`). All amounts in integer paise.
 
 ### Payment Validation
 
-- Amount must **exactly equal** `installment.amountDue - installment.amountPaid`.
-- Partial payments trigger a security alert email + 400 error.
+- Accepts `0 < amount <= (installment.amountDue - installment.amountPaid)` (partial payments → `PARTIALLY_PAID`; full balance → `PAID`).
+- Overpayments (`amount > remainingDue`) trigger a security alert email + 400 error.
 - Uses `Prisma.TransactionIsolationLevel.Serializable` with 3 retries on `P2034` (serialization failure) or `P2002` (unique violation).
 
 ### Enrollment Number Generation
