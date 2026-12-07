@@ -27,6 +27,107 @@ const ALL_STAFF = new Set<string>(PORTAL_STAFF_ROLES);
 const ADMIN_ROLES = new Set<string>([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN]);
 const SUPER_ADMIN_ONLY = new Set<string>([ROLES.SUPER_ADMIN]);
 
+export type SidebarNavGroupLabel =
+  | 'Overview'
+  | 'Academics'
+  | 'Finance'
+  | 'Operations'
+  | 'Human Resources'
+  | 'System';
+
+export type SidebarIconKey =
+  | 'dashboard'
+  | 'reports'
+  | 'admissions'
+  | 'students'
+  | 'attendance'
+  | 'exams'
+  | 'batches'
+  | 'sessions'
+  | 'fees'
+  | 'payroll'
+  | 'timetable'
+  | 'rooms'
+  | 'inventory'
+  | 'id-cards'
+  | 'branches'
+  | 'staff'
+  | 'employees'
+  | 'hr'
+  | 'maintenance'
+  | 'settings';
+
+export interface SidebarModuleSpec {
+  id: string;
+  name: string;
+  group: SidebarNavGroupLabel;
+  href: string;
+  iconKey: SidebarIconKey;
+  parentId?: string;
+  onlyWhenCannotAccess?: string;
+}
+
+/**
+ * Single canonical source of truth for Sidebar sections and navigation ordering.
+ * Used identically by DashboardLayout, CommandPalette, and /staff Role Access Preview.
+ */
+export const SIDEBAR_MODULE_SPECS: readonly SidebarModuleSpec[] = [
+  // Overview
+  { id: 'dashboard', name: 'Dashboard', group: 'Overview', href: '/', iconKey: 'dashboard' },
+  { id: 'reports', name: 'Reports', group: 'Overview', href: '/reports', iconKey: 'reports' },
+
+  // Academics
+  { id: 'admissions', name: 'Admissions', group: 'Academics', href: '/admissions', iconKey: 'admissions' },
+  { id: 'students', name: 'Students', group: 'Academics', href: '/students', iconKey: 'students' },
+  { id: 'attendance', name: 'Attendance', group: 'Academics', href: '/attendance', iconKey: 'attendance' },
+  { id: 'exams', name: 'Exams', group: 'Academics', href: '/exams', iconKey: 'exams' },
+  { id: 'batches', name: 'Batches', group: 'Academics', href: '/batches', iconKey: 'batches' },
+  { id: 'sessions', name: 'Academic Sessions', group: 'Academics', href: '/sessions', iconKey: 'sessions' },
+
+  // Finance
+  { id: 'fees', name: 'Fees & Payments', group: 'Finance', href: '/fees', iconKey: 'fees' },
+  {
+    id: 'payroll-runs',
+    name: 'Payroll Runs',
+    group: 'Finance',
+    href: '/hr/payroll',
+    iconKey: 'payroll',
+    onlyWhenCannotAccess: '/hr',
+  },
+
+  // Operations
+  { id: 'timetable', name: 'Timetable', group: 'Operations', href: '/timetable', iconKey: 'timetable' },
+  { id: 'rooms', name: 'Rooms', group: 'Operations', href: '/rooms', iconKey: 'rooms' },
+  { id: 'inventory', name: 'Inventory', group: 'Operations', href: '/operations/inventory', iconKey: 'inventory' },
+  {
+    id: 'id-cards',
+    name: 'ID Cards',
+    group: 'Operations',
+    href: '/operations/id-cards',
+    iconKey: 'id-cards',
+    parentId: 'inventory',
+  },
+  { id: 'branches', name: 'Branches', group: 'Operations', href: '/branches', iconKey: 'branches' },
+
+  // Human Resources
+  { id: 'staff', name: 'Staff & Access', group: 'Human Resources', href: '/staff', iconKey: 'staff' },
+  { id: 'employees', name: 'Employees', group: 'Human Resources', href: '/employees', iconKey: 'employees' },
+  { id: 'hr', name: 'HR & Payroll', group: 'Human Resources', href: '/hr', iconKey: 'hr' },
+  { id: 'maintenance', name: 'Maintenance', group: 'Human Resources', href: '/maintenance', iconKey: 'maintenance' },
+
+  // System
+  { id: 'settings', name: 'Settings', group: 'System', href: '/settings', iconKey: 'settings' },
+];
+
+export const SIDEBAR_GROUP_ORDER: readonly SidebarNavGroupLabel[] = [
+  'Overview',
+  'Academics',
+  'Finance',
+  'Operations',
+  'Human Resources',
+  'System',
+];
+
 interface RouteRule {
   pattern: string;
   exact?: boolean;
@@ -92,17 +193,21 @@ export function canAccessRoute(role: string | undefined | null, pathname: string
     return false;
   }
 
+  // SUPER_ADMIN unconditionally bypasses all route restrictions across the portal
+  if (role === ROLES.SUPER_ADMIN) {
+    return true;
+  }
+
   const normalized = pathname.split('?')[0].replace(/\/+$/, '') || '/';
 
   // Employee edit route (/employees/:id/edit) requires admin privileges
   if (/^\/employees\/[^/]+\/edit$/.test(normalized)) {
-    return role === ROLES.SUPER_ADMIN || role === ROLES.BRANCH_ADMIN;
+    return role === ROLES.BRANCH_ADMIN;
   }
 
   // Student edit route (/students/:id/edit) requires update permission (not read-only teacher/accountant)
   if (/^\/students\/[^/]+\/edit$/.test(normalized)) {
     return (
-      role === ROLES.SUPER_ADMIN ||
       role === ROLES.BRANCH_ADMIN ||
       role === ROLES.COUNSELOR ||
       role === ROLES.RECEPTIONIST ||
@@ -123,8 +228,123 @@ export function canAccessRoute(role: string | undefined | null, pathname: string
     }
   }
 
-  // Fail-closed for any unknown protected route unless SUPER_ADMIN
-  return role === ROLES.SUPER_ADMIN;
+  // Fail-closed for any unknown protected route for non-SUPER_ADMIN roles
+  return false;
+}
+
+export interface SidebarTreeItem extends SidebarModuleSpec {
+  children: SidebarModuleSpec[];
+}
+
+export interface SidebarTreeGroup {
+  label: SidebarNavGroupLabel;
+  items: SidebarTreeItem[];
+}
+
+/**
+ * Computes the hierarchical Sidebar navigation groups visible for a given role.
+ */
+export function getVisibleSidebarGroups(role: string | undefined | null): SidebarTreeGroup[] {
+  const byParent = new Map<string, SidebarModuleSpec[]>();
+  const topLevel: SidebarModuleSpec[] = [];
+
+  for (const spec of SIDEBAR_MODULE_SPECS) {
+    if (spec.parentId) {
+      const existing = byParent.get(spec.parentId) ?? [];
+      existing.push(spec);
+      byParent.set(spec.parentId, existing);
+    } else {
+      topLevel.push(spec);
+    }
+  }
+
+  const groupItems = new Map<SidebarNavGroupLabel, SidebarTreeItem[]>(
+    SIDEBAR_GROUP_ORDER.map((label) => [label, []]),
+  );
+
+  for (const spec of topLevel) {
+    if (spec.onlyWhenCannotAccess && canAccessRoute(role, spec.onlyWhenCannotAccess)) {
+      continue;
+    }
+    const rawChildren = byParent.get(spec.id) ?? [];
+    const visibleChildren = rawChildren.filter((child) => canAccessRoute(role, child.href));
+    const canAccessSelf = canAccessRoute(role, spec.href);
+
+    const bucket = groupItems.get(spec.group);
+    if (!bucket) continue;
+
+    if (canAccessSelf) {
+      bucket.push({ ...spec, children: visibleChildren });
+    } else if (visibleChildren.length > 0) {
+      for (const child of visibleChildren) {
+        bucket.push({ ...child, children: [] });
+      }
+    }
+  }
+
+  return SIDEBAR_GROUP_ORDER.map((label) => ({
+    label,
+    items: groupItems.get(label) ?? [],
+  })).filter((g) => g.items.length > 0);
+}
+
+export interface RoleSidebarAccessSummary {
+  role: string;
+  displayName: string;
+  isGlobalAdmin: boolean;
+  branchScopeNote: string;
+  allowedSections: Array<{ id: string; name: string; group: SidebarNavGroupLabel }>;
+  restrictedSections: Array<{ id: string; name: string; group: SidebarNavGroupLabel }>;
+}
+
+/**
+ * Computes human-readable Sidebar display names (with zero URL path strings)
+ * accessible and hidden for a given portal role, derived directly from the canonical Sidebar RBAC matrix.
+ */
+export function getRoleSidebarAccess(role: string): RoleSidebarAccessSummary {
+  const displayName = getRoleDisplayName(role);
+  const isGlobalAdmin = role === ROLES.SUPER_ADMIN;
+
+  const visibleGroups = getVisibleSidebarGroups(role);
+  const allowedIds = new Set<string>();
+  const allowedSections: Array<{ id: string; name: string; group: SidebarNavGroupLabel }> = [];
+
+  for (const group of visibleGroups) {
+    for (const item of group.items) {
+      if (!allowedIds.has(item.id)) {
+        allowedIds.add(item.id);
+        allowedSections.push({ id: item.id, name: item.name, group: group.label });
+      }
+      for (const child of item.children) {
+        if (!allowedIds.has(child.id)) {
+          allowedIds.add(child.id);
+          allowedSections.push({ id: child.id, name: child.name, group: group.label });
+        }
+      }
+    }
+  }
+
+  const restrictedSections: Array<{ id: string; name: string; group: SidebarNavGroupLabel }> = [];
+  for (const spec of SIDEBAR_MODULE_SPECS) {
+    // Skip conditional fallback alias ('Payroll Runs' when HR & Payroll already covers payroll)
+    if (spec.onlyWhenCannotAccess && canAccessRoute(role, spec.onlyWhenCannotAccess)) {
+      continue;
+    }
+    if (!allowedIds.has(spec.id)) {
+      restrictedSections.push({ id: spec.id, name: spec.name, group: spec.group });
+    }
+  }
+
+  return {
+    role,
+    displayName,
+    isGlobalAdmin,
+    branchScopeNote: isGlobalAdmin
+      ? 'Full multi-branch access — can view, create, and switch across all institute branches.'
+      : 'Restricted to the selected branch only — cannot view or switch to other branches.',
+    allowedSections,
+    restrictedSections,
+  };
 }
 
 const ROLE_DISPLAY_NAMES = new Map<string, string>([

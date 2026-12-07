@@ -9,34 +9,17 @@ import { toast } from 'sonner';
 import { useAuthStore } from '@/store/auth-store';
 import type { UserProfile } from '@/store/auth-store';
 import { apiClient } from '@/lib/api/client';
-import { canAccessRoute, getDefaultRouteForRole, isStudentRole } from '@/lib/rbac';
+import { canAccessRoute, getDefaultRouteForRole, getVisibleSidebarGroups, isStudentRole } from '@/lib/rbac';
+import { getSidebarIcon } from '@/lib/sidebar-icons';
 import { initializeSessionGuard } from '@/lib/session-guard';
 import { RouteProgress, startRouteProgress } from '@/components/ui/route-progress';
 import { cn } from '@/lib/utils';
 
 import {
-  Building2,
-  Calendar,
-  CalendarCheck,
-  CalendarRange,
   ChevronDown,
-  ClipboardList,
-  CreditCard,
-  DoorOpen,
-  GraduationCap,
-  IdCard,
-  Layers,
-  LayoutDashboard,
   Loader2,
   MapPin,
-  Package,
   Search,
-  Settings,
-  TrendingUp,
-  UserCheck,
-  UserPlus,
-  Users,
-  Wrench,
   type LucideIcon,
 } from 'lucide-react';
 import {
@@ -84,7 +67,6 @@ interface NavItem {
   name: string;
   href: string;
   icon: LucideIcon;
-  onlyWhenCannotAccess?: string;
   children?: readonly NavItem[];
 }
 
@@ -92,62 +74,6 @@ interface NavGroup {
   label: string;
   items: NavItem[];
 }
-
-// ── Navigation groups ──────────────────────────────────────────────────────
-const NAV_GROUPS: readonly NavGroup[] = [
-  {
-    label: 'Overview',
-    items: [
-      { name: 'Dashboard', href: '/', icon: LayoutDashboard },
-      { name: 'Reports', href: '/reports', icon: TrendingUp },
-    ],
-  },
-  {
-    label: 'Academics',
-    items: [
-      { name: 'Admissions', href: '/admissions', icon: UserPlus },
-      { name: 'Students', href: '/students', icon: GraduationCap },
-      { name: 'Attendance', href: '/attendance', icon: CalendarCheck },
-      { name: 'Exams', href: '/exams', icon: ClipboardList },
-      { name: 'Batches', href: '/batches', icon: Layers },
-      { name: 'Academic Sessions', href: '/sessions', icon: CalendarRange },
-    ],
-  },
-  {
-    label: 'Finance',
-    items: [
-      { name: 'Fees & Payments', href: '/fees', icon: CreditCard },
-      { name: 'Payroll Runs', href: '/hr/payroll', icon: UserCheck, onlyWhenCannotAccess: '/hr' },
-    ],
-  },
-  {
-    label: 'Operations',
-    items: [
-      { name: 'Timetable', href: '/timetable', icon: Calendar },
-      { name: 'Rooms', href: '/rooms', icon: DoorOpen },
-      {
-        name: 'Inventory',
-        href: '/operations/inventory',
-        icon: Package,
-        children: [{ name: 'ID Cards', href: '/operations/id-cards', icon: IdCard }],
-      },
-      { name: 'Branches', href: '/branches', icon: Building2 },
-    ],
-  },
-  {
-    label: 'Human Resources',
-    items: [
-      { name: 'Staff & Access', href: '/staff', icon: Users },
-      { name: 'Employees', href: '/employees', icon: IdCard },
-      { name: 'HR & Payroll', href: '/hr', icon: UserCheck },
-      { name: 'Maintenance', href: '/maintenance', icon: Wrench },
-    ],
-  },
-  {
-    label: 'System',
-    items: [{ name: 'Settings', href: '/settings', icon: Settings }],
-  },
-];
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -338,33 +264,20 @@ export default function DashboardLayout({
     }
   }, [user?.role, pathname, defaultHref, router, clearAuth]);
 
-  const visibleNavGroups = useMemo(() => {
-    return NAV_GROUPS.map((group) => {
-      const items = group.items
-        .map((item): NavItem | null => {
-          if (item.onlyWhenCannotAccess && canAccessRoute(user?.role, item.onlyWhenCannotAccess)) {
-            return null;
-          }
-          const visibleChildren = (item.children ?? []).filter((child) =>
-            canAccessRoute(user?.role, child.href),
-          );
-          const canAccessSelf = canAccessRoute(user?.role, item.href);
-
-          if (canAccessSelf) {
-            return {
-              ...item,
-              children: visibleChildren,
-            };
-          }
-          if (visibleChildren.length > 0) {
-            return visibleChildren[0];
-          }
-          return null;
-        })
-        .filter((item): item is NavItem => item !== null);
-
-      return { ...group, items };
-    }).filter((group) => group.items.length > 0);
+  const visibleNavGroups: NavGroup[] = useMemo(() => {
+    return getVisibleSidebarGroups(user?.role).map((group) => ({
+      label: group.label,
+      items: group.items.map((item) => ({
+        name: item.name,
+        href: item.href,
+        icon: getSidebarIcon(item.iconKey),
+        children: item.children.map((child) => ({
+          name: child.name,
+          href: child.href,
+          icon: getSidebarIcon(child.iconKey),
+        })),
+      })),
+    }));
   }, [user?.role]);
 
   const handleBranchChange = (branchId: string) => {

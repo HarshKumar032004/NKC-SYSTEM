@@ -46,7 +46,7 @@ Standard email-submission / token-consumption pages. Call `POST /auth/forgot-pas
 
 ### `(dashboard)/layout.tsx` & `layout-client.tsx` — Sidebar Shell
 
-**Branch switcher & Role Shell:** `GET /branches` via React Query (`staleTime: 5m`, enabled only for `SUPER_ADMIN`); non-`SUPER_ADMIN` staff see a locked read-only branch pill (`user.branchName`). Navigation groups, Command Palette (`⌘K`) items, and fail-closed client/middleware route guards follow `lib/rbac.ts` (`canAccessRoute`, `getDefaultRouteForRole`, excluding `STUDENT`). Changing branch for `SUPER_ADMIN` calls `setBranchId()` → React Query clears and refetches branch-scoped queries. Includes `<RouteProgress />` (with `startRouteProgress()` triggered on `<a>` clicks, `popstate`, and programmatic `router.push` calls), App Router `loading.tsx` skeletons across dashboard routes, and `<AccountMenu />` with a `Signing out…` transition state calling `POST /auth/logout` once cleanly.  
+**Branch switcher & Role Shell:** `GET /branches` via React Query (`staleTime: 5m`, enabled only for `SUPER_ADMIN`); non-`SUPER_ADMIN` staff see a locked read-only branch pill (`user.branchName`). Navigation groups (`SIDEBAR_MODULE_SPECS`, `getVisibleSidebarGroups`), Command Palette (`⌘K`) items, and fail-closed client/middleware route guards follow `lib/rbac.ts` (`canAccessRoute` granting unconditional full portal access to `SUPER_ADMIN`, `getDefaultRouteForRole`, excluding `STUDENT`). Changing branch for `SUPER_ADMIN` calls `setBranchId()` → React Query clears and refetches branch-scoped queries. Includes `<RouteProgress />` (with `startRouteProgress()` triggered on `<a>` clicks, `popstate`, and programmatic `router.push` calls), App Router `loading.tsx` skeletons across dashboard routes, and `<AccountMenu />` with a `Signing out…` transition state calling `POST /auth/logout` once cleanly.  
 **Sidebar nav groups:** Overview (Dashboard, Reports) / Academics (Admissions, Students, Attendance, Exams, Batches, Academic Sessions) / Finance (Fees, Payroll Runs for Accountants) / Operations (Timetable, Rooms, Inventory + ID Cards child, Branches) / Human Resources (Staff & Access, Employees, HR & Payroll, Maintenance) / System (Settings).  
 **Logout:** `POST /auth/logout` → clear Zustand → `window.location.href = '/login'`.
 
@@ -142,6 +142,7 @@ Weekly grid with Academic Session filter toolbar (`?sessionId=`, defaulted to `c
 
 ### `/branches`, `/staff`, `/maintenance`, `/reports`, `/rooms`, `/batches`
 
+- `/staff` — Provision and edit staff accounts with `RoleSidebarAccessPreview` inside Create & Edit modals plus a collapsible `Role Permissions Overview` matrix backed by `getRoleSidebarAccess` in `lib/rbac.ts` (human-readable Sidebar names only, excluding `STUDENT`).
 - `/rooms` — Manage classrooms, labs, halls & facilities (`roomType`, `floor`, `building`, facility presets/tags, `description`, `isActive` scheduling status, filter by room type).
 - `/batches` — Course & Academic Session filtering/modals with automatic start/end date sync from the selected `AcademicSession`.
 - `/maintenance` — Rich repair & operating expense ledger (`18` categories, priority, work status, vendor/invoice fields, optional room metadata, `UNPAID`/`PARTIAL`/`PAID` tracking, and `Mark Paid` modal) synced directly to `ReportsService.getDashboardKpis`.

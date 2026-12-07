@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { SettingsService } from './settings.service';
+import { SettingsController } from './settings.controller';
 import { sanitizeAuditPayload, classifyHttpAuditEvent } from '../audit/audit.sanitizer';
 import { AuditService } from '../audit/audit.service';
 import { tenantAls } from '../../common/tenant/tenant.context';
@@ -81,6 +82,27 @@ describe('SettingsService & AuditService Sprint 4 RBAC & Security', () => {
     );
     assert.equal(updated.displayName, 'NKC Excellence Academy');
     assert.equal(updated.defaultGracePeriodDays, 10);
+
+    // SettingsController allows SUPER_ADMIN to GET and PATCH without failing empty @CheckPolicies,
+    // while strictly rejecting STUDENT accounts.
+    const controller = new SettingsController(service);
+    const superAdminView = await controller.getInstituteSettings('b1', {
+      id: 'sa-1',
+      role: 'SUPER_ADMIN',
+    });
+    assert.equal(superAdminView.displayName, 'NKC Excellence Academy');
+
+    const superAdminUpdated = await controller.updateInstituteSettings(
+      'b1',
+      { tagline: 'Multi-Branch Excellence' },
+      { id: 'sa-1', role: 'SUPER_ADMIN' },
+    );
+    assert.equal(superAdminUpdated.tagline, 'Multi-Branch Excellence');
+
+    await assert.rejects(
+      () => controller.getInstituteSettings('b1', { id: 'stu-1', role: 'STUDENT' }),
+      ForbiddenException,
+    );
   });
 
   it('recursively strips sensitive credentials before persisting AuditLog payloads', () => {

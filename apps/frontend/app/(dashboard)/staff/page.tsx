@@ -25,6 +25,10 @@ import { toast } from 'sonner';
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { getRoleDisplayName, isStudentRole } from '@/lib/rbac';
+import {
+  RolePermissionsOverviewPanel,
+  RoleSidebarAccessPreview,
+} from '@/components/staff/role-access-preview';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge, StatusBadge } from '@/components/ui/badge';
@@ -140,6 +144,7 @@ export default function StaffPage() {
   const [roleFilter, setRoleFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
   const [allBranchesView, setAllBranchesView] = useState(false);
+  const [showRoleOverview, setShowRoleOverview] = useState(false);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -469,6 +474,42 @@ export default function StaffPage() {
     branches.find((b) => b.id === activeBranchId)?.name ??
     (activeBranchId ? `Branch ${activeBranchId.slice(0, 8)}…` : 'Assigned branch');
 
+  const selectedCreateRoleName = useMemo(
+    () => roles.find((r) => r.id === formData.roleId)?.name ?? null,
+    [formData.roleId, roles],
+  );
+
+  const selectedCreateBranchName = useMemo(
+    () =>
+      isCallerSuperAdmin
+        ? (activeBranches.find((b) => b.id === formData.branchId)?.name ?? null)
+        : assignedBranchLabel,
+    [activeBranches, assignedBranchLabel, formData.branchId, isCallerSuperAdmin],
+  );
+
+  const selectedEditRoleName = useMemo(
+    () => roles.find((r) => r.id === editData.roleId)?.name ?? editingUser?.role?.name ?? null,
+    [editData.roleId, editingUser?.role?.name, roles],
+  );
+
+  const selectedEditBranchName = useMemo(
+    () =>
+      isCallerSuperAdmin && editingUser?.id !== currentUser?.id
+        ? (activeBranches.find((b) => b.id === editData.branchId)?.name ??
+          editingUser?.branch?.name ??
+          null)
+        : (editingUser?.branch?.name ?? assignedBranchLabel),
+    [
+      activeBranches,
+      assignedBranchLabel,
+      currentUser?.id,
+      editData.branchId,
+      editingUser?.branch?.name,
+      editingUser?.id,
+      isCallerSuperAdmin,
+    ],
+  );
+
   const editingIsSelf = editingUser?.id === currentUser?.id;
 
   return (
@@ -477,6 +518,17 @@ export default function StaffPage() {
         title="Staff & Access Control"
         description="Provision institute staff credentials, assign branch placement, and enforce role-based access."
       >
+        <Button
+          type="button"
+          variant={showRoleOverview ? 'secondary' : 'outline'}
+          size="sm"
+          aria-expanded={showRoleOverview}
+          onClick={() => setShowRoleOverview((prev) => !prev)}
+        >
+          <Shield className="h-4 w-4" aria-hidden="true" />
+          {showRoleOverview ? 'Hide Role Overview' : 'Role Permissions Overview'}
+        </Button>
+
         <Dialog
           open={isOpen}
           onOpenChange={(open) => {
@@ -658,6 +710,11 @@ export default function StaffPage() {
                 </div>
               </div>
 
+              <RoleSidebarAccessPreview
+                roleName={selectedCreateRoleName}
+                branchName={selectedCreateBranchName}
+              />
+
               <div className="space-y-2">
                 <Label htmlFor="staff-password">
                   Temporary Password <span className="text-destructive">*</span>
@@ -729,6 +786,8 @@ export default function StaffPage() {
         </Card>
       ) : (
         <>
+          {showRoleOverview ? <RolePermissionsOverviewPanel /> : null}
+
           {/* Summary KPI Strip */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Card>
@@ -1048,7 +1107,7 @@ export default function StaffPage() {
           }
         }}
       >
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Edit Staff Member</DialogTitle>
             <DialogDescription>
@@ -1192,6 +1251,11 @@ export default function StaffPage() {
                 )}
               </div>
             </div>
+
+            <RoleSidebarAccessPreview
+              roleName={selectedEditRoleName}
+              branchName={selectedEditBranchName}
+            />
 
             <DialogFooter className="border-t border-border pt-4">
               <Button

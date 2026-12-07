@@ -3,28 +3,12 @@
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import {
-  Activity,
   Bell,
-  Building,
-  Calendar,
-  CalendarCheck,
-  CalendarRange,
-  ClipboardList,
-  CreditCard,
-  DoorOpen,
   FileText,
-  GraduationCap,
   IdCard,
-  IndianRupee,
-  Layers,
-  LayoutDashboard,
   Moon,
-  Package,
-  Settings,
   Sun,
   User,
-  UserCheck,
-  Users,
   Wrench,
   type LucideIcon,
 } from 'lucide-react';
@@ -41,7 +25,8 @@ import {
 } from '@/components/ui/command';
 import { startRouteProgress } from '@/components/ui/route-progress';
 import { useTheme } from '@/components/theme/theme-provider';
-import { canAccessRoute } from '@/lib/rbac';
+import { canAccessRoute, SIDEBAR_MODULE_SPECS } from '@/lib/rbac';
+import { getSidebarIcon } from '@/lib/sidebar-icons';
 import { useAuthStore } from '@/store/auth-store';
 
 interface PaletteRouteItem {
@@ -51,26 +36,11 @@ interface PaletteRouteItem {
 }
 
 const NAVIGATION_ITEMS: readonly PaletteRouteItem[] = [
-  { label: 'Dashboard', href: '/', icon: LayoutDashboard },
-  { label: 'Reports', href: '/reports', icon: Activity },
-  { label: 'Admissions', href: '/admissions', icon: GraduationCap },
-  { label: 'Students', href: '/students', icon: Users },
-  { label: 'Attendance', href: '/attendance', icon: CalendarCheck },
-  { label: 'Exams', href: '/exams', icon: ClipboardList },
-  { label: 'Batches', href: '/batches', icon: Layers },
-  { label: 'Academic Sessions', href: '/sessions', icon: CalendarRange },
-  { label: 'Fees & Payments', href: '/fees', icon: IndianRupee },
-  { label: 'Timetable', href: '/timetable', icon: Calendar },
-  { label: 'Rooms', href: '/rooms', icon: DoorOpen },
-  { label: 'Inventory', href: '/operations/inventory', icon: Package },
-  { label: 'ID Cards', href: '/operations/id-cards', icon: IdCard },
-  { label: 'Branches', href: '/branches', icon: Building },
-  { label: 'Staff & Access', href: '/staff', icon: Users },
-  { label: 'Employees Directory', href: '/employees', icon: IdCard },
-  { label: 'HR & Payroll', href: '/hr', icon: UserCheck },
-  { label: 'Payroll Runs', href: '/hr/payroll', icon: CreditCard },
-  { label: 'Maintenance', href: '/maintenance', icon: Wrench },
-  { label: 'Settings', href: '/settings', icon: Settings },
+  ...SIDEBAR_MODULE_SPECS.map((spec) => ({
+    label: spec.name,
+    href: spec.href,
+    icon: getSidebarIcon(spec.iconKey),
+  })),
   { label: 'Notification Templates', href: '/settings/notifications', icon: Bell },
 ];
 
@@ -151,7 +121,10 @@ export function CommandPalette() {
           {visibleQuickActions.map((item) => {
             const Icon = item.icon;
             return (
-              <CommandItem key={`${item.href}-${item.label}`} onSelect={() => navigateTo(item.href)}>
+              <CommandItem
+                key={`${item.href}-${item.label}`}
+                onSelect={() => navigateTo(item.href)}
+              >
                 <Icon aria-hidden="true" />
                 <span>{item.label}</span>
               </CommandItem>
