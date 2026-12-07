@@ -58,8 +58,13 @@ import { cn } from '@/lib/utils';
 
 interface RankedStudent {
   id?: string;
+  enrollmentNumber?: string;
   name: string;
   total: number;
+  maxMarks?: number;
+  percentage?: number;
+  grade?: string;
+  passed?: boolean;
 }
 
 interface RankingsResponse {
@@ -489,10 +494,15 @@ export default function ExamResultsPage() {
                       students.map((s, idx) => {
                         const rank = idx + 1;
                         const pct =
-                          analytics.maxMarks > 0
-                            ? Math.round((s.total / analytics.maxMarks) * 100)
-                            : 0;
-                        const isPassed = s.total >= analytics.passingTotal;
+                          typeof s.percentage === 'number'
+                            ? Math.round(s.percentage)
+                            : analytics.maxMarks > 0
+                              ? Math.round((s.total / analytics.maxMarks) * 100)
+                              : 0;
+                        const isPassed =
+                          typeof s.passed === 'boolean'
+                            ? s.passed
+                            : s.total >= analytics.passingTotal;
                         const isTopThree = rank <= 3;
 
                         return (
@@ -514,7 +524,21 @@ export default function ExamResultsPage() {
                               </span>
                             </TableCell>
                             <TableCell className="font-medium text-foreground">
-                              {s.name}
+                              {s.id ? (
+                                <Link
+                                  href={`/students/${s.id}`}
+                                  className="underline-offset-4 hover:text-primary hover:underline"
+                                >
+                                  {s.name}
+                                </Link>
+                              ) : (
+                                s.name
+                              )}
+                              {s.enrollmentNumber && (
+                                <span className="numeric block text-[11px] font-normal text-muted-foreground">
+                                  {s.enrollmentNumber}
+                                </span>
+                              )}
                             </TableCell>
                             <TableCell className="numeric text-right font-semibold text-foreground">
                               {s.total}

@@ -69,6 +69,7 @@ const formSchema = z.object({
   sessionId: z.string().uuid('Academic session is required'),
   examDate: z.string().min(1, 'Exam date is required'),
   invigilatorId: z.string().optional(),
+  roomId: z.string().optional(),
   subjects: z.array(subjectSchema).min(1, 'At least one subject is required'),
 });
 
@@ -90,6 +91,16 @@ interface BatchOption {
 interface TeacherOption {
   id: string;
   name?: string | null;
+}
+
+interface RoomOption {
+  id: string;
+  name: string;
+  capacity: number;
+  roomType?: string;
+  floor?: string | null;
+  building?: string | null;
+  isActive?: boolean;
 }
 
 export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
@@ -115,6 +126,18 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
     staleTime: 5 * 60 * 1000,
   });
 
+  const { data: rooms = [] } = useQuery<RoomOption[]>({
+    queryKey: ['rooms', activeBranchId, 'active'],
+    queryFn: async () =>
+      (
+        await apiClient.get<RoomOption[]>('/operations/rooms', {
+          params: { branchId: activeBranchId, activeOnly: 'true' },
+        })
+      ).data,
+    enabled: !!activeBranchId && isOpen,
+    staleTime: 5 * 60 * 1000,
+  });
+
   const form = useForm<FormInput, unknown, FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
@@ -123,6 +146,7 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
       sessionId: '',
       examDate: '',
       invigilatorId: '',
+      roomId: '',
       subjects: [{ name: '', maxMarks: 100, passingMarks: 35 }],
     },
   });
@@ -144,6 +168,7 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
       sessionId: defaultSessionIdRef.current,
       examDate: '',
       invigilatorId: '',
+      roomId: '',
       subjects: [{ name: '', maxMarks: 100, passingMarks: 35 }],
     });
   }, [isOpen, form]);
@@ -172,6 +197,7 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
         sessionId: values.sessionId,
         examDate: values.examDate,
         invigilatorId: values.invigilatorId?.trim() || undefined,
+        roomId: values.roomId?.trim() || undefined,
         subjects: values.subjects.map((sub) => ({
           name: sub.name.trim(),
           maxMarks: sub.maxMarks,
@@ -315,7 +341,7 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
                 control={form.control}
                 name="invigilatorId"
                 render={({ field }) => (
-                  <FormItem className="sm:col-span-2">
+                  <FormItem>
                     <FormLabel>Invigilator (Optional)</FormLabel>
                     <Select onValueChange={field.onChange} value={field.value || ''}>
                       <FormControl>
@@ -333,6 +359,38 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
                         ) : (
                           <SelectItem value="empty" disabled>
                             No teachers found
+                          </SelectItem>
+                        )}
+                      </SelectContent>
+                    </Select>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name="roomId"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Exam Hall / Room (Optional)</FormLabel>
+                    <Select onValueChange={field.onChange} value={field.value || ''}>
+                      <FormControl>
+                        <SelectTrigger>
+                          <SelectValue placeholder="Assign room" />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent>
+                        {rooms.length > 0 ? (
+                          rooms.map((r) => (
+                            <SelectItem key={r.id} value={r.id}>
+                              {r.name} · Cap {r.capacity}
+                              {r.floor ? ` · ${r.floor}` : ''}
+                            </SelectItem>
+                          ))
+                        ) : (
+                          <SelectItem value="empty" disabled>
+                            No active rooms configured
                           </SelectItem>
                         )}
                       </SelectContent>

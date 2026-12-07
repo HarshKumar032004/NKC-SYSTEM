@@ -38,6 +38,10 @@ export interface StudentListItem {
   lastName: string;
   email?: string | null;
   phone?: string | null;
+  city?: string | null;
+  state?: string | null;
+  address?: string | null;
+  category?: string | null;
   photoUrl?: string | null;
   status: string;
   courseId?: string | null;
@@ -190,6 +194,12 @@ function StudentTable({
             {row.original.email && (
               <p className="max-w-[13rem] truncate text-xs text-muted-foreground">
                 {row.original.email}
+              </p>
+            )}
+            {(row.original.city || row.original.state || row.original.address) && (
+              <p className="max-w-[13rem] truncate text-xs text-muted-foreground">
+                {[row.original.city, row.original.state].filter(Boolean).join(', ') ||
+                  row.original.address}
               </p>
             )}
           </div>

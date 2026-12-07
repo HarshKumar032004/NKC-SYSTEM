@@ -1,15 +1,16 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Clock, Trash2 } from 'lucide-react';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import { toast } from 'sonner';
 import * as z from 'zod';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
+import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
 import { useAuthStore } from '@/store/auth-store';
 import { Button } from '@/components/ui/button';
 import {
@@ -48,6 +49,7 @@ const DAY_OPTIONS = [
 
 const sessionSchema = z
   .object({
+    sessionId: z.string().optional(),
     batchId: z.string().uuid('Batch is required'),
     teacherId: z.string().uuid('Teacher is required'),
     roomId: z.string().uuid('Room is required'),
@@ -78,20 +80,35 @@ export interface TimetableSessionRecord {
   dayOfWeek: SessionFormValues['dayOfWeek'];
   startTime: string;
   endTime: string;
-  batch?: { id: string; name: string } | null;
+  batch?: {
+    id: string;
+    name: string;
+    sessionId?: string | null;
+    session?: { id: string; name: string } | null;
+  } | null;
   teacher?: { id: string; name: string } | null;
-  room?: { id: string; name: string; capacity?: number } | null;
+  room?: {
+    id: string;
+    name: string;
+    capacity?: number;
+    roomType?: string;
+    floor?: string | null;
+    building?: string | null;
+  } | null;
 }
 
 interface SessionModalProps {
   isOpen: boolean;
   onClose: () => void;
   session?: TimetableSessionRecord | null;
+  defaultSessionId?: string;
 }
 
 interface BatchOption {
   id: string;
   name: string;
+  sessionId?: string | null;
+  session?: { id: string; name: string } | null;
 }
 
 interface TeacherOption {
@@ -103,11 +120,30 @@ interface RoomOption {
   id: string;
   name: string;
   capacity?: number;
+  roomType?: string;
+  floor?: string | null;
+  building?: string | null;
+  isActive?: boolean;
 }
 
-export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
+function formatRoomLabel(r: RoomOption): string {
+  const parts = [r.name];
+  if (r.roomType && r.roomType !== 'CLASSROOM') {
+    parts.push(r.roomType.replace(/_/g, ' '));
+  }
+  if (r.capacity != null) {
+    parts.push(`Cap ${r.capacity}`);
+  }
+  if (r.floor) {
+    parts.push(r.floor);
+  }
+  return parts.join(' · ');
+}
+
+export function SessionModal({ isOpen, onClose, session, defaultSessionId }: SessionModalProps) {
   const queryClient = useQueryClient();
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
+  const { sessions: academicSessions, currentSession } = useAcademicSessions();
   const [conflictError, setConflictError] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
@@ -130,15 +166,19 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
   });
 
   const { data: rooms = [] } = useQuery<RoomOption[]>({
-    queryKey: ['rooms', activeBranchId],
-    queryFn: async () => (await apiClient.get<RoomOption[]>('/operations/rooms')).data,
+    queryKey: ['rooms', activeBranchId, 'active'],
+    queryFn: async () =>
+      (await apiClient.get<RoomOption[]>('/operations/rooms', { params: { activeOnly: 'true' } })).data,
     enabled: !!activeBranchId,
     staleTime: 5 * 60 * 1000,
   });
 
+  const resolvedDefaultSessionId = defaultSessionId ?? currentSession?.id ?? academicSessions[0]?.id ?? '';
+
   const form = useForm<SessionFormValues>({
     resolver: zodResolver(sessionSchema),
     defaultValues: {
+      sessionId: resolvedDefaultSessionId,
       batchId: '',
       teacherId: '',
       roomId: '',
@@ -148,9 +188,19 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
     },
   });
 
+  const selectedSessionId = useWatch({ control: form.control, name: 'sessionId' });
+
+  const filteredBatches = useMemo(() => {
+    if (!selectedSessionId || selectedSessionId === 'ALL') return batches;
+    return batches.filter(
+      (b) => (b.sessionId ?? b.session?.id) === selectedSessionId,
+    );
+  }, [batches, selectedSessionId]);
+
   useEffect(() => {
     if (session) {
       form.reset({
+        sessionId: session.batch?.sessionId ?? session.batch?.session?.id ?? resolvedDefaultSessionId,
         batchId: session.batchId,
         teacherId: session.teacherId,
         roomId: session.roomId,
@@ -160,6 +210,7 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
       });
     } else {
       form.reset({
+        sessionId: resolvedDefaultSessionId,
         batchId: '',
         teacherId: '',
         roomId: '',
@@ -170,14 +221,19 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
     }
     setConflictError(null);
     setConfirmingDelete(false);
-  }, [session, isOpen, form]);
+  }, [session, isOpen, form, resolvedDefaultSessionId]);
 
   const saveMutation = useMutation({
     mutationFn: async (data: SessionFormValues) => {
+      const payload = {
+        ...data,
+        sessionId:
+          data.sessionId && data.sessionId !== 'ALL' ? data.sessionId : undefined,
+      };
       if (session) {
-        return apiClient.put(`/timetable/${session.id}`, data);
+        return apiClient.put(`/timetable/${session.id}`, payload);
       }
-      return apiClient.post('/timetable', data);
+      return apiClient.post('/timetable', payload);
     },
     onSuccess: () => {
       toast.success(session ? 'Timetable session updated.' : 'Timetable session created.');
@@ -238,6 +294,45 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
 
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+            <FormField
+              control={form.control}
+              name="sessionId"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Academic Session</FormLabel>
+                  <Select
+                    onValueChange={(value) => {
+                      field.onChange(value);
+                      const currentBatch = form.getValues('batchId');
+                      if (currentBatch) {
+                        const matches = batches.find((b) => b.id === currentBatch);
+                        if (matches && value !== 'ALL' && (matches.sessionId ?? matches.session?.id) !== value) {
+                          form.setValue('batchId', '');
+                        }
+                      }
+                    }}
+                    value={field.value || 'ALL'}
+                  >
+                    <FormControl>
+                      <SelectTrigger>
+                        <SelectValue placeholder="All sessions" />
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent>
+                      <SelectItem value="ALL">All Academic Sessions</SelectItem>
+                      {academicSessions.map((s) => (
+                        <SelectItem key={s.id} value={s.id}>
+                          <span className="numeric">{s.name}</span>
+                          {s.isCurrent ? ' (Current)' : ''}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <FormField
                 control={form.control}
@@ -254,15 +349,15 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
                         </SelectTrigger>
                       </FormControl>
                       <SelectContent>
-                        {batches.length > 0 ? (
-                          batches.map((b) => (
+                        {filteredBatches.length > 0 ? (
+                          filteredBatches.map((b) => (
                             <SelectItem key={b.id} value={b.id}>
                               {b.name}
                             </SelectItem>
                           ))
                         ) : (
                           <SelectItem value="empty" disabled>
-                            No batches found
+                            No batches in selected session
                           </SelectItem>
                         )}
                       </SelectContent>
@@ -325,13 +420,12 @@ export function SessionModal({ isOpen, onClose, session }: SessionModalProps) {
                         {rooms.length > 0 ? (
                           rooms.map((r) => (
                             <SelectItem key={r.id} value={r.id}>
-                              {r.name}
-                              {r.capacity != null ? ` (Cap: ${r.capacity})` : ''}
+                              {formatRoomLabel(r)}
                             </SelectItem>
                           ))
                         ) : (
                           <SelectItem value="empty" disabled>
-                            No rooms found
+                            No active rooms found
                           </SelectItem>
                         )}
                       </SelectContent>

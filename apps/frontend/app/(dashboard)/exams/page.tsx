@@ -67,6 +67,14 @@ interface ExamRecord {
   batch?: {
     id: string;
     name: string;
+    course?: { id: string; name: string; code?: string } | null;
+  } | null;
+  room?: {
+    id: string;
+    name: string;
+    roomType?: string;
+    floor?: string | null;
+    building?: string | null;
   } | null;
   subjects?: Array<{
     id: string;
@@ -372,11 +380,19 @@ export default function ExamsDashboardPage() {
                       )}
                     </TableCell>
                     <TableCell>
-                      {exam.batch?.name ? (
-                        <Badge variant="outline">{exam.batch.name}</Badge>
-                      ) : (
-                        <span className="text-xs italic text-muted-foreground">No batch</span>
-                      )}
+                      <div className="space-y-1">
+                        {exam.batch?.name ? (
+                          <Badge variant="outline">{exam.batch.name}</Badge>
+                        ) : (
+                          <span className="text-xs italic text-muted-foreground">No batch</span>
+                        )}
+                        {exam.room?.name && (
+                          <p className="text-[11px] text-muted-foreground">
+                            Room: {exam.room.name}
+                            {exam.room.floor ? ` · ${exam.room.floor}` : ''}
+                          </p>
+                        )}
+                      </div>
                     </TableCell>
                     <TableCell>
                       {exam.session?.name ? (

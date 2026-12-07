@@ -1,8 +1,10 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import {
+  Award,
   BarChart2,
   CalendarCheck,
   CheckCircle2,
@@ -36,6 +38,7 @@ import { toast } from 'sonner';
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
 import { useAuthStore } from '@/store/auth-store';
 import { useTheme } from '@/components/theme/theme-provider';
 import { Badge } from '@/components/ui/badge';
@@ -43,7 +46,22 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { KpiCardSkeleton, Skeleton } from '@/components/ui/skeleton';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 
 type ExportType = 'students' | 'leads' | 'feeInvoices';
 
@@ -85,6 +103,46 @@ interface ExportJobStatus {
   type: ExportType;
   url: string;
   completedAt: string;
+}
+
+interface AcademicPerformanceResponse {
+  summary: {
+    totalExams: number;
+    evaluatedSubmissions: number;
+    totalResultRows: number;
+    averagePercentage: number;
+    passRate: number;
+  };
+  exams: Array<{
+    examId: string;
+    name: string;
+    examDate: string;
+    status: string;
+    totalMarks: number;
+    session?: { id: string; name: string; isCurrent?: boolean } | null;
+    batch?: { id: string; name: string } | null;
+    course?: { id: string; name: string; code?: string | null } | null;
+    enrolledCount: number;
+    studentsEvaluated: number;
+    passCount: number;
+    passRate: number;
+    averagePercentage: number;
+    highestPercentage: number;
+    lowestPercentage: number;
+  }>;
+  subjectAverages: Array<{
+    subjectName: string;
+    examCount: number;
+    attempts: number;
+    averagePercentage: number;
+    passRate: number;
+  }>;
+}
+
+interface FilterBatchOption {
+  id: string;
+  name: string;
+  sessionId?: string | null;
 }
 
 const EXPORT_STUDIO_ITEMS: Array<{
@@ -214,6 +272,41 @@ export default function ReportsDashboard() {
   const [readyExports, setReadyExports] = useState<Map<ExportType, ExportJobStatus>>(
     () => new Map(),
   );
+  const [perfSessionId, setPerfSessionId] = useState<string>('ALL');
+  const [perfBatchId, setPerfBatchId] = useState<string>('ALL');
+
+  const { sessions } = useAcademicSessions();
+
+  const { data: batches = [] } = useQuery<FilterBatchOption[]>({
+    queryKey: ['batches', activeBranchId],
+    queryFn: async () =>
+      (await apiClient.get<FilterBatchOption[]>('/operations/batches', { params: { branchId: activeBranchId } })).data,
+    enabled: !!activeBranchId,
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const filteredBatches = useMemo(
+    () =>
+      perfSessionId === 'ALL'
+        ? batches
+        : batches.filter((b) => b.sessionId === perfSessionId),
+    [batches, perfSessionId],
+  );
+
+  const { data: academicPerf, isLoading: perfLoading } = useQuery<AcademicPerformanceResponse>({
+    queryKey: ['academic-performance', activeBranchId, perfSessionId, perfBatchId],
+    queryFn: async () =>
+      (
+        await apiClient.get<AcademicPerformanceResponse>('/reports/academic-performance', {
+          params: {
+            branchId: activeBranchId,
+            ...(perfSessionId !== 'ALL' ? { sessionId: perfSessionId } : {}),
+            ...(perfBatchId !== 'ALL' ? { batchId: perfBatchId } : {}),
+          },
+        })
+      ).data,
+    enabled: !!activeBranchId,
+  });
 
   const {
     data: kpis,
@@ -767,6 +860,195 @@ export default function ReportsDashboard() {
                       />
                     </AreaChart>
                   </ResponsiveContainer>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* Live Academic & Exam Performance */}
+            <Card className="lg:col-span-2">
+              <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <Award className="h-4 w-4 text-primary" aria-hidden="true" />
+                    Exam &amp; Cohort Performance (Live)
+                  </CardTitle>
+                  <CardDescription>
+                    Real-time exam pass rates, cohort averages, and subject benchmarks filtered by session &amp; batch
+                  </CardDescription>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    value={perfSessionId}
+                    onValueChange={(val) => {
+                      setPerfSessionId(val);
+                      setPerfBatchId('ALL');
+                    }}
+                  >
+                    <SelectTrigger className="w-44 bg-background" aria-label="Filter academic performance by session">
+                      <SelectValue placeholder="All Sessions" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ALL">All Sessions</SelectItem>
+                      {sessions.map((s) => (
+                        <SelectItem key={s.id} value={s.id}>
+                          <span className="numeric">{s.name}</span>
+                          {s.isCurrent ? ' (Current)' : ''}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Select value={perfBatchId} onValueChange={setPerfBatchId}>
+                    <SelectTrigger className="w-44 bg-background" aria-label="Filter academic performance by batch">
+                      <SelectValue placeholder="All Batches" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ALL">All Batches</SelectItem>
+                      {filteredBatches.map((b) => (
+                        <SelectItem key={b.id} value={b.id}>
+                          {b.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-5">
+                {perfLoading ? (
+                  <Skeleton className="h-44 w-full rounded-xl" />
+                ) : !academicPerf || academicPerf.exams.length === 0 ? (
+                  <EmptyState
+                    type="exams"
+                    title="No exams recorded for the selected filters"
+                    description="Schedule exams and record student marks to populate live cohort analytics."
+                    className="py-6"
+                  />
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      <div className="rounded-xl border border-border bg-muted/30 p-3.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          Exams analyzed
+                        </p>
+                        <p className="numeric mt-1 text-xl font-bold text-foreground">
+                          {academicPerf.summary.totalExams}
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-border bg-muted/30 p-3.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          Evaluated entries
+                        </p>
+                        <p className="numeric mt-1 text-xl font-bold text-foreground">
+                          {academicPerf.summary.evaluatedSubmissions}
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-border bg-muted/30 p-3.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          Overall average
+                        </p>
+                        <p className="numeric mt-1 text-xl font-bold text-primary">
+                          {academicPerf.summary.averagePercentage.toFixed(1)}%
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-border bg-muted/30 p-3.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          Cohort pass rate
+                        </p>
+                        <p className="numeric mt-1 text-xl font-bold text-emerald-600 dark:text-emerald-400">
+                          {academicPerf.summary.passRate.toFixed(1)}%
+                        </p>
+                      </div>
+                    </div>
+
+                    {academicPerf.subjectAverages.length > 0 && mounted && (
+                      <div className="h-60 w-full">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart
+                            data={academicPerf.subjectAverages}
+                            margin={{ top: 8, right: 12, left: 0, bottom: 8 }}
+                          >
+                            <CartesianGrid stroke={palette.grid} strokeDasharray="3 3" vertical={false} />
+                            <XAxis
+                              dataKey="subjectName"
+                              tick={{ fill: palette.tick, fontSize: 11 }}
+                              axisLine={{ stroke: palette.grid }}
+                              tickLine={false}
+                            />
+                            <YAxis
+                              domain={[0, 100]}
+                              tick={{ fill: palette.tick, fontSize: 11 }}
+                              axisLine={false}
+                              tickLine={false}
+                              width={36}
+                            />
+                            <Bar
+                              dataKey="averagePercentage"
+                              name="Avg %"
+                              fill={palette.emerald}
+                              radius={[6, 6, 0, 0]}
+                              maxBarSize={44}
+                            />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                    )}
+
+                    <div className="overflow-x-auto rounded-xl border border-border">
+                      <Table className="data-table">
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Exam</TableHead>
+                            <TableHead>Batch &amp; Session</TableHead>
+                            <TableHead className="text-right">Evaluated</TableHead>
+                            <TableHead className="text-right">Avg %</TableHead>
+                            <TableHead className="text-right">Pass Rate</TableHead>
+                            <TableHead className="text-right">Details</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {academicPerf.exams.map((exam) => (
+                            <TableRow key={exam.examId}>
+                              <TableCell className="font-medium text-foreground">
+                                {exam.name}
+                                {exam.course?.name && (
+                                  <span className="block text-xs font-normal text-muted-foreground">
+                                    {exam.course.name}
+                                  </span>
+                                )}
+                              </TableCell>
+                              <TableCell>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {exam.batch?.name && (
+                                    <Badge variant="outline">{exam.batch.name}</Badge>
+                                  )}
+                                  {exam.session?.name && (
+                                    <Badge variant="secondary" className="numeric">
+                                      {exam.session.name}
+                                    </Badge>
+                                  )}
+                                </div>
+                              </TableCell>
+                              <TableCell className="numeric text-right">
+                                {exam.studentsEvaluated}/{exam.enrolledCount}
+                              </TableCell>
+                              <TableCell className="numeric text-right font-semibold text-foreground">
+                                {exam.averagePercentage.toFixed(1)}%
+                              </TableCell>
+                              <TableCell className="numeric text-right">
+                                <Badge variant={exam.passRate >= 60 ? 'success' : 'warning'}>
+                                  {exam.passRate.toFixed(1)}%
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="text-right">
+                                <Button variant="ghost" size="sm" asChild>
+                                  <Link href={`/exams/${exam.examId}/results`}>View</Link>
+                                </Button>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  </>
                 )}
               </CardContent>
             </Card>

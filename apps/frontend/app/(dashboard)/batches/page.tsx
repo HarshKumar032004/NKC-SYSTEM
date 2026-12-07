@@ -16,7 +16,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from 'zod';
 
@@ -83,6 +83,8 @@ interface BatchRecord {
   session?: {
     id: string;
     name: string;
+    startDate?: string | null;
+    endDate?: string | null;
     isCurrent?: boolean;
   } | null;
 }
@@ -278,12 +280,37 @@ export default function BatchesPage() {
   }, [courses]);
 
   const sessionLookup = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; isCurrent: boolean }>();
+    const map = new Map<string, (typeof sessions)[number]>();
     for (const s of sessions) {
       map.set(s.id, s);
     }
     return map;
   }, [sessions]);
+
+  const toDateInputValue = (value?: string | null): string => {
+    if (!value) return '';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toISOString().split('T')[0];
+  };
+
+  const applySessionDates = (targetForm: typeof createForm, sessionId: string) => {
+    const selected = sessionLookup.get(sessionId);
+    if (!selected) return;
+    const sStart = toDateInputValue(selected.startDate);
+    const sEnd = toDateInputValue(selected.endDate);
+    if (sStart) targetForm.setValue('startDate', sStart, { shouldValidate: true });
+    if (sEnd) targetForm.setValue('endDate', sEnd, { shouldValidate: true });
+  };
+
+  const watchedCreateSessionId = useWatch({ control: createForm.control, name: 'sessionId' });
+  const watchedEditSessionId = useWatch({ control: editForm.control, name: 'sessionId' });
+  const selectedCreateSession = watchedCreateSessionId
+    ? sessionLookup.get(watchedCreateSessionId)
+    : undefined;
+  const selectedEditSession = watchedEditSessionId
+    ? sessionLookup.get(watchedEditSessionId)
+    : undefined;
 
   const metrics = useMemo(() => {
     let totalCapacity = 0;
@@ -718,7 +745,13 @@ export default function BatchesPage() {
                       <FormLabel>
                         Academic Session <span className="text-destructive">*</span>
                       </FormLabel>
-                      <Select onValueChange={field.onChange} value={field.value}>
+                      <Select
+                        onValueChange={(val) => {
+                          field.onChange(val);
+                          applySessionDates(createForm, val);
+                        }}
+                        value={field.value}
+                      >
                         <FormControl>
                           <SelectTrigger>
                             <SelectValue placeholder="Select session" />
@@ -738,6 +771,22 @@ export default function BatchesPage() {
                   )}
                 />
               </div>
+              {selectedCreateSession && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/20 bg-primary-subtle/50 px-3 py-2 text-xs text-foreground">
+                  <span className="numeric">
+                    Synced with session <strong>{selectedCreateSession.name}</strong> ({formatDateBadge(selectedCreateSession.startDate)} → {formatDateBadge(selectedCreateSession.endDate)})
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 text-xs"
+                    onClick={() => applySessionDates(createForm, selectedCreateSession.id)}
+                  >
+                    Reset to session dates
+                  </Button>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-4">
                 <FormField
                   control={createForm.control}
@@ -875,7 +924,13 @@ export default function BatchesPage() {
                       <FormLabel>
                         Academic Session <span className="text-destructive">*</span>
                       </FormLabel>
-                      <Select onValueChange={field.onChange} value={field.value}>
+                      <Select
+                        onValueChange={(val) => {
+                          field.onChange(val);
+                          applySessionDates(editForm, val);
+                        }}
+                        value={field.value}
+                      >
                         <FormControl>
                           <SelectTrigger>
                             <SelectValue placeholder="Select session" />
@@ -895,6 +950,22 @@ export default function BatchesPage() {
                   )}
                 />
               </div>
+              {selectedEditSession && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/20 bg-primary-subtle/50 px-3 py-2 text-xs text-foreground">
+                  <span className="numeric">
+                    Allowed window for <strong>{selectedEditSession.name}</strong>: {formatDateBadge(selectedEditSession.startDate)} → {formatDateBadge(selectedEditSession.endDate)}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 text-xs"
+                    onClick={() => applySessionDates(editForm, selectedEditSession.id)}
+                  >
+                    Sync to session dates
+                  </Button>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-4">
                 <FormField
                   control={editForm.control}

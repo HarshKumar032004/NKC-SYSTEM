@@ -12,6 +12,7 @@ import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
+import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -53,12 +54,17 @@ type FilterType = 'ALL' | 'BATCH' | 'TEACHER' | 'ROOM';
 interface FilterEntityOption {
   id: string;
   name?: string | null;
+  sessionId?: string | null;
 }
 
 export default function TimetablePage() {
   const queryClient = useQueryClient();
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const calendarRef = useRef<FullCalendar>(null);
+
+  const { sessions: academicSessions, currentSession } = useAcademicSessions();
+  const [sessionFilter, setSessionFilter] = useState<string>('');
+  const effectiveSessionId = sessionFilter || currentSession?.id || 'ALL';
 
   const [filterType, setFilterType] = useState<FilterType>('ALL');
   const [filterValue, setFilterValue] = useState('');
@@ -73,9 +79,11 @@ export default function TimetablePage() {
     isError: sessionsError,
     refetch,
   } = useQuery<TimetableSessionRecord[]>({
-    queryKey: ['timetable-sessions', activeBranchId],
+    queryKey: ['timetable-sessions', activeBranchId, effectiveSessionId],
     queryFn: async () => {
-      const res = await apiClient.get<TimetableSessionRecord[]>('/timetable');
+      const res = await apiClient.get<TimetableSessionRecord[]>('/timetable', {
+        params: effectiveSessionId !== 'ALL' ? { sessionId: effectiveSessionId } : undefined,
+      });
       return res.data;
     },
     enabled: !!activeBranchId,
@@ -83,8 +91,13 @@ export default function TimetablePage() {
 
   // Secondary filter entity datasets
   const { data: batches = [] } = useQuery<FilterEntityOption[]>({
-    queryKey: ['timetable-filter-batches', activeBranchId],
-    queryFn: async () => (await apiClient.get<FilterEntityOption[]>('/operations/batches')).data,
+    queryKey: ['timetable-filter-batches', activeBranchId, effectiveSessionId],
+    queryFn: async () =>
+      (
+        await apiClient.get<FilterEntityOption[]>('/operations/batches', {
+          params: effectiveSessionId !== 'ALL' ? { sessionId: effectiveSessionId } : undefined,
+        })
+      ).data,
     enabled: !!activeBranchId && filterType === 'BATCH',
     staleTime: 5 * 60 * 1000,
   });
@@ -188,10 +201,12 @@ export default function TimetablePage() {
 
   const renderEventContent = (eventInfo: EventContentArg) => {
     const record = eventInfo.event.extendedProps as TimetableSessionRecord | undefined;
+    const roomLocation = record?.room?.floor ? ` (${record.room.floor})` : '';
     return (
       <div className="flex h-full flex-col justify-between overflow-hidden px-1 py-0.5 text-left leading-tight">
         <div className="truncate text-[11px] font-semibold">
           {record?.batch?.name || 'Class Session'}
+          {record?.batch?.session?.name ? ` · ${record.batch.session.name}` : ''}
         </div>
         <div className="numeric truncate text-[10px] opacity-90">
           {record?.startTime} – {record?.endTime}
@@ -199,6 +214,7 @@ export default function TimetablePage() {
         {record?.room?.name && (
           <div className="truncate text-[10px] opacity-80">
             {record.room.name}
+            {roomLocation}
             {record.teacher?.name ? ` · ${record.teacher.name}` : ''}
           </div>
         )}
@@ -206,7 +222,8 @@ export default function TimetablePage() {
     );
   };
 
-  const hasActiveFilter = filterType !== 'ALL' || filterValue !== '';
+  const hasActiveFilter =
+    filterType !== 'ALL' || filterValue !== '' || (sessionFilter !== '' && sessionFilter !== 'ALL');
 
   return (
     <div className="flex flex-col gap-5">
@@ -232,6 +249,29 @@ export default function TimetablePage() {
             <Filter className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Filter</span>
           </div>
+
+          <Select
+            value={effectiveSessionId}
+            onValueChange={(value) => {
+              setSessionFilter(value);
+              if (filterType === 'BATCH') {
+                setFilterValue('');
+              }
+            }}
+          >
+            <SelectTrigger className="w-[185px] bg-background" aria-label="Filter timetable by academic session">
+              <SelectValue placeholder="Academic Session" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">All Academic Sessions</SelectItem>
+              {academicSessions.map((s) => (
+                <SelectItem key={s.id} value={s.id}>
+                  <span className="numeric">{s.name}</span>
+                  {s.isCurrent ? ' (Current)' : ''}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
           <Select
             value={filterType}
@@ -356,6 +396,7 @@ export default function TimetablePage() {
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
         session={selectedEvent}
+        defaultSessionId={effectiveSessionId !== 'ALL' ? effectiveSessionId : currentSession?.id}
       />
     </div>
   );

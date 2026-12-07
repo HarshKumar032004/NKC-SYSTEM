@@ -162,6 +162,8 @@ export default function AcademicSessionsPage() {
   const invalidateSessionDependents = () => {
     queryClient.invalidateQueries({ queryKey: ['academic-sessions'] });
     queryClient.invalidateQueries({ queryKey: ['batches'] });
+    queryClient.invalidateQueries({ queryKey: ['timetable-sessions'] });
+    queryClient.invalidateQueries({ queryKey: ['timetable'] });
     queryClient.invalidateQueries({ queryKey: ['students'] });
     queryClient.invalidateQueries({ queryKey: ['admissions'] });
     queryClient.invalidateQueries({ queryKey: ['exams'] });
@@ -196,10 +198,15 @@ export default function AcademicSessionsPage() {
       payload,
     }: {
       id: string;
-      payload: Partial<SessionFormValues>;
+      payload: Partial<SessionFormValues> & { syncBatchDates?: boolean };
     }) => (await apiClient.patch(`/operations/sessions/${id}`, payload)).data,
-    onSuccess: () => {
-      toast.success('Academic session updated');
+    onSuccess: (updated: { updatedBatchesCount?: number }) => {
+      const syncedCount = Number(updated?.updatedBatchesCount ?? 0);
+      toast.success(
+        syncedCount > 0
+          ? `Academic session updated and synchronized across ${syncedCount} batch${syncedCount === 1 ? '' : 'es'}`
+          : 'Academic session updated',
+      );
       setIsEditOpen(false);
       setSelectedSession(null);
       invalidateSessionDependents();
@@ -788,6 +795,10 @@ export default function AcademicSessionsPage() {
                     </FormItem>
                   )}
                 />
+              </div>
+
+              <div className="rounded-lg border border-primary/20 bg-primary-subtle/50 px-3 py-2 text-xs text-foreground">
+                Updating start or end dates automatically synchronizes linked batches whose schedule matches this session.
               </div>
 
               <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3">

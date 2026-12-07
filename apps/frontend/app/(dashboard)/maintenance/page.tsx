@@ -53,6 +53,15 @@ import {
 } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
 
+interface MaintenanceRoomSummary {
+  id: string;
+  name: string;
+  roomType?: string;
+  floor?: string | null;
+  building?: string | null;
+  capacity?: number;
+}
+
 interface MaintenanceExpense {
   id: string;
   title: string;
@@ -60,6 +69,8 @@ interface MaintenanceExpense {
   amount: number;
   paymentMode: string;
   explanation?: string | null;
+  roomId?: string | null;
+  room?: MaintenanceRoomSummary | null;
   status: 'PENDING' | 'RESOLVED' | string;
   createdAt: string;
   resolvedAt?: string | null;
@@ -88,6 +99,7 @@ export default function MaintenanceExpensesPage() {
     amount: '',
     paymentMode: 'CASH',
     explanation: '',
+    roomId: 'NONE',
   });
   const [expenseErrors, setExpenseErrors] = useState<{
     title?: string;
@@ -117,6 +129,13 @@ export default function MaintenanceExpensesPage() {
     placeholderData: keepPreviousData,
   });
 
+  const { data: rooms = [] } = useQuery<MaintenanceRoomSummary[]>({
+    queryKey: ['rooms', activeBranchId],
+    queryFn: async () => (await apiClient.get<MaintenanceRoomSummary[]>('/operations/rooms')).data,
+    enabled: !!activeBranchId,
+    staleTime: 5 * 60 * 1000,
+  });
+
   const createExpenseMutation = useMutation({
     mutationFn: async (data: {
       title: string;
@@ -124,6 +143,7 @@ export default function MaintenanceExpensesPage() {
       amount: number;
       paymentMode: string;
       explanation: string;
+      roomId?: string;
       branchId: string | null;
     }) => {
       await apiClient.post('/maintenance', data);
@@ -137,6 +157,7 @@ export default function MaintenanceExpensesPage() {
         amount: '',
         paymentMode: 'CASH',
         explanation: '',
+        roomId: 'NONE',
       });
       setExpenseErrors({});
       toast.success('Maintenance expense logged.');
@@ -192,6 +213,7 @@ export default function MaintenanceExpensesPage() {
       amount: Math.round(numericRupees * 100),
       paymentMode: newExpense.paymentMode,
       explanation: newExpense.explanation.trim(),
+      roomId: newExpense.roomId && newExpense.roomId !== 'NONE' ? newExpense.roomId : undefined,
       branchId: activeBranchId,
     });
   };
@@ -347,6 +369,28 @@ export default function MaintenanceExpensesPage() {
                 {expenseErrors.amount && (
                   <p className="text-xs font-medium text-destructive">{expenseErrors.amount}</p>
                 )}
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="expense-room">Room / Facility Space (Optional)</Label>
+                <Select
+                  value={newExpense.roomId}
+                  onValueChange={(val) => setNewExpense({ ...newExpense, roomId: val })}
+                >
+                  <SelectTrigger id="expense-room" aria-label="Select impacted room">
+                    <SelectValue placeholder="Branch-wide / General" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="NONE">Branch-wide / No specific room</SelectItem>
+                    {rooms.map((r) => (
+                      <SelectItem key={r.id} value={r.id}>
+                        {r.name}
+                        {r.floor ? ` · ${r.floor}` : ''}
+                        {r.building ? `, ${r.building}` : ''}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
 
               <div className="space-y-2">
@@ -526,6 +570,12 @@ export default function MaintenanceExpensesPage() {
                         </TableCell>
                         <TableCell>
                           <div className="font-medium text-foreground">{exp.title}</div>
+                          {exp.room?.name && (
+                            <p className="mt-0.5 text-xs font-medium text-primary">
+                              Room: {exp.room.name}
+                              {exp.room.floor ? ` (${exp.room.floor})` : ''}
+                            </p>
+                          )}
                           {exp.explanation && (
                             <p className="mt-0.5 line-clamp-1 max-w-md text-xs text-muted-foreground">
                               {exp.explanation}

@@ -7,8 +7,12 @@ import {
   ArrowLeft,
   ArrowRightLeft,
   BarChart3,
+  Briefcase,
+  Building2,
   CalendarDays,
   Camera,
+  ChevronDown,
+  ChevronUp,
   CreditCard,
   Download,
   FileArchive,
@@ -92,6 +96,9 @@ interface StudentGuardian {
   name: string;
   relationship: string;
   phone: string;
+  email?: string | null;
+  occupation?: string | null;
+  isPrimary?: boolean;
 }
 
 interface StudentEnrollment {
@@ -106,6 +113,11 @@ interface StudentEnrollment {
       name: string;
       code?: string;
     } | null;
+    session?: {
+      id: string;
+      name: string;
+      isCurrent?: boolean;
+    } | null;
   } | null;
 }
 
@@ -119,15 +131,80 @@ interface StudentDocument {
 interface StudentExamResult {
   id: string;
   marksObtained: number;
+  isAbsent?: boolean;
+  remarks?: string | null;
   examId: string;
+  subjectId?: string;
   exam: {
+    id?: string;
     name: string;
     examDate: string;
+    totalMarks?: number;
+    status?: string;
+    session?: { id: string; name: string; isCurrent?: boolean } | null;
+    batch?: {
+      id: string;
+      name: string;
+      course?: { id?: string; name: string; code?: string | null } | null;
+    } | null;
+    room?: {
+      id: string;
+      name: string;
+      roomType?: string;
+      floor?: string | null;
+      building?: string | null;
+    } | null;
   };
   subject: {
+    id?: string;
     name: string;
     maxMarks: number;
+    passingMarks?: number;
   };
+}
+
+interface StudentExamSubjectSummary {
+  id: string;
+  subjectId: string | null;
+  subjectName: string;
+  marksObtained: number;
+  maxMarks: number;
+  passingMarks: number;
+  isAbsent: boolean;
+  remarks: string | null;
+  passed: boolean;
+  percentage: number;
+}
+
+interface StudentExamHistoryItem {
+  examId: string;
+  examName: string;
+  examDate: string;
+  status: string;
+  session: { id: string; name: string; isCurrent?: boolean } | null;
+  batch: { id: string; name: string } | null;
+  course: { id?: string; name: string; code?: string | null } | null;
+  room: {
+    id: string;
+    name: string;
+    roomType?: string;
+    floor?: string | null;
+    building?: string | null;
+  } | null;
+  totalObtained: number;
+  totalMaxMarks: number;
+  percentage: number;
+  grade: string;
+  passed: boolean;
+  subjects: StudentExamSubjectSummary[];
+}
+
+interface StudentPerformanceSummary {
+  examsAttempted: number;
+  examsPassed: number;
+  averagePercentage: number;
+  highestPercentage: number | null;
+  latestPercentage: number | null;
 }
 
 interface StudentAuditEntry {
@@ -146,8 +223,15 @@ interface StudentProfile {
   dob: string;
   gender: string;
   bloodGroup?: string | null;
+  category?: string | null;
+  nationality?: string | null;
   photoUrl?: string | null;
   address?: string | null;
+  city?: string | null;
+  state?: string | null;
+  pincode?: string | null;
+  emergencyContactName?: string | null;
+  emergencyContactPhone?: string | null;
   email?: string | null;
   phone?: string | null;
   aadharNumber?: string | null;
@@ -164,6 +248,8 @@ interface StudentProfile {
   enrollments: StudentEnrollment[];
   documents: StudentDocument[];
   examResults: StudentExamResult[];
+  examHistory?: StudentExamHistoryItem[];
+  performanceSummary?: StudentPerformanceSummary;
   auditHistory: StudentAuditEntry[];
 }
 
@@ -208,6 +294,19 @@ function formatFileSize(value: number) {
   if (value < 1024) return `${value} B`;
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
   return `${(value / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function calculateAge(dobString?: string | null): number | null {
+  if (!dobString) return null;
+  const dob = new Date(dobString);
+  if (Number.isNaN(dob.getTime())) return null;
+  const today = new Date();
+  let age = today.getFullYear() - dob.getFullYear();
+  const monthDiff = today.getMonth() - dob.getMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < dob.getDate())) {
+    age -= 1;
+  }
+  return age >= 0 ? age : null;
 }
 
 function getActiveEnrollment(enrollments: StudentEnrollment[]) {
@@ -508,6 +607,7 @@ function StudentSummary({
 function OverviewTab({ student }: { student: StudentProfile }) {
   const studentName = `${student.firstName} ${student.lastName}`;
   const activeEnrollment = getActiveEnrollment(student.enrollments);
+  const ageYears = calculateAge(student.dob);
 
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(18rem,0.75fr)]">
@@ -515,30 +615,42 @@ function OverviewTab({ student }: { student: StudentProfile }) {
         <Card>
           <CardHeader>
             <ProfileSectionTitle>Personal information</ProfileSectionTitle>
-            <CardDescription>Core identity details recorded for this student.</CardDescription>
+            <CardDescription>Complete demographic and admission identity recorded for {studentName}.</CardDescription>
           </CardHeader>
           <CardContent>
-            <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
+            <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
+              <DetailItem label="Full name" className="sm:col-span-2 lg:col-span-1">
+                {studentName}
+              </DetailItem>
               <DetailItem label="Date of birth">
-                <time className="numeric" dateTime={student.dob}>
-                  {formatDate(student.dob)}
-                </time>
+                <div className="flex flex-wrap items-center gap-2">
+                  <time className="numeric" dateTime={student.dob}>
+                    {formatDate(student.dob)}
+                  </time>
+                  {ageYears !== null && (
+                    <Badge variant="outline" className="numeric text-[11px]">
+                      {ageYears} yrs
+                    </Badge>
+                  )}
+                </div>
               </DetailItem>
               <DetailItem label="Gender">{formatEnumLabel(student.gender)}</DetailItem>
               <DetailItem label="Blood group">{formatEnumLabel(student.bloodGroup)}</DetailItem>
-              <DetailItem label="Previous school">
+              <DetailItem label="Category">{student.category || 'Not provided'}</DetailItem>
+              <DetailItem label="Nationality">{student.nationality || 'Not provided'}</DetailItem>
+              <DetailItem label="Admission date">
+                {student.admissionDate ? (
+                  <time className="numeric" dateTime={student.admissionDate}>
+                    {formatDate(student.admissionDate)}
+                  </time>
+                ) : (
+                  'Not provided'
+                )}
+              </DetailItem>
+              <DetailItem label="Previous school" className="sm:col-span-2">
                 {student.previousSchool || 'Not provided'}
               </DetailItem>
-              <DetailItem label="Address" className="sm:col-span-2">
-                <span className="inline-flex items-start gap-2 whitespace-pre-line">
-                  <MapPin
-                    className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  {student.address || 'Not provided'}
-                </span>
-              </DetailItem>
-              <DetailItem label="Aadhaar number" className="sm:col-span-2">
+              <DetailItem label="Aadhaar number" className="sm:col-span-2 lg:col-span-3">
                 <span className="numeric font-medium tracking-wide">
                   {formatSensitiveIdentifier(student.aadharNumber)}
                 </span>
@@ -549,12 +661,12 @@ function OverviewTab({ student }: { student: StudentProfile }) {
 
         <Card>
           <CardHeader>
-            <ProfileSectionTitle>Contact information</ProfileSectionTitle>
-            <CardDescription>Use these details to reach {studentName}.</CardDescription>
+            <ProfileSectionTitle>Contact, address &amp; emergency details</ProfileSectionTitle>
+            <CardDescription>Direct contact channels, residential location, and emergency reach.</CardDescription>
           </CardHeader>
           <CardContent>
-            <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
-              <DetailItem label="Email">
+            <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
+              <DetailItem label="Email" className="lg:col-span-2">
                 {student.email ? (
                   <ContactValue type="email" value={student.email} studentName={studentName} />
                 ) : (
@@ -564,6 +676,34 @@ function OverviewTab({ student }: { student: StudentProfile }) {
               <DetailItem label="Phone">
                 {student.phone ? (
                   <ContactValue type="phone" value={student.phone} studentName={studentName} />
+                ) : (
+                  'Not provided'
+                )}
+              </DetailItem>
+              <DetailItem label="Street / locality address" className="sm:col-span-2 lg:col-span-3">
+                <span className="inline-flex items-start gap-2 whitespace-pre-line">
+                  <MapPin
+                    className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  {student.address || 'Not provided'}
+                </span>
+              </DetailItem>
+              <DetailItem label="City">{student.city || 'Not provided'}</DetailItem>
+              <DetailItem label="State">{student.state || 'Not provided'}</DetailItem>
+              <DetailItem label="Pincode">
+                <span className="numeric">{student.pincode || 'Not provided'}</span>
+              </DetailItem>
+              <DetailItem label="Emergency contact name" className="sm:col-span-2 lg:col-span-2">
+                {student.emergencyContactName || 'Not provided'}
+              </DetailItem>
+              <DetailItem label="Emergency contact phone">
+                {student.emergencyContactPhone ? (
+                  <ContactValue
+                    type="phone"
+                    value={student.emergencyContactPhone}
+                    studentName={`${studentName} emergency contact`}
+                  />
                 ) : (
                   'Not provided'
                 )}
@@ -588,7 +728,7 @@ function OverviewTab({ student }: { student: StudentProfile }) {
               </DetailItem>
               <DetailItem label="Academic session">
                 <span className="numeric">
-                  {student.session?.name || 'Not assigned'}
+                  {student.session?.name || activeEnrollment?.batch?.session?.name || 'Not assigned'}
                 </span>
               </DetailItem>
               <DetailItem label="Active enrollment status">
@@ -623,7 +763,7 @@ function OverviewTab({ student }: { student: StudentProfile }) {
         <Card>
           <CardHeader>
             <ProfileSectionTitle>Guardians</ProfileSectionTitle>
-            <CardDescription>Primary and emergency guardian contacts.</CardDescription>
+            <CardDescription>Primary and secondary family contacts.</CardDescription>
           </CardHeader>
           <CardContent>
             {student.guardians.length > 0 ? (
@@ -633,21 +773,45 @@ function OverviewTab({ student }: { student: StudentProfile }) {
                     key={guardian.id}
                     className="rounded-xl border border-border bg-muted/40 p-3.5"
                   >
-                    <p className="break-words text-sm font-semibold text-foreground">
-                      {guardian.name}
-                      <span className="font-normal text-muted-foreground">
-                        {' '}
-                        · {guardian.relationship}
-                      </span>
-                    </p>
-                    <a
-                      href={`tel:${guardian.phone}`}
-                      aria-label={`Call guardian ${guardian.name}`}
-                      className="numeric mt-1.5 inline-flex items-center gap-2 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                    >
-                      <Phone className="h-3.5 w-3.5" aria-hidden="true" />
-                      {guardian.phone}
-                    </a>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="break-words text-sm font-semibold text-foreground">
+                        {guardian.name}
+                        <span className="font-normal text-muted-foreground">
+                          {' '}
+                          · {guardian.relationship}
+                        </span>
+                      </p>
+                      {guardian.isPrimary && (
+                        <Badge variant="success" className="text-[11px]">
+                          Primary
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
+                      <a
+                        href={`tel:${guardian.phone}`}
+                        aria-label={`Call guardian ${guardian.name}`}
+                        className="numeric inline-flex items-center gap-1.5 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                      >
+                        <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                        {guardian.phone}
+                      </a>
+                      {guardian.email && (
+                        <a
+                          href={`mailto:${guardian.email}`}
+                          className="inline-flex items-center gap-1.5 text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                        >
+                          <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                          {guardian.email}
+                        </a>
+                      )}
+                      {guardian.occupation && (
+                        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                          <Briefcase className="h-3.5 w-3.5" aria-hidden="true" />
+                          {guardian.occupation}
+                        </span>
+                      )}
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -734,7 +898,16 @@ function EnrollmentsTab({
   );
 }
 
-function getExamChartData(results: StudentExamResult[]) {
+function getExamChartData(history: StudentExamHistoryItem[], results: StudentExamResult[]) {
+  if (history.length > 0) {
+    return [...history]
+      .sort((a, b) => new Date(a.examDate).getTime() - new Date(b.examDate).getTime())
+      .map((exam) => ({
+        name: exam.examName,
+        percentage: exam.percentage,
+      }));
+  }
+
   const grouped = new Map<string, { name: string; totalObtained: number; totalMax: number }>();
   for (const result of results) {
     const current = grouped.get(result.examId) ?? {
@@ -742,7 +915,7 @@ function getExamChartData(results: StudentExamResult[]) {
       totalObtained: 0,
       totalMax: 0,
     };
-    current.totalObtained += result.marksObtained;
+    current.totalObtained += result.isAbsent ? 0 : result.marksObtained;
     current.totalMax += result.subject.maxMarks;
     grouped.set(result.examId, current);
   }
@@ -776,15 +949,63 @@ function ExamChartTooltip({
 function ExamsTab({ student }: { student: StudentProfile }) {
   const { resolvedTheme, mounted } = useTheme();
   const isDark = mounted && resolvedTheme === 'dark';
+  const [expandedExams, setExpandedExams] = useState<Set<string>>(() => new Set());
+  const [downloadingExamId, setDownloadingExamId] = useState<string | null>(null);
 
-  if (student.examResults.length === 0) {
+  const history = student.examHistory ?? [];
+  const hasAnyResults = history.length > 0 || student.examResults.length > 0;
+
+  const summary: StudentPerformanceSummary = student.performanceSummary ?? {
+    examsAttempted: history.length,
+    examsPassed: history.filter((h) => h.passed).length,
+    averagePercentage:
+      history.length > 0
+        ? Math.round((history.reduce((s, h) => s + h.percentage, 0) / history.length) * 10) / 10
+        : 0,
+    highestPercentage:
+      history.length > 0 ? Math.max(...history.map((h) => h.percentage)) : null,
+    latestPercentage: history[0]?.percentage ?? null,
+  };
+
+  const toggleExam = (examId: string) => {
+    setExpandedExams((prev) => {
+      const next = new Set(prev);
+      if (next.has(examId)) {
+        next.delete(examId);
+      } else {
+        next.add(examId);
+      }
+      return next;
+    });
+  };
+
+  const handleDownloadReportCard = async (examId: string) => {
+    try {
+      setDownloadingExamId(examId);
+      const res = await apiClient.get<{ downloadUrl?: string; url?: string }>(
+        `/exams/${examId}/report-card/${student.id}`,
+      );
+      const targetUrl = res.data?.downloadUrl || res.data?.url;
+      if (targetUrl) {
+        window.open(targetUrl, '_blank', 'noopener,noreferrer');
+      } else {
+        toast.error('Report card download link is unavailable for this exam.');
+      }
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to download report card PDF.'));
+    } finally {
+      setDownloadingExamId(null);
+    }
+  };
+
+  if (!hasAnyResults) {
     return (
       <Card>
         <CardContent>
           <EmptyState
             type="exams"
-            title="No exam results"
-            description="Exam performance will appear here once results are recorded."
+            title="No exam results yet"
+            description="Exam performance, subject breakdowns, and downloadable report cards will appear here once marks are recorded."
             className="py-8"
           />
         </CardContent>
@@ -796,12 +1017,57 @@ function ExamsTab({ student }: { student: StudentProfile }) {
     ? { emerald: '#14B8A6', grid: '#272B2F', tick: '#A8A29E' }
     : { emerald: '#0F766E', grid: '#E7E5E0', tick: '#64605A' };
 
+  const chartData = getExamChartData(history, student.examResults);
+
   return (
     <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Card>
+          <CardContent className="p-4">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Exams attempted
+            </p>
+            <p className="numeric mt-1 text-2xl font-bold text-foreground">
+              {summary.examsAttempted}
+            </p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Pass record
+            </p>
+            <p className="numeric mt-1 text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+              {summary.examsPassed} / {summary.examsAttempted}
+            </p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Average percentage
+            </p>
+            <p className="numeric mt-1 text-2xl font-bold text-foreground">
+              {summary.averagePercentage.toFixed(1)}%
+            </p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Best performance
+            </p>
+            <p className="numeric mt-1 text-2xl font-bold text-primary">
+              {summary.highestPercentage !== null ? `${summary.highestPercentage.toFixed(1)}%` : '--'}
+            </p>
+          </CardContent>
+        </Card>
+      </div>
+
       <Card>
         <CardHeader>
-          <ProfileSectionTitle>Exam performance</ProfileSectionTitle>
-          <CardDescription>Percentage score progression across recorded exams.</CardDescription>
+          <ProfileSectionTitle>Academic performance trajectory</ProfileSectionTitle>
+          <CardDescription>Overall percentage progression across recorded assessments.</CardDescription>
         </CardHeader>
         <CardContent>
           {!mounted ? (
@@ -810,7 +1076,7 @@ function ExamsTab({ student }: { student: StudentProfile }) {
             <div className="h-64 w-full min-w-0 sm:h-72">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
-                  data={getExamChartData(student.examResults)}
+                  data={chartData}
                   margin={{ left: 0, right: 12, top: 8, bottom: 8 }}
                 >
                   <CartesianGrid vertical={false} strokeDasharray="3 3" stroke={palette.grid} />
@@ -851,12 +1117,160 @@ function ExamsTab({ student }: { student: StudentProfile }) {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <ProfileSectionTitle>All exam results</ProfileSectionTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="hidden overflow-x-auto sm:block">
+      {history.length > 0 ? (
+        <div className="space-y-3">
+          {history.map((exam) => {
+            const isExpanded = expandedExams.has(exam.examId) || history.length === 1;
+            const isDownloading = downloadingExamId === exam.examId;
+            return (
+              <Card key={exam.examId} className="overflow-hidden">
+                <CardContent className="p-0">
+                  <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-base font-semibold text-foreground">
+                          {exam.examName}
+                        </h3>
+                        <Badge variant={exam.passed ? 'success' : 'destructive'}>
+                          {exam.passed ? 'Passed' : 'Needs Review'}
+                        </Badge>
+                        <Badge variant="outline" className="numeric font-semibold">
+                          Grade {exam.grade}
+                        </Badge>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                        <span className="numeric inline-flex items-center gap-1">
+                          <CalendarDays className="h-3.5 w-3.5" aria-hidden="true" />
+                          {formatDate(exam.examDate)}
+                        </span>
+                        {exam.session?.name && (
+                          <Badge variant="outline" className="numeric text-[11px]">
+                            Session {exam.session.name}
+                          </Badge>
+                        )}
+                        {exam.batch?.name && (
+                          <span>
+                            Batch: <strong className="font-medium text-foreground">{exam.batch.name}</strong>
+                          </span>
+                        )}
+                        {exam.course?.name && (
+                          <span>
+                            Course: <strong className="font-medium text-foreground">{exam.course.name}</strong>
+                          </span>
+                        )}
+                        {exam.room?.name && (
+                          <span className="inline-flex items-center gap-1">
+                            <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            {exam.room.name}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <div className="text-left sm:text-right">
+                        <p className="numeric text-lg font-bold text-foreground">
+                          {exam.totalObtained} / {exam.totalMaxMarks}
+                        </p>
+                        <p className="numeric text-xs font-medium text-primary">
+                          {exam.percentage.toFixed(1)}%
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isDownloading}
+                        onClick={() => handleDownloadReportCard(exam.examId)}
+                      >
+                        {isDownloading ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                        )}
+                        Report card
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => toggleExam(exam.examId)}
+                        aria-expanded={isExpanded}
+                      >
+                        {isExpanded ? (
+                          <>
+                            <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                            Hide subjects
+                          </>
+                        ) : (
+                          <>
+                            <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                            Subjects ({exam.subjects.length})
+                          </>
+                        )}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {isExpanded && (
+                    <div className="border-t border-border/80 bg-muted/20 px-4 py-3">
+                      <div className="overflow-x-auto">
+                        <Table className="data-table">
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Subject</TableHead>
+                              <TableHead className="text-right">Obtained</TableHead>
+                              <TableHead className="text-right">Passing</TableHead>
+                              <TableHead className="text-right">Max marks</TableHead>
+                              <TableHead>Status</TableHead>
+                              <TableHead>Remarks</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {exam.subjects.map((subj) => (
+                              <TableRow key={subj.id}>
+                                <TableCell className="font-medium text-foreground">
+                                  {subj.subjectName}
+                                </TableCell>
+                                <TableCell className="numeric text-right font-semibold">
+                                  {subj.isAbsent ? 'AB' : subj.marksObtained}
+                                </TableCell>
+                                <TableCell className="numeric text-right text-muted-foreground">
+                                  {subj.passingMarks}
+                                </TableCell>
+                                <TableCell className="numeric text-right text-muted-foreground">
+                                  {subj.maxMarks}
+                                </TableCell>
+                                <TableCell>
+                                  {subj.isAbsent ? (
+                                    <Badge variant="warning">Absent</Badge>
+                                  ) : subj.passed ? (
+                                    <Badge variant="success">Pass</Badge>
+                                  ) : (
+                                    <Badge variant="destructive">Fail</Badge>
+                                  )}
+                                </TableCell>
+                                <TableCell className="max-w-[14rem] truncate text-xs text-muted-foreground">
+                                  {subj.remarks || '—'}
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
+      ) : (
+        <Card>
+          <CardHeader>
+            <ProfileSectionTitle>All exam results</ProfileSectionTitle>
+          </CardHeader>
+          <CardContent>
             <Table className="data-table">
               <TableHeader>
                 <TableRow>
@@ -872,7 +1286,7 @@ function ExamsTab({ student }: { student: StudentProfile }) {
                     <TableCell className="font-medium">{result.exam.name}</TableCell>
                     <TableCell>{result.subject.name}</TableCell>
                     <TableCell className="numeric text-right font-semibold">
-                      {result.marksObtained}
+                      {result.isAbsent ? 'AB' : result.marksObtained}
                     </TableCell>
                     <TableCell className="numeric text-right text-muted-foreground">
                       {result.subject.maxMarks}
@@ -881,24 +1295,9 @@ function ExamsTab({ student }: { student: StudentProfile }) {
                 ))}
               </TableBody>
             </Table>
-          </div>
-          <ul className="space-y-2 sm:hidden">
-            {student.examResults.map((result) => (
-              <li key={result.id} className="rounded-xl border border-border bg-muted/40 p-3.5">
-                <p className="break-words text-sm font-semibold text-foreground">
-                  {result.exam.name}
-                </p>
-                <p className="mt-0.5 break-words text-xs text-muted-foreground">
-                  {result.subject.name}
-                </p>
-                <p className="numeric mt-2 text-xs font-medium text-foreground">
-                  Score: {result.marksObtained} / {result.subject.maxMarks}
-                </p>
-              </li>
-            ))}
-          </ul>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }
@@ -1449,7 +1848,7 @@ export default function StudentProfilePage() {
             <BarChart3 className="h-4 w-4" aria-hidden="true" />
             <span>Exams</span>
             <Badge variant="secondary" className="numeric px-1.5 py-0 text-[10px]">
-              {student.examResults.length}
+              {student.examHistory?.length ?? student.examResults.length}
             </Badge>
           </TabsTrigger>
           <TabsTrigger value="documents" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">

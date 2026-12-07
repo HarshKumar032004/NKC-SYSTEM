@@ -41,9 +41,19 @@ interface TodayClassSession {
   batchId?: string;
   startTime?: string;
   endTime?: string;
-  batch?: { id?: string; name?: string } | null;
+  batch?: {
+    id?: string;
+    name?: string;
+    session?: { id: string; name: string } | null;
+  } | null;
   teacher?: { name?: string; firstName?: string; lastName?: string } | null;
-  room?: { name?: string } | null;
+  room?: {
+    id?: string;
+    name?: string;
+    roomType?: string;
+    floor?: string | null;
+    building?: string | null;
+  } | null;
 }
 
 interface PendingFeeRow {
@@ -537,6 +547,7 @@ async function DashboardData({ activeBranchId }: { activeBranchId: string }) {
                             <div className="min-w-0">
                               <p className="truncate text-sm font-semibold text-foreground group-hover:text-primary transition-colors">
                                 {session.batch?.name ?? 'Unnamed batch'}
+                                {session.batch?.session?.name ? ` (${session.batch.session.name})` : ''}
                               </p>
                               <p className="mt-0.5 truncate text-xs text-muted-foreground">
                                 {teacherName}
@@ -545,8 +556,10 @@ async function DashboardData({ activeBranchId }: { activeBranchId: string }) {
                           </div>
 
                           <div className="flex shrink-0 items-center justify-between gap-2.5 sm:justify-end">
-                            <Badge variant="outline" className="max-w-[8.5rem] truncate text-[11px]">
-                              {session.room?.name ?? 'No room'}
+                            <Badge variant="outline" className="max-w-[11rem] truncate text-[11px]">
+                              {session.room?.name
+                                ? `${session.room.name}${session.room.floor ? ` · ${session.room.floor}` : ''}`
+                                : 'No room'}
                             </Badge>
                             <span className="inline-flex items-center gap-1 text-xs font-medium text-primary">
                               Attendance

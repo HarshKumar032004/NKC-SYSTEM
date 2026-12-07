@@ -128,7 +128,25 @@ const EditStudentFormSchema = CreateStudentSchema.omit({
     .trim()
     .refine((v) => !v || (v.length >= 12 && v.length <= 20), 'Aadhaar must be 12-20 characters')
     .optional(),
+  category: z.string().trim().max(40).optional(),
+  nationality: z.string().trim().max(80).optional(),
   address: z.string().trim().optional(),
+  city: z.string().trim().max(100).optional(),
+  state: z.string().trim().max(100).optional(),
+  pincode: z
+    .string()
+    .trim()
+    .refine((v) => !v || /^[0-9A-Za-z\-\s]{4,12}$/.test(v), 'Pincode must be 4-12 valid characters')
+    .optional(),
+  emergencyContactName: z.string().trim().max(150).optional(),
+  emergencyContactPhone: z
+    .string()
+    .trim()
+    .refine(
+      (v) => !v || (/^[0-9+\-()\s]{10,20}$/.test(v) && v.replace(/\D/g, '').length >= 10),
+      'Emergency phone must have at least 10 digits',
+    )
+    .optional(),
   previousSchool: z.string().trim().max(255).optional(),
   discountPercent: z.preprocess(
     (v) => {
@@ -225,7 +243,14 @@ export default function EditStudentPage() {
           dob: student.dob ? (new Date(student.dob).toISOString().split('T')[0] as unknown as Date) : undefined,
           gender: student.gender || 'MALE',
           bloodGroup: student.bloodGroup || undefined,
+          category: student.category || '',
+          nationality: student.nationality || '',
           address: student.address || '',
+          city: student.city || '',
+          state: student.state || '',
+          pincode: student.pincode || '',
+          emergencyContactName: student.emergencyContactName || '',
+          emergencyContactPhone: student.emergencyContactPhone || '',
           aadharNumber: student.aadharNumber || '',
           admissionDate: student.admissionDate
             ? (new Date(student.admissionDate).toISOString().split('T')[0] as unknown as Date)
@@ -293,12 +318,19 @@ export default function EditStudentPage() {
         dob: data.dob.toISOString(),
         gender: data.gender,
         bloodGroup: data.bloodGroup || undefined,
+        category: trimToUndefined(data.category),
+        nationality: trimToUndefined(data.nationality),
         courseId: data.courseId,
         sessionId: data.sessionId,
         email: trimToUndefined(data.email),
         phone: trimToUndefined(data.phone),
         aadharNumber: trimToUndefined(data.aadharNumber),
         address: trimToUndefined(data.address),
+        city: trimToUndefined(data.city),
+        state: trimToUndefined(data.state),
+        pincode: trimToUndefined(data.pincode),
+        emergencyContactName: trimToUndefined(data.emergencyContactName),
+        emergencyContactPhone: trimToUndefined(data.emergencyContactPhone),
         previousSchool: trimToUndefined(data.previousSchool),
         admissionDate:
           data.admissionDate instanceof Date && !Number.isNaN(data.admissionDate.getTime())
@@ -524,6 +556,35 @@ export default function EditStudentPage() {
                 />
               </div>
             </div>
+
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="category">Category (optional)</Label>
+                <Controller
+                  control={form.control}
+                  name="category"
+                  render={({ field }) => (
+                    <Select onValueChange={field.onChange} value={field.value || ''}>
+                      <SelectTrigger id="category">
+                        <SelectValue placeholder="Select category" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="GENERAL">General</SelectItem>
+                        <SelectItem value="OBC">OBC</SelectItem>
+                        <SelectItem value="SC">SC</SelectItem>
+                        <SelectItem value="ST">ST</SelectItem>
+                        <SelectItem value="EWS">EWS</SelectItem>
+                        <SelectItem value="OTHER">Other</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  )}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="nationality">Nationality (optional)</Label>
+                <Input id="nationality" placeholder="Indian" {...form.register('nationality')} />
+              </div>
+            </div>
           </CardContent>
         </Card>
 
@@ -620,8 +681,53 @@ export default function EditStudentPage() {
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="address">Residential Address</Label>
-              <Input id="address" {...form.register('address')} />
+              <Label htmlFor="address">Street / Locality Address</Label>
+              <Input id="address" placeholder="House No., Street, Locality" {...form.register('address')} />
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+              <div className="space-y-2">
+                <Label htmlFor="city">City</Label>
+                <Input id="city" placeholder="Jaipur" {...form.register('city')} />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="state">State</Label>
+                <Input id="state" placeholder="Rajasthan" {...form.register('state')} />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="pincode">Pincode</Label>
+                <Input id="pincode" placeholder="302001" className="numeric" {...form.register('pincode')} />
+                {form.formState.errors.pincode && (
+                  <p role="alert" className="text-xs font-medium text-destructive">
+                    {form.formState.errors.pincode.message}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 rounded-xl border border-border/80 bg-muted/25 p-4 md:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="emergencyContactName">Emergency Contact Name</Label>
+                <Input
+                  id="emergencyContactName"
+                  placeholder="Alternate contact person"
+                  {...form.register('emergencyContactName')}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="emergencyContactPhone">Emergency Contact Phone</Label>
+                <Input
+                  id="emergencyContactPhone"
+                  type="tel"
+                  placeholder="+91 9876501234"
+                  {...form.register('emergencyContactPhone')}
+                />
+                {form.formState.errors.emergencyContactPhone && (
+                  <p role="alert" className="text-xs font-medium text-destructive">
+                    {form.formState.errors.emergencyContactPhone.message}
+                  </p>
+                )}
+              </div>
             </div>
 
             <div className="flex max-w-md flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-border bg-muted/35 p-6 text-center">
