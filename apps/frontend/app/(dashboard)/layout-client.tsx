@@ -24,6 +24,7 @@ import {
   CreditCard,
   DoorOpen,
   GraduationCap,
+  IdCard,
   Layers,
   LayoutDashboard,
   Loader2,
@@ -50,6 +51,9 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
   SidebarProvider,
   SidebarTrigger,
 } from '@/components/ui/sidebar';
@@ -81,6 +85,7 @@ interface NavItem {
   href: string;
   icon: LucideIcon;
   onlyWhenCannotAccess?: string;
+  children?: readonly NavItem[];
 }
 
 interface NavGroup {
@@ -120,7 +125,12 @@ const NAV_GROUPS: readonly NavGroup[] = [
     items: [
       { name: 'Timetable', href: '/timetable', icon: Calendar },
       { name: 'Rooms', href: '/rooms', icon: DoorOpen },
-      { name: 'Inventory', href: '/operations/inventory', icon: Package },
+      {
+        name: 'Inventory',
+        href: '/operations/inventory',
+        icon: Package,
+        children: [{ name: 'ID Cards', href: '/operations/id-cards', icon: IdCard }],
+      },
       { name: 'Branches', href: '/branches', icon: Building2 },
     ],
   },
@@ -325,16 +335,32 @@ export default function DashboardLayout({
   }, [user?.role, pathname, defaultHref, router, clearAuth]);
 
   const visibleNavGroups = useMemo(() => {
-    return NAV_GROUPS.map((group) => ({
-      ...group,
-      items: group.items.filter((item) => {
-        if (!canAccessRoute(user?.role, item.href)) return false;
-        if (item.onlyWhenCannotAccess && canAccessRoute(user?.role, item.onlyWhenCannotAccess)) {
-          return false;
-        }
-        return true;
-      }),
-    })).filter((group) => group.items.length > 0);
+    return NAV_GROUPS.map((group) => {
+      const items = group.items
+        .map((item): NavItem | null => {
+          if (item.onlyWhenCannotAccess && canAccessRoute(user?.role, item.onlyWhenCannotAccess)) {
+            return null;
+          }
+          const visibleChildren = (item.children ?? []).filter((child) =>
+            canAccessRoute(user?.role, child.href),
+          );
+          const canAccessSelf = canAccessRoute(user?.role, item.href);
+
+          if (canAccessSelf) {
+            return {
+              ...item,
+              children: visibleChildren,
+            };
+          }
+          if (visibleChildren.length > 0) {
+            return visibleChildren[0];
+          }
+          return null;
+        })
+        .filter((item): item is NavItem => item !== null);
+
+      return { ...group, items };
+    }).filter((group) => group.items.length > 0);
   }, [user?.role]);
 
   const handleBranchChange = (branchId: string) => {
@@ -397,15 +423,21 @@ export default function DashboardLayout({
                     <SidebarGroupContent>
                       <SidebarMenu>
                         {group.items.map((item) => {
+                          const hasChildren = (item.children?.length ?? 0) > 0;
+                          const isChildActive = (item.children ?? []).some(
+                            (child) =>
+                              pathname === child.href || pathname.startsWith(`${child.href}/`),
+                          );
                           const isActive =
                             item.href === '/'
                               ? pathname === '/'
-                              : pathname === item.href || pathname.startsWith(`${item.href}/`);
+                              : pathname === item.href ||
+                                (!hasChildren && pathname.startsWith(`${item.href}/`));
                           return (
                             <SidebarMenuItem key={item.name}>
                               <SidebarMenuButton
                                 asChild
-                                isActive={isActive}
+                                isActive={isActive || isChildActive}
                                 aria-current={isActive ? 'page' : undefined}
                                 tooltip={item.name}
                                 className={cn(
@@ -416,7 +448,9 @@ export default function DashboardLayout({
                                         'border-l-2 border-sidebar-primary bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-xs',
                                         'group-data-[collapsible=icon]:border-l-0 group-data-[collapsible=icon]:bg-sidebar-primary/15 group-data-[collapsible=icon]:text-sidebar-primary',
                                       ].join(' ')
-                                    : 'text-sidebar-foreground/75 hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground',
+                                    : isChildActive
+                                      ? 'bg-sidebar-accent/55 font-medium text-sidebar-accent-foreground'
+                                      : 'text-sidebar-foreground/75 hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground',
                                 )}
                               >
                                 <Link
@@ -427,7 +461,7 @@ export default function DashboardLayout({
                                   <item.icon
                                     className={cn(
                                       'h-4 w-4 shrink-0 transition-colors',
-                                      isActive
+                                      isActive || isChildActive
                                         ? 'text-sidebar-primary'
                                         : 'text-sidebar-foreground/60 group-hover/nav:text-sidebar-accent-foreground',
                                     )}
@@ -438,6 +472,25 @@ export default function DashboardLayout({
                                   </span>
                                 </Link>
                               </SidebarMenuButton>
+                              {hasChildren && (
+                                <SidebarMenuSub>
+                                  {item.children!.map((child) => {
+                                    const childActive =
+                                      pathname === child.href ||
+                                      pathname.startsWith(`${child.href}/`);
+                                    return (
+                                      <SidebarMenuSubItem key={child.href}>
+                                        <SidebarMenuSubButton asChild isActive={childActive}>
+                                          <Link href={child.href} prefetch={false}>
+                                            <child.icon className="h-3.5 w-3.5" aria-hidden="true" />
+                                            <span>{child.name}</span>
+                                          </Link>
+                                        </SidebarMenuSubButton>
+                                      </SidebarMenuSubItem>
+                                    );
+                                  })}
+                                </SidebarMenuSub>
+                              )}
                             </SidebarMenuItem>
                           );
                         })}

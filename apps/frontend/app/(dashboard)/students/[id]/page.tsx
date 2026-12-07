@@ -23,12 +23,14 @@ import {
   Loader2,
   Mail,
   MapPin,
+  Package,
   Pencil,
   Phone,
   ShieldAlert,
   ShieldCheck,
   Upload,
 } from 'lucide-react';
+import { INVENTORY_CATEGORY_LABELS } from '@nkc/shared-types';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useRef, useState, type ChangeEvent, type DragEvent, type ReactNode } from 'react';
@@ -44,6 +46,7 @@ import {
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { formatDecimal } from '@/lib/formatters/decimal';
 import { formatSensitiveIdentifier } from '@/lib/formatters/sensitive';
 import { useTheme } from '@/components/theme/theme-provider';
@@ -214,6 +217,34 @@ interface StudentAuditEntry {
   user?: { email?: string | null } | null;
 }
 
+interface StudentIssuedInventoryItem {
+  id: string;
+  issueType: string;
+  quantity: number;
+  isPaid: boolean;
+  unitPrice: number;
+  totalAmount: number;
+  issuedAt: string;
+  recipientNote?: string | null;
+  item: {
+    id: string;
+    name: string;
+    sku: string;
+    category: string;
+    unit: string;
+    price: number;
+  };
+  session?: { id: string; name: string } | null;
+  issuedBy?: { id: string; name?: string | null; email: string } | null;
+  feeInstallment?: {
+    id: string;
+    amountDue: number;
+    amountPaid: number;
+    status: string;
+    dueDate: string;
+  } | null;
+}
+
 interface StudentProfile {
   id: string;
   firstName: string;
@@ -250,6 +281,7 @@ interface StudentProfile {
   examResults: StudentExamResult[];
   examHistory?: StudentExamHistoryItem[];
   performanceSummary?: StudentPerformanceSummary;
+  issuedInventory?: StudentIssuedInventoryItem[];
   auditHistory: StudentAuditEntry[];
 }
 
@@ -1511,6 +1543,102 @@ function AuditTab({ student }: { student: StudentProfile }) {
   );
 }
 
+function IssuedItemsTab({ student }: { student: StudentProfile }) {
+  const categoryLabels = new Map<string, string>(
+    Object.entries(INVENTORY_CATEGORY_LABELS),
+  );
+  const items = student.issuedInventory ?? [];
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+        <div>
+          <ProfileSectionTitle>Issued Inventory &amp; Materials</ProfileSectionTitle>
+          <CardDescription>
+            Study kits, books, uniforms, and supplies distributed to this student with live fee billing status.
+          </CardDescription>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" asChild>
+            <Link href={`/fees/${student.id}`}>Fee Ledger</Link>
+          </Button>
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/operations/inventory">Inventory Store</Link>
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent>
+        {items.length > 0 ? (
+          <Table aria-label="Student issued inventory">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Item &amp; SKU</TableHead>
+                <TableHead>Category</TableHead>
+                <TableHead className="text-right">Qty</TableHead>
+                <TableHead>Issued Date</TableHead>
+                <TableHead className="text-right">Billing</TableHead>
+                <TableHead className="text-right">Fee Status</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {items.map((issuance) => (
+                <TableRow key={issuance.id}>
+                  <TableCell>
+                    <div className="font-medium text-foreground">{issuance.item.name}</div>
+                    <div className="numeric text-xs text-muted-foreground">
+                      {issuance.item.sku}
+                      {issuance.recipientNote ? ` · ${issuance.recipientNote}` : ''}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant="outline">
+                      {categoryLabels.get(issuance.item.category) ?? issuance.item.category}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="numeric text-right font-semibold text-foreground">
+                    {issuance.quantity} {issuance.item.unit || 'pcs'}
+                  </TableCell>
+                  <TableCell className="numeric text-xs text-muted-foreground">
+                    {formatDate(issuance.issuedAt)}
+                  </TableCell>
+                  <TableCell className="numeric text-right">
+                    {issuance.isPaid && issuance.totalAmount > 0 ? (
+                      <span className="font-semibold text-foreground">
+                        {formatCurrencyFromPaise(issuance.totalAmount)}
+                      </span>
+                    ) : (
+                      <Badge variant="success">Free</Badge>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    {issuance.isPaid && issuance.feeInstallment ? (
+                      <Link href={`/fees/${student.id}`}>
+                        <StatusBadge status={issuance.feeInstallment.status} />
+                      </Link>
+                    ) : issuance.isPaid ? (
+                      <Badge variant="warning">Billed</Badge>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">No charge</span>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        ) : (
+          <EmptyState
+            type="inventory"
+            title="No inventory items issued"
+            description="Books, uniforms, and study kits issued from Inventory Store appear here automatically."
+            action={{ label: 'Go to Inventory', href: '/operations/inventory' }}
+            className="py-8"
+          />
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function StudentProfilePage() {
   const params = useParams();
   const id = params.id as string;
@@ -1831,7 +1959,7 @@ export default function StudentProfilePage() {
       <Tabs defaultValue="overview" className="w-full">
         <TabsList
           aria-label="Student profile sections"
-          className="grid h-auto w-full grid-cols-2 gap-1 p-1 sm:grid-cols-5"
+          className="grid h-auto w-full grid-cols-2 gap-1 p-1 sm:grid-cols-6"
         >
           <TabsTrigger value="overview" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
             <Activity className="h-4 w-4" aria-hidden="true" />
@@ -1851,6 +1979,13 @@ export default function StudentProfilePage() {
               {student.examHistory?.length ?? student.examResults.length}
             </Badge>
           </TabsTrigger>
+          <TabsTrigger value="issued" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
+            <Package className="h-4 w-4" aria-hidden="true" />
+            <span>Issued items</span>
+            <Badge variant="secondary" className="numeric px-1.5 py-0 text-[10px]">
+              {student.issuedInventory?.length ?? 0}
+            </Badge>
+          </TabsTrigger>
           <TabsTrigger value="documents" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
             <FileText className="h-4 w-4" aria-hidden="true" />
             <span>Documents</span>
@@ -1860,7 +1995,7 @@ export default function StudentProfilePage() {
           </TabsTrigger>
           <TabsTrigger
             value="audit"
-            className="col-span-2 gap-1.5 px-2 text-xs sm:col-span-1 sm:px-3 sm:text-sm"
+            className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm"
           >
             <History className="h-4 w-4" aria-hidden="true" />
             Audit log
@@ -1882,6 +2017,9 @@ export default function StudentProfilePage() {
         </TabsContent>
         <TabsContent value="exams" className="mt-4">
           <ExamsTab student={student} />
+        </TabsContent>
+        <TabsContent value="issued" className="mt-4">
+          <IssuedItemsTab student={student} />
         </TabsContent>
         <TabsContent value="documents" className="mt-4">
           <DocumentsTab

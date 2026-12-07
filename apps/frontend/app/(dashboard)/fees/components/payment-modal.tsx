@@ -9,7 +9,7 @@ import {
   Download,
   FileCheck2,
   Globe,
-  Lock,
+  Package,
   Smartphone,
 } from 'lucide-react';
 import { useForm } from 'react-hook-form';
@@ -49,7 +49,13 @@ const PAYMENT_METHODS = [
 ] as const;
 
 const paymentSchema = z.object({
-  amount: z.number().positive('Amount must be greater than 0'),
+  amount: z
+    .string()
+    .trim()
+    .refine((value) => {
+      const parsed = Number.parseFloat(value);
+      return Number.isFinite(parsed) && parsed > 0;
+    }, 'Enter a valid payment amount greater than ₹0'),
   paymentMethod: z.enum(['CASH', 'UPI', 'CHEQUE', 'ONLINE']),
   referenceNumber: z.string().optional(),
 });
@@ -62,8 +68,29 @@ export interface InstallmentSummary {
   amountPaid: number;
   dueDate: string;
   status: string;
+  chargeType?: string | null;
+  installmentNumber?: number | null;
+  totalInstallments?: number | null;
+  label?: string | null;
+  baseAmount?: number | null;
+  tuitionComponent?: number | null;
+  hostelComponent?: number | null;
+  messComponent?: number | null;
+  discountPercent?: number | string | null;
+  discountAmount?: number | null;
   feeStructure?: {
+    id?: string;
     name: string;
+    tuitionAmount?: number;
+    hostelAmount?: number;
+    messAmount?: number;
+  } | null;
+  inventoryIssuance?: {
+    id: string;
+    quantity: number;
+    unitPrice: number;
+    totalAmount: number;
+    item?: { id: string; name: string; sku: string; category: string; unit: string } | null;
   } | null;
 }
 
@@ -77,30 +104,39 @@ interface PaymentModalProps {
 export function PaymentModal({ isOpen, onClose, studentId, installment }: PaymentModalProps) {
   const queryClient = useQueryClient();
   const [receiptUrl, setReceiptUrl] = useState<string | null>(null);
+  const [lastPaidPaise, setLastPaidPaise] = useState<number>(0);
   const [idempotencyKey, setIdempotencyKey] = useState<string>('');
 
   const remainingPaise = installment ? Math.max(0, installment.amountDue - installment.amountPaid) : 0;
-  const maxPayableRupees = remainingPaise / 100;
 
   const form = useForm<PaymentFormValues>({
     resolver: zodResolver(paymentSchema),
     defaultValues: {
-      amount: maxPayableRupees,
+      amount: '',
       paymentMethod: 'CASH',
       referenceNumber: '',
     },
   });
 
   const { reset } = form;
+  const watchedAmountStr = form.watch('amount');
+  const parsedEnteredRupees = Number.parseFloat(watchedAmountStr || '0');
+  const enteredPaise =
+    Number.isFinite(parsedEnteredRupees) && parsedEnteredRupees > 0
+      ? Math.round(parsedEnteredRupees * 100)
+      : 0;
+  const remainingAfterPay = Math.max(0, remainingPaise - enteredPaise);
+  const isPartialAmount = enteredPaise > 0 && enteredPaise < remainingPaise;
 
   useEffect(() => {
     if (isOpen) {
       setReceiptUrl(null);
+      setLastPaidPaise(0);
       setIdempotencyKey(crypto.randomUUID());
       if (installment) {
         const duePaise = Math.max(0, installment.amountDue - installment.amountPaid);
         reset({
-          amount: duePaise / 100,
+          amount: (duePaise / 100).toFixed(duePaise % 100 === 0 ? 0 : 2),
           paymentMethod: 'CASH',
           referenceNumber: '',
         });
@@ -113,7 +149,7 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
       if (!installment) {
         throw new Error('No installment selected');
       }
-      const amountInCents = Math.round(data.amount * 100);
+      const amountInCents = Math.round(Number.parseFloat(data.amount) * 100);
       const res = await apiClient.post(
         `/fees/student/${studentId}/installments/${installment.id}/pay`,
         {
@@ -127,14 +163,24 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
           },
         },
       );
-      return res.data as { receipt?: { documentUrl?: string } };
+      return {
+        paidPaise: amountInCents,
+        response: res.data as { receipt?: { documentUrl?: string } },
+      };
     },
-    onSuccess: (data) => {
-      toast.success('Payment recorded and receipt generated');
+    onSuccess: ({ paidPaise, response }) => {
+      setLastPaidPaise(paidPaise);
+      toast.success(
+        paidPaise < remainingPaise
+          ? 'Partial payment recorded and receipt generated.'
+          : 'Full payment recorded and receipt generated.',
+      );
       queryClient.invalidateQueries({ queryKey: ['student-ledger', studentId] });
       queryClient.invalidateQueries({ queryKey: ['fees-ledger'] });
-      if (data.receipt?.documentUrl) {
-        setReceiptUrl(data.receipt.documentUrl);
+      queryClient.invalidateQueries({ queryKey: ['student', studentId] });
+      queryClient.invalidateQueries({ queryKey: ['inventory-issuances'] });
+      if (response.receipt?.documentUrl) {
+        setReceiptUrl(response.receipt.documentUrl);
       } else {
         onClose();
       }
@@ -145,10 +191,10 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
   });
 
   const onSubmit = (data: PaymentFormValues) => {
-    const submittedPaise = Math.round(data.amount * 100);
-    if (submittedPaise !== remainingPaise) {
+    const submittedPaise = Math.round(Number.parseFloat(data.amount) * 100);
+    if (submittedPaise <= 0 || submittedPaise > remainingPaise) {
       form.setError('amount', {
-        message: `Exact balance of ${formatCurrencyFromPaise(remainingPaise)} is required.`,
+        message: `Enter an amount up to the remaining balance (${formatCurrencyFromPaise(remainingPaise)}).`,
       });
       return;
     }
@@ -157,13 +203,22 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
 
   if (!installment) return null;
 
+  const isInventoryCharge = installment.chargeType === 'INVENTORY_ITEM';
+  const titleText =
+    installment.label || installment.feeStructure?.name || 'Fee Installment';
+
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && !paymentMutation.isPending && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Record Installment Payment</DialogTitle>
+          <DialogTitle className="flex items-center gap-2">
+            {isInventoryCharge && (
+              <Package className="h-4 w-4 text-primary" aria-hidden="true" />
+            )}
+            Record Payment
+          </DialogTitle>
           <DialogDescription>
-            {installment.feeStructure?.name ?? 'Fee Installment'} · Idempotent transaction settlement
+            {titleText} · Partial or full installment settlement
           </DialogDescription>
         </DialogHeader>
 
@@ -173,12 +228,12 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
               <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
             </div>
             <div className="space-y-1">
-              <h3 className="text-lg font-semibold text-foreground">Payment Settled</h3>
+              <h3 className="text-lg font-semibold text-foreground">Payment Recorded</h3>
               <p className="max-w-xs text-sm text-muted-foreground">
                 <span className="numeric font-semibold text-foreground">
-                  {formatCurrencyFromPaise(remainingPaise)}
+                  {formatCurrencyFromPaise(lastPaidPaise || remainingPaise)}
                 </span>{' '}
-                has been recorded and your official PDF receipt is ready.
+                has been posted to the student ledger and your official PDF receipt is ready.
               </p>
             </div>
             <div className="mt-2 flex flex-wrap justify-center gap-2">
@@ -201,11 +256,10 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
                 name="amount"
                 render={({ field }) => (
                   <FormItem>
-                    <div className="flex items-center justify-between gap-2">
-                      <FormLabel>Exact Amount Due (₹)</FormLabel>
-                      <Badge variant="primary" className="gap-1 text-[10px]">
-                        <Lock className="h-3 w-3" aria-hidden="true" />
-                        Full Settlement Policy
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <FormLabel>Payment Amount (₹)</FormLabel>
+                      <Badge variant={isPartialAmount ? 'warning' : 'primary'} className="text-[10px]">
+                        {isPartialAmount ? 'Partial Settlement' : 'Full Settlement'}
                       </Badge>
                     </div>
                     <FormControl>
@@ -216,19 +270,58 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
                         <NumericInput
                           allowDecimal
                           maxDecimals={2}
-                          readOnly
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
                           value={field.value}
-                          className="cursor-not-allowed bg-muted pl-7 font-semibold text-foreground"
+                          onValueChange={field.onChange}
+                          className="pl-7 font-semibold text-foreground"
                         />
                       </div>
                     </FormControl>
-                    <p className="text-xs text-muted-foreground">
-                      Settlement amount locked at{' '}
-                      <span className="numeric font-semibold text-foreground">
-                        {formatCurrencyFromPaise(remainingPaise)}
-                      </span>{' '}
-                      (partial payments are disabled by ledger policy).
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2 text-xs"
+                          onClick={() =>
+                            form.setValue(
+                              'amount',
+                              (remainingPaise / 100).toFixed(remainingPaise % 100 === 0 ? 0 : 2),
+                              { shouldValidate: true },
+                            )
+                          }
+                        >
+                          Full ({formatCurrencyFromPaise(remainingPaise)})
+                        </Button>
+                        {remainingPaise >= 200 && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => {
+                              const halfPaise = Math.round(remainingPaise / 2);
+                              form.setValue(
+                                'amount',
+                                (halfPaise / 100).toFixed(halfPaise % 100 === 0 ? 0 : 2),
+                                { shouldValidate: true },
+                              );
+                            }}
+                          >
+                            50%
+                          </Button>
+                        )}
+                      </div>
+                      <span className="text-xs text-muted-foreground">
+                        Remaining after pay:{' '}
+                        <strong className="numeric text-foreground">
+                          {formatCurrencyFromPaise(remainingAfterPay)}
+                        </strong>
+                      </span>
+                    </div>
                     <FormMessage />
                   </FormItem>
                 )}

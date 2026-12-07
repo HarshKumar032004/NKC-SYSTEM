@@ -5,15 +5,26 @@ import Link from 'next/link';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  ArrowUpRight,
   Boxes,
+  History,
   IdCard,
+  IndianRupee,
   Package,
   PackagePlus,
+  Pencil,
   Plus,
   Search,
   Send,
   X,
 } from 'lucide-react';
+import {
+  INVENTORY_CATEGORIES,
+  INVENTORY_CATEGORY_LABELS,
+  INVENTORY_ISSUE_TYPE_LABELS,
+  type InventoryCategory,
+  type InventoryIssueType,
+} from '@nkc/shared-types';
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
@@ -21,9 +32,10 @@ import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAuthStore } from '@/store/auth-store';
 import { StudentSearchCombobox } from '@/components/operations/entity-combobox';
-import { Badge } from '@/components/ui/badge';
+import { Badge, StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -53,17 +65,24 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
 
-type InventoryCategory = 'BOOK' | 'UNIFORM' | 'MERCH';
+const CATEGORY_LABEL_MAP = new Map<string, string>(
+  Object.entries(INVENTORY_CATEGORY_LABELS),
+);
 
-const CATEGORY_CONFIG = new Map<
-  string,
-  { label: string; variant: 'primary' | 'info' | 'warning' }
->([
-  ['BOOK', { label: 'Books', variant: 'primary' }],
-  ['UNIFORM', { label: 'Uniform', variant: 'info' }],
-  ['MERCH', { label: 'Merchandise', variant: 'warning' }],
+const ISSUE_TYPE_LABEL_MAP = new Map<string, string>(
+  Object.entries(INVENTORY_ISSUE_TYPE_LABELS),
+);
+
+const CATEGORY_VARIANT_MAP = new Map<string, 'primary' | 'info' | 'warning' | 'secondary'>([
+  ['BOOK', 'primary'],
+  ['STUDY_MATERIAL', 'primary'],
+  ['UNIFORM', 'info'],
+  ['LAB_KIT', 'info'],
+  ['ID_ACCESSORIES', 'warning'],
+  ['MERCH', 'warning'],
 ]);
 
 interface InventoryItem {
@@ -74,49 +93,100 @@ interface InventoryItem {
   stockQuantity: number;
   minStockThreshold: number;
   price: number;
+  isStudentIssuable: boolean;
+  isPaidForStudent: boolean;
+  unit: string;
+  _count?: { issuances: number };
+}
+
+interface InventoryIssuanceRecord {
+  id: string;
+  issueType: InventoryIssueType | string;
+  quantity: number;
+  isPaid: boolean;
+  unitPrice: number;
+  totalAmount: number;
+  issuedAt: string;
+  recipientNote?: string | null;
+  item: {
+    id: string;
+    name: string;
+    sku: string;
+    category: string;
+    unit: string;
+    price: number;
+  };
+  student?: {
+    id: string;
+    firstName: string;
+    lastName: string;
+    enrollmentNumber?: string | null;
+  } | null;
+  session?: { id: string; name: string } | null;
+  issuedBy?: { id: string; name?: string | null; email: string } | null;
+  feeInstallment?: {
+    id: string;
+    amountDue: number;
+    amountPaid: number;
+    status: string;
+    dueDate: string;
+  } | null;
 }
 
 export default function InventoryDashboardPage() {
   const queryClient = useQueryClient();
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
 
+  const [activeTab, setActiveTab] = useState<'catalog' | 'history'>('catalog');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [issuableFilter, setIssuableFilter] = useState<'ALL' | 'STUDENT' | 'INTERNAL' | 'LOW'>('ALL');
+  const [historyTypeFilter, setHistoryTypeFilter] = useState<string>('ALL');
 
   const [issueModalOpen, setIssueModalOpen] = useState(false);
   const [restockModalOpen, setRestockModalOpen] = useState(false);
-  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [itemModalOpen, setItemModalOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
   const [selectedItem, setSelectedItem] = useState<InventoryItem | null>(null);
 
-  // Issue Material State
+  // Issue Modal State
+  const [issueMode, setIssueMode] = useState<'STUDENT_ISSUE' | 'INTERNAL_USE'>('STUDENT_ISSUE');
   const [studentId, setStudentId] = useState('');
   const [issueQuantity, setIssueQuantity] = useState('1');
+  const [issuePaidOverride, setIssuePaidOverride] = useState(false);
+  const [issueDueDate, setIssueDueDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [issueRemarks, setIssueRemarks] = useState('');
   const [issueErrors, setIssueErrors] = useState<{ studentId?: string; quantity?: string }>({});
 
-  // Add Stock State
+  // Restock State
   const [restockItemId, setRestockItemId] = useState('');
   const [restockQty, setRestockQty] = useState('10');
   const [restockRemarks, setRestockRemarks] = useState('');
   const [restockErrors, setRestockErrors] = useState<{ itemId?: string; quantity?: string }>({});
 
-  // Add New Item State
-  const [newItemData, setNewItemData] = useState<{
+  // Add / Edit Item State
+  const [itemForm, setItemForm] = useState<{
     name: string;
     category: InventoryCategory;
     sku: string;
+    unit: string;
     price: string;
     minStockThreshold: string;
     initialStock: string;
+    isStudentIssuable: boolean;
+    isPaidForStudent: boolean;
   }>({
     name: '',
     category: 'BOOK',
     sku: '',
+    unit: 'pcs',
     price: '0',
     minStockThreshold: '10',
     initialStock: '0',
+    isStudentIssuable: true,
+    isPaidForStudent: false,
   });
-  const [addErrors, setAddErrors] = useState<{
+  const [itemErrors, setItemErrors] = useState<{
     name?: string;
     sku?: string;
     price?: string;
@@ -139,75 +209,110 @@ export default function InventoryDashboardPage() {
     placeholderData: keepPreviousData,
   });
 
+  const {
+    data: issuances = [],
+    isLoading: loadingHistory,
+    refetch: refetchHistory,
+  } = useQuery<InventoryIssuanceRecord[]>({
+    queryKey: ['inventory-issuances', activeBranchId],
+    queryFn: async () => {
+      const { data } = await apiClient.get<InventoryIssuanceRecord[]>(
+        '/operations/inventory/issuances',
+      );
+      return Array.isArray(data) ? data : [];
+    },
+    enabled: !!activeBranchId,
+  });
+
   const issueMutation = useMutation({
     mutationFn: async (payload: {
-      studentId: string;
       itemId: string;
+      issueType: 'STUDENT_ISSUE' | 'INTERNAL_USE';
+      studentId?: string;
       quantity: number;
-      remarks?: string;
+      isPaidOverride?: boolean;
+      dueDate?: string;
+      recipientNote?: string;
     }) => {
-      const { data } = await apiClient.post('/operations/inventory/issue', payload);
+      const { itemId, ...body } = payload;
+      const { data } = await apiClient.post(`/operations/inventory/${itemId}/issue`, body);
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       queryClient.invalidateQueries({ queryKey: ['inventory', activeBranchId] });
+      queryClient.invalidateQueries({ queryKey: ['inventory-issuances', activeBranchId] });
+      queryClient.invalidateQueries({ queryKey: ['fees-ledger'] });
+      if (vars.studentId) {
+        queryClient.invalidateQueries({ queryKey: ['student-ledger', vars.studentId] });
+        queryClient.invalidateQueries({ queryKey: ['student', vars.studentId] });
+      }
       setIssueModalOpen(false);
       setSelectedItem(null);
       setStudentId('');
       setIssueQuantity('1');
       setIssueRemarks('');
-      toast.success('Material issued to student.');
+      toast.success(
+        vars.issueType === 'STUDENT_ISSUE'
+          ? vars.isPaidOverride
+            ? 'Item issued to student and charge posted to fee ledger.'
+            : 'Free study material issued to student.'
+          : 'Internal stock consumption recorded.',
+      );
     },
     onError: (err: unknown) => {
-      toast.error(getApiErrorMessage(err, 'Failed to issue material.'));
+      toast.error(getApiErrorMessage(err, 'Failed to issue inventory item.'));
     },
   });
 
   const restockMutation = useMutation({
     mutationFn: async (payload: { itemId: string; quantity: number; remarks?: string }) => {
-      const { data } = await apiClient.post('/operations/inventory/stock', payload);
+      const { itemId, ...body } = payload;
+      const { data } = await apiClient.post(`/operations/inventory/${itemId}/restock`, body);
       return data;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['inventory', activeBranchId] });
+      queryClient.invalidateQueries({ queryKey: ['inventory-issuances', activeBranchId] });
       setRestockModalOpen(false);
       setRestockItemId('');
       setRestockQty('10');
       setRestockRemarks('');
-      toast.success('Stock replenished.');
+      toast.success('Stock replenished and logged.');
     },
     onError: (err: unknown) => {
       toast.error(getApiErrorMessage(err, 'Failed to replenish stock.'));
     },
   });
 
-  const addMutation = useMutation({
+  const saveItemMutation = useMutation({
     mutationFn: async (payload: {
+      id?: string;
       name: string;
       category: InventoryCategory;
       sku: string;
+      unit: string;
       price: number;
       minStockThreshold: number;
-      initialStock: number;
+      initialStock?: number;
+      isStudentIssuable: boolean;
+      isPaidForStudent: boolean;
     }) => {
-      const { data } = await apiClient.post('/operations/inventory', payload);
+      const { id, ...body } = payload;
+      if (id) {
+        const { data } = await apiClient.patch(`/operations/inventory/${id}`, body);
+        return data;
+      }
+      const { data } = await apiClient.post('/operations/inventory', body);
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       queryClient.invalidateQueries({ queryKey: ['inventory', activeBranchId] });
-      setAddModalOpen(false);
-      toast.success('Inventory item created.');
-      setNewItemData({
-        name: '',
-        category: 'BOOK',
-        sku: '',
-        price: '0',
-        minStockThreshold: '10',
-        initialStock: '0',
-      });
+      setItemModalOpen(false);
+      setEditingItem(null);
+      toast.success(vars.id ? 'Inventory item updated.' : 'Inventory item created.');
     },
     onError: (err: unknown) => {
-      toast.error(getApiErrorMessage(err, 'Failed to add inventory item.'));
+      toast.error(getApiErrorMessage(err, 'Failed to save inventory item.'));
     },
   });
 
@@ -215,12 +320,16 @@ export default function InventoryDashboardPage() {
     let totalUnits = 0;
     let lowStockCount = 0;
     let stockValuePaise = 0;
+    let studentIssuableCount = 0;
 
     for (const item of inventory) {
       totalUnits += item.stockQuantity;
       stockValuePaise += item.stockQuantity * (item.price || 0);
       if (item.stockQuantity <= item.minStockThreshold) {
         lowStockCount += 1;
+      }
+      if (item.isStudentIssuable) {
+        studentIssuableCount += 1;
       }
     }
 
@@ -229,6 +338,7 @@ export default function InventoryDashboardPage() {
       totalUnits,
       lowStockCount,
       stockValuePaise,
+      studentIssuableCount,
     };
   }, [inventory]);
 
@@ -240,14 +350,76 @@ export default function InventoryDashboardPage() {
         item.name.toLowerCase().includes(q) ||
         item.sku.toLowerCase().includes(q);
       const matchesCategory = categoryFilter === 'ALL' || item.category === categoryFilter;
-      return matchesQuery && matchesCategory;
+      const matchesIssuable =
+        issuableFilter === 'ALL' ||
+        (issuableFilter === 'STUDENT' && item.isStudentIssuable) ||
+        (issuableFilter === 'INTERNAL' && !item.isStudentIssuable) ||
+        (issuableFilter === 'LOW' && item.stockQuantity <= item.minStockThreshold);
+      return matchesQuery && matchesCategory && matchesIssuable;
     });
-  }, [categoryFilter, inventory, searchQuery]);
+  }, [categoryFilter, inventory, issuableFilter, searchQuery]);
+
+  const filteredIssuances = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return issuances.filter((row) => {
+      if (historyTypeFilter !== 'ALL' && row.issueType !== historyTypeFilter) return false;
+      if (!q) return true;
+      const studentName = row.student
+        ? `${row.student.firstName} ${row.student.lastName}`.toLowerCase()
+        : '';
+      return (
+        row.item.name.toLowerCase().includes(q) ||
+        row.item.sku.toLowerCase().includes(q) ||
+        studentName.includes(q) ||
+        (row.recipientNote ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [issuances, historyTypeFilter, searchQuery]);
+
+  const openAddItemModal = () => {
+    setEditingItem(null);
+    setItemForm({
+      name: '',
+      category: 'STUDY_MATERIAL',
+      sku: '',
+      unit: 'pcs',
+      price: '0',
+      minStockThreshold: '10',
+      initialStock: '0',
+      isStudentIssuable: true,
+      isPaidForStudent: false,
+    });
+    setItemErrors({});
+    setItemModalOpen(true);
+  };
+
+  const openEditItemModal = (item: InventoryItem) => {
+    setEditingItem(item);
+    const pricePaise = item.price || 0;
+    setItemForm({
+      name: item.name,
+      category: (INVENTORY_CATEGORIES.includes(item.category as InventoryCategory)
+        ? item.category
+        : 'OTHER') as InventoryCategory,
+      sku: item.sku,
+      unit: item.unit || 'pcs',
+      price: (pricePaise / 100).toFixed(pricePaise % 100 === 0 ? 0 : 2),
+      minStockThreshold: String(item.minStockThreshold),
+      initialStock: String(item.stockQuantity),
+      isStudentIssuable: Boolean(item.isStudentIssuable),
+      isPaidForStudent: Boolean(item.isPaidForStudent),
+    });
+    setItemErrors({});
+    setItemModalOpen(true);
+  };
 
   const openIssueModal = (item: InventoryItem) => {
     setSelectedItem(item);
+    setIssueMode(item.isStudentIssuable ? 'STUDENT_ISSUE' : 'INTERNAL_USE');
     setStudentId('');
     setIssueQuantity('1');
+    setIssuePaidOverride(Boolean(item.isPaidForStudent));
+    setIssueDueDate(new Date().toISOString().slice(0, 10));
     setIssueRemarks('');
     setIssueErrors({});
     setIssueModalOpen(true);
@@ -265,13 +437,13 @@ export default function InventoryDashboardPage() {
     e.preventDefault();
     const errors: { studentId?: string; quantity?: string } = {};
     const parsedQuantity = Number(issueQuantity);
-    if (!selectedItem || !studentId) {
-      errors.studentId = 'Please select a student before issuing material.';
+    if (issueMode === 'STUDENT_ISSUE' && (!selectedItem || !studentId)) {
+      errors.studentId = 'Please select a student before issuing to a student.';
     }
     if (issueQuantity.trim() === '' || !Number.isInteger(parsedQuantity) || parsedQuantity < 1) {
       errors.quantity = 'Enter a whole quantity of at least 1.';
     } else if (selectedItem && parsedQuantity > selectedItem.stockQuantity) {
-      errors.quantity = `Cannot exceed available stock (${selectedItem.stockQuantity}).`;
+      errors.quantity = `Cannot exceed available stock (${selectedItem.stockQuantity} ${selectedItem.unit}).`;
     }
     if (Object.keys(errors).length > 0) {
       setIssueErrors(errors);
@@ -280,10 +452,17 @@ export default function InventoryDashboardPage() {
     }
     setIssueErrors({});
     issueMutation.mutate({
-      studentId,
       itemId: selectedItem!.id,
+      issueType: issueMode,
+      ...(issueMode === 'STUDENT_ISSUE' ? { studentId } : {}),
       quantity: parsedQuantity,
-      remarks: issueRemarks.trim() || undefined,
+      ...(issueMode === 'STUDENT_ISSUE'
+        ? {
+            isPaidOverride: issuePaidOverride,
+            ...(issuePaidOverride && issueDueDate ? { dueDate: issueDueDate } : {}),
+          }
+        : {}),
+      recipientNote: issueRemarks.trim() || undefined,
     });
   };
 
@@ -310,7 +489,7 @@ export default function InventoryDashboardPage() {
     });
   };
 
-  const handleAdd = (e: React.FormEvent) => {
+  const handleSaveItem = (e: React.FormEvent) => {
     e.preventDefault();
     const errors: {
       name?: string;
@@ -320,11 +499,11 @@ export default function InventoryDashboardPage() {
       minStockThreshold?: string;
     } = {};
 
-    const trimmedName = newItemData.name.trim();
-    const trimmedSku = newItemData.sku.trim().toUpperCase();
-    const parsedPriceRupees = Number.parseFloat(newItemData.price);
-    const parsedInitialStock = Number(newItemData.initialStock);
-    const parsedMinThreshold = Number(newItemData.minStockThreshold);
+    const trimmedName = itemForm.name.trim();
+    const trimmedSku = itemForm.sku.trim().toUpperCase();
+    const parsedPriceRupees = Number.parseFloat(itemForm.price || '0');
+    const parsedInitialStock = Number(itemForm.initialStock || '0');
+    const parsedMinThreshold = Number(itemForm.minStockThreshold || '0');
 
     if (trimmedName.length < 2) {
       errors.name = 'Item name must be at least 2 characters.';
@@ -332,52 +511,50 @@ export default function InventoryDashboardPage() {
     if (trimmedSku.length < 2) {
       errors.sku = 'SKU / code must be at least 2 characters.';
     }
-    if (
-      newItemData.price.trim() === '' ||
-      !Number.isFinite(parsedPriceRupees) ||
-      parsedPriceRupees < 0
-    ) {
+    if (!Number.isFinite(parsedPriceRupees) || parsedPriceRupees < 0) {
       errors.price = 'Unit price must be zero or positive.';
     }
-    if (
-      newItemData.initialStock.trim() === '' ||
-      !Number.isInteger(parsedInitialStock) ||
-      parsedInitialStock < 0
-    ) {
+    if (!editingItem && (!Number.isInteger(parsedInitialStock) || parsedInitialStock < 0)) {
       errors.initialStock = 'Initial stock must be a non-negative whole number.';
     }
-    if (
-      newItemData.minStockThreshold.trim() === '' ||
-      !Number.isInteger(parsedMinThreshold) ||
-      parsedMinThreshold < 0
-    ) {
+    if (!Number.isInteger(parsedMinThreshold) || parsedMinThreshold < 0) {
       errors.minStockThreshold = 'Threshold must be a non-negative whole number.';
     }
 
     if (Object.keys(errors).length > 0) {
-      setAddErrors(errors);
+      setItemErrors(errors);
       toast.error(Object.values(errors)[0] ?? 'Check inventory item fields.');
       return;
     }
 
-    setAddErrors({});
-    addMutation.mutate({
+    setItemErrors({});
+    saveItemMutation.mutate({
+      ...(editingItem ? { id: editingItem.id } : {}),
       name: trimmedName,
-      category: newItemData.category,
+      category: itemForm.category,
       sku: trimmedSku,
+      unit: itemForm.unit.trim() || 'pcs',
       price: Math.round(parsedPriceRupees * 100),
-      initialStock: parsedInitialStock,
+      ...(!editingItem ? { initialStock: parsedInitialStock } : {}),
       minStockThreshold: parsedMinThreshold,
+      isStudentIssuable: itemForm.isStudentIssuable,
+      isPaidForStudent: itemForm.isStudentIssuable ? itemForm.isPaidForStudent : false,
     });
   };
 
-  const hasActiveFilters = searchQuery !== '' || categoryFilter !== 'ALL';
+  const hasActiveFilters =
+    searchQuery !== '' || categoryFilter !== 'ALL' || issuableFilter !== 'ALL';
+
+  const estimatedIssueTotalPaise =
+    selectedItem && issueMode === 'STUDENT_ISSUE' && issuePaidOverride
+      ? (selectedItem.price || 0) * Math.max(1, Number(issueQuantity) || 0)
+      : 0;
 
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
-        title="Inventory & Material Issuance"
-        description="Track study books, uniforms, and merchandise stock with instant student issuance."
+        title="Inventory & Student Issuance"
+        description="Manage study materials, uniforms, lab kits, and branch supplies with atomic stock & student fee ledger billing."
       >
         <Button variant="outline" size="sm" asChild>
           <Link href="/operations/id-cards">
@@ -388,10 +565,10 @@ export default function InventoryDashboardPage() {
         {inventory.length > 0 && (
           <Button variant="outline" size="sm" onClick={() => openRestockModal()}>
             <PackagePlus className="h-4 w-4" aria-hidden="true" />
-            Add Stock
+            Replenish Stock
           </Button>
         )}
-        <Button size="sm" onClick={() => setAddModalOpen(true)}>
+        <Button size="sm" onClick={openAddItemModal}>
           <Plus className="h-4 w-4" aria-hidden="true" />
           Add Item
         </Button>
@@ -412,53 +589,48 @@ export default function InventoryDashboardPage() {
         </Card>
       ) : (
         <>
-          {/* Stock Health KPI Strip */}
+          {/* KPI Summary Strip */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Card>
               <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                 <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Total SKUs
+                  Catalog Items
                 </CardTitle>
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-subtle text-primary">
-                  <Package className="h-4 w-4" aria-hidden="true" />
+                  <Boxes className="h-4 w-4" aria-hidden="true" />
                 </div>
               </CardHeader>
               <CardContent>
                 <div className="numeric text-2xl font-bold text-foreground">{stats.totalSkus}</div>
-                <p className="mt-1 text-xs text-muted-foreground">Tracked catalog items</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {stats.studentIssuableCount} student-issuable SKUs
+                </p>
               </CardContent>
             </Card>
 
             <Card>
               <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                 <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Units in Stock
+                  Units On Hand
                 </CardTitle>
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
-                  <Boxes className="h-4 w-4" aria-hidden="true" />
+                  <Package className="h-4 w-4" aria-hidden="true" />
                 </div>
               </CardHeader>
               <CardContent>
-                <div className="numeric text-2xl font-bold text-emerald-700 dark:text-emerald-400">
+                <div className="numeric text-2xl font-bold text-foreground">
                   {stats.totalUnits}
                 </div>
-                <p className="mt-1 text-xs text-muted-foreground">Available across branch</p>
+                <p className="mt-1 text-xs text-muted-foreground">Available stock across store</p>
               </CardContent>
             </Card>
 
-            <Card className={stats.lowStockCount > 0 ? 'border-amber-500/40' : undefined}>
+            <Card>
               <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                 <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Low-Stock Alerts
+                  Low Stock Alerts
                 </CardTitle>
-                <div
-                  className={cn(
-                    'flex h-8 w-8 items-center justify-center rounded-lg',
-                    stats.lowStockCount > 0
-                      ? 'bg-rose-500/10 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300'
-                      : 'bg-muted text-muted-foreground',
-                  )}
-                >
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-500/10 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
                   <AlertTriangle className="h-4 w-4" aria-hidden="true" />
                 </div>
               </CardHeader>
@@ -483,7 +655,7 @@ export default function InventoryDashboardPage() {
                   Stock Valuation
                 </CardTitle>
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-500/10 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
-                  <PackagePlus className="h-4 w-4" aria-hidden="true" />
+                  <IndianRupee className="h-4 w-4" aria-hidden="true" />
                 </div>
               </CardHeader>
               <CardContent>
@@ -495,184 +667,396 @@ export default function InventoryDashboardPage() {
             </Card>
           </div>
 
-          {/* Search & Category Filter */}
-          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3.5 shadow-xs">
-            <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
-              <Search
-                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <Input
-                placeholder="Search SKU or item name..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="bg-background pl-9"
-                aria-label="Search inventory items"
-              />
+          <Tabs
+            value={activeTab}
+            onValueChange={(val) => setActiveTab(val as 'catalog' | 'history')}
+            className="space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <TabsList>
+                <TabsTrigger value="catalog" className="gap-1.5">
+                  <Package className="h-4 w-4" aria-hidden="true" />
+                  Stock Catalog
+                  <Badge variant="secondary" className="numeric ml-1 px-1.5 py-0 text-[10px]">
+                    {inventory.length}
+                  </Badge>
+                </TabsTrigger>
+                <TabsTrigger value="history" className="gap-1.5">
+                  <History className="h-4 w-4" aria-hidden="true" />
+                  Issuance &amp; Ledger Log
+                  <Badge variant="secondary" className="numeric ml-1 px-1.5 py-0 text-[10px]">
+                    {issuances.length}
+                  </Badge>
+                </TabsTrigger>
+              </TabsList>
             </div>
 
-            <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-              <SelectTrigger className="w-44 bg-background" aria-label="Filter by category">
-                <SelectValue placeholder="All categories" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ALL">All Categories</SelectItem>
-                <SelectItem value="BOOK">Books</SelectItem>
-                <SelectItem value="UNIFORM">Uniform</SelectItem>
-                <SelectItem value="MERCH">Merchandise</SelectItem>
-              </SelectContent>
-            </Select>
+            <TabsContent value="catalog" className="space-y-4">
+              {/* Filter Bar */}
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3.5 shadow-xs">
+                <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+                  <Search
+                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    placeholder="Search SKU or item name..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="bg-background pl-9"
+                    aria-label="Search inventory items"
+                  />
+                </div>
 
-            {hasActiveFilters && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setSearchQuery('');
-                  setCategoryFilter('ALL');
-                }}
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-                Clear
-              </Button>
-            )}
+                <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+                  <SelectTrigger className="w-48 bg-background" aria-label="Filter by category">
+                    <SelectValue placeholder="All categories" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ALL">All Categories</SelectItem>
+                    {INVENTORY_CATEGORIES.map((cat) => (
+                      <SelectItem key={cat} value={cat}>
+                        {CATEGORY_LABEL_MAP.get(cat) ?? cat}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
 
-            <Badge variant="secondary" className="numeric ml-auto">
-              {filteredInventory.length} of {inventory.length} items
-            </Badge>
-          </div>
+                <Select
+                  value={issuableFilter}
+                  onValueChange={(v) => setIssuableFilter(v as typeof issuableFilter)}
+                >
+                  <SelectTrigger className="w-48 bg-background" aria-label="Filter distribution type">
+                    <SelectValue placeholder="Distribution Scope" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ALL">All Items</SelectItem>
+                    <SelectItem value="STUDENT">Student-Issuable</SelectItem>
+                    <SelectItem value="INTERNAL">Internal Supplies Only</SelectItem>
+                    <SelectItem value="LOW">Low Stock Only</SelectItem>
+                  </SelectContent>
+                </Select>
 
-          {/* Inventory Table */}
-          <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
-            {filteredInventory.length === 0 ? (
-              <EmptyState
-                type={hasActiveFilters ? 'search' : 'inventory'}
-                title={hasActiveFilters ? 'No matching catalog items' : 'No inventory items yet'}
-                description={
-                  hasActiveFilters
-                    ? 'Clear your SKU search or category filter.'
-                    : 'Add books, uniforms, or kits to start tracking stock distribution.'
-                }
-                action={
-                  hasActiveFilters
-                    ? {
-                        label: 'Clear filters',
-                        onClick: () => {
-                          setSearchQuery('');
-                          setCategoryFilter('ALL');
-                        },
-                      }
-                    : { label: 'Add Item', onClick: () => setAddModalOpen(true) }
-                }
-              />
-            ) : (
-              <Table aria-label="Branch inventory list">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>SKU</TableHead>
-                    <TableHead>Item Name</TableHead>
-                    <TableHead>Category</TableHead>
-                    <TableHead>Stock Health</TableHead>
-                    <TableHead className="text-right">Unit Price</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {filteredInventory.map((item) => {
-                    const cat = CATEGORY_CONFIG.get(item.category) ?? {
-                      label: item.category,
-                      variant: 'default' as const,
-                    };
-                    const isOut = item.stockQuantity <= 0;
-                    const isLow = item.stockQuantity <= item.minStockThreshold;
-                    const benchmark = Math.max(item.minStockThreshold * 2, item.stockQuantity, 1);
-                    const stockPct = Math.min(100, Math.round((item.stockQuantity / benchmark) * 100));
+                {hasActiveFilters && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setCategoryFilter('ALL');
+                      setIssuableFilter('ALL');
+                    }}
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    Clear
+                  </Button>
+                )}
 
-                    return (
-                      <TableRow key={item.id}>
-                        <TableCell>
-                          <span className="numeric rounded border border-border bg-muted/60 px-2 py-0.5 text-xs font-medium text-foreground">
-                            {item.sku}
-                          </span>
-                        </TableCell>
-                        <TableCell className="font-medium text-foreground">{item.name}</TableCell>
-                        <TableCell>
-                          <Badge variant={cat.variant}>{cat.label}</Badge>
-                        </TableCell>
-                        <TableCell>
-                          <div className="w-36 space-y-1">
-                            <div className="flex items-center justify-between text-xs">
-                              <span
-                                className={cn(
-                                  'numeric font-bold',
-                                  isOut
-                                    ? 'text-rose-700 dark:text-rose-400'
-                                    : isLow
-                                      ? 'text-amber-700 dark:text-amber-300'
-                                      : 'text-emerald-700 dark:text-emerald-400',
-                                )}
-                              >
-                                {item.stockQuantity} units
-                              </span>
-                              {isLow && (
-                                <Badge variant={isOut ? 'error' : 'warning'} className="px-1.5 py-0 text-[10px]">
-                                  {isOut ? 'Out' : 'Low'}
-                                </Badge>
-                              )}
-                            </div>
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                              <div
-                                className={cn(
-                                  'h-full rounded-full transition-[width] duration-300',
-                                  isOut
-                                    ? 'bg-rose-500'
-                                    : isLow
-                                      ? 'bg-amber-500'
-                                      : 'bg-emerald-600 dark:bg-emerald-500',
-                                )}
-                                style={{ width: `${stockPct}%` }}
-                              />
-                            </div>
-                          </div>
-                        </TableCell>
-                        <TableCell className="numeric text-right font-semibold text-foreground">
-                          {item.price > 0 ? formatCurrencyFromPaise(item.price) : 'Free'}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => openRestockModal(item)}
-                            >
-                              <PackagePlus className="h-3.5 w-3.5" aria-hidden="true" />
-                              Restock
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => openIssueModal(item)}
-                              disabled={item.stockQuantity <= 0}
-                            >
-                              <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                              Issue Material
-                            </Button>
-                          </div>
-                        </TableCell>
+                <Badge variant="secondary" className="numeric ml-auto">
+                  {filteredInventory.length} of {inventory.length} items
+                </Badge>
+              </div>
+
+              {/* Catalog Table */}
+              <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+                {filteredInventory.length === 0 ? (
+                  <EmptyState
+                    type={hasActiveFilters ? 'search' : 'inventory'}
+                    title={hasActiveFilters ? 'No matching catalog items' : 'No inventory items yet'}
+                    description={
+                      hasActiveFilters
+                        ? 'Clear your search or category filter.'
+                        : 'Add books, uniforms, lab kits, or stationery to start tracking stock.'
+                    }
+                    action={
+                      hasActiveFilters
+                        ? {
+                            label: 'Clear filters',
+                            onClick: () => {
+                              setSearchQuery('');
+                              setCategoryFilter('ALL');
+                              setIssuableFilter('ALL');
+                            },
+                          }
+                        : { label: 'Add Item', onClick: openAddItemModal }
+                    }
+                  />
+                ) : (
+                  <Table aria-label="Branch inventory catalog">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>SKU</TableHead>
+                        <TableHead>Item &amp; Billing Policy</TableHead>
+                        <TableHead>Category</TableHead>
+                        <TableHead>Stock Health</TableHead>
+                        <TableHead className="text-right">Unit Price</TableHead>
+                        <TableHead className="text-right">Actions</TableHead>
                       </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            )}
-          </div>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredInventory.map((item) => {
+                        const catLabel = CATEGORY_LABEL_MAP.get(item.category) ?? item.category;
+                        const catVariant = CATEGORY_VARIANT_MAP.get(item.category) ?? 'secondary';
+                        const isOut = item.stockQuantity <= 0;
+                        const isLow = item.stockQuantity <= item.minStockThreshold;
+                        const benchmark = Math.max(item.minStockThreshold * 2, item.stockQuantity, 1);
+                        const stockPct = Math.min(
+                          100,
+                          Math.round((item.stockQuantity / benchmark) * 100),
+                        );
+
+                        return (
+                          <TableRow key={item.id}>
+                            <TableCell>
+                              <span className="numeric rounded border border-border bg-muted/60 px-2 py-0.5 text-xs font-medium text-foreground">
+                                {item.sku}
+                              </span>
+                            </TableCell>
+                            <TableCell>
+                              <div className="space-y-1">
+                                <div className="font-medium text-foreground">{item.name}</div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {item.isStudentIssuable ? (
+                                    item.isPaidForStudent ? (
+                                      <Badge variant="warning" className="text-[10px]">
+                                        Student: Paid (Auto-Bills Fees)
+                                      </Badge>
+                                    ) : (
+                                      <Badge variant="success" className="text-[10px]">
+                                        Student: Free Material
+                                      </Badge>
+                                    )
+                                  ) : (
+                                    <Badge variant="outline" className="text-[10px]">
+                                      Internal Supplies Only
+                                    </Badge>
+                                  )}
+                                </div>
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant={catVariant}>{catLabel}</Badge>
+                            </TableCell>
+                            <TableCell>
+                              <div className="w-40 space-y-1.5">
+                                <div className="flex items-center justify-between text-xs">
+                                  <span
+                                    className={cn(
+                                      'numeric font-semibold',
+                                      isOut
+                                        ? 'text-rose-700 dark:text-rose-400'
+                                        : isLow
+                                          ? 'text-amber-700 dark:text-amber-400'
+                                          : 'text-foreground',
+                                    )}
+                                  >
+                                    {item.stockQuantity} {item.unit || 'pcs'}
+                                  </span>
+                                  <span className="numeric text-[11px] text-muted-foreground">
+                                    min {item.minStockThreshold}
+                                  </span>
+                                </div>
+                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                                  <div
+                                    className={cn(
+                                      'h-full rounded-full transition-[width]',
+                                      isOut
+                                        ? 'bg-rose-500'
+                                        : isLow
+                                          ? 'bg-amber-500'
+                                          : 'bg-emerald-600 dark:bg-emerald-500',
+                                    )}
+                                    style={{ width: `${stockPct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            </TableCell>
+                            <TableCell className="numeric text-right font-semibold text-foreground">
+                              {formatCurrencyFromPaise(item.price || 0)}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => openEditItemModal(item)}
+                                  aria-label={`Edit ${item.name}`}
+                                >
+                                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => openRestockModal(item)}
+                                >
+                                  +Stock
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => openIssueModal(item)}
+                                  disabled={item.stockQuantity <= 0}
+                                >
+                                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                                  Issue
+                                </Button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                )}
+              </div>
+            </TabsContent>
+
+            <TabsContent value="history" className="space-y-4">
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3.5 shadow-xs">
+                <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+                  <Search
+                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    placeholder="Search item, student, or note..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="bg-background pl-9"
+                    aria-label="Search issuance log"
+                  />
+                </div>
+
+                <Select value={historyTypeFilter} onValueChange={setHistoryTypeFilter}>
+                  <SelectTrigger className="w-48 bg-background" aria-label="Filter by issuance type">
+                    <SelectValue placeholder="All Movements" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ALL">All Stock Movements</SelectItem>
+                    <SelectItem value="STUDENT_ISSUE">Student Issues</SelectItem>
+                    <SelectItem value="INTERNAL_USE">Internal Branch Use</SelectItem>
+                    <SelectItem value="RESTOCK">Restocks</SelectItem>
+                    <SelectItem value="ADJUSTMENT">Adjustments</SelectItem>
+                  </SelectContent>
+                </Select>
+
+                <Badge variant="secondary" className="numeric ml-auto">
+                  {filteredIssuances.length} records
+                </Badge>
+              </div>
+
+              <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+                {loadingHistory ? (
+                  <TableSkeleton rows={5} columns={6} />
+                ) : filteredIssuances.length === 0 ? (
+                  <EmptyState
+                    type="inventory"
+                    title="No issuance history yet"
+                    description="Every student distribution, internal allocation, and stock restock appears here."
+                    action={{ label: 'Refresh Log', onClick: () => void refetchHistory() }}
+                  />
+                ) : (
+                  <Table aria-label="Inventory issuance log">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Date</TableHead>
+                        <TableHead>Item</TableHead>
+                        <TableHead>Movement</TableHead>
+                        <TableHead>Recipient / Note</TableHead>
+                        <TableHead className="text-right">Qty</TableHead>
+                        <TableHead className="text-right">Billing &amp; Status</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredIssuances.map((row) => (
+                        <TableRow key={row.id}>
+                          <TableCell className="numeric text-xs text-muted-foreground">
+                            {new Date(row.issuedAt).toLocaleDateString('en-IN', {
+                              day: 'numeric',
+                              month: 'short',
+                              year: 'numeric',
+                            })}
+                          </TableCell>
+                          <TableCell>
+                            <div className="font-medium text-foreground">{row.item.name}</div>
+                            <div className="numeric text-xs text-muted-foreground">
+                              {row.item.sku}
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <Badge
+                              variant={
+                                row.issueType === 'STUDENT_ISSUE'
+                                  ? 'primary'
+                                  : row.issueType === 'RESTOCK'
+                                    ? 'success'
+                                    : 'secondary'
+                              }
+                            >
+                              {ISSUE_TYPE_LABEL_MAP.get(row.issueType) ?? row.issueType}
+                            </Badge>
+                          </TableCell>
+                          <TableCell>
+                            {row.student ? (
+                              <div className="space-y-0.5">
+                                <Link
+                                  href={`/students/${row.student.id}`}
+                                  className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                                >
+                                  {row.student.firstName} {row.student.lastName}
+                                  <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                                </Link>
+                                {row.recipientNote && (
+                                  <p className="text-xs text-muted-foreground">{row.recipientNote}</p>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">
+                                {row.recipientNote || 'Branch store log'}
+                              </span>
+                            )}
+                          </TableCell>
+                          <TableCell className="numeric text-right font-semibold text-foreground">
+                            {row.quantity} {row.item.unit || 'pcs'}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {row.issueType === 'STUDENT_ISSUE' ? (
+                              row.isPaid && row.totalAmount > 0 ? (
+                                <div className="flex flex-col items-end gap-1">
+                                  <span className="numeric font-semibold text-foreground">
+                                    {formatCurrencyFromPaise(row.totalAmount)}
+                                  </span>
+                                  {row.feeInstallment ? (
+                                    <Link href={`/fees/${row.student?.id ?? ''}`}>
+                                      <StatusBadge status={row.feeInstallment.status} />
+                                    </Link>
+                                  ) : (
+                                    <Badge variant="warning">Billed</Badge>
+                                  )}
+                                </div>
+                              ) : (
+                                <Badge variant="success">Free Issue</Badge>
+                              )
+                            ) : (
+                              <span className="text-xs text-muted-foreground">—</span>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                )}
+              </div>
+            </TabsContent>
+          </Tabs>
         </>
       )}
 
-      {/* Issue Material Modal */}
+      {/* Atomic Issue Modal */}
       <Dialog
         open={issueModalOpen}
         onOpenChange={(open) => {
@@ -681,64 +1065,143 @@ export default function InventoryDashboardPage() {
           }
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>Issue Material</DialogTitle>
+            <DialogTitle>Issue Stock Item</DialogTitle>
             <DialogDescription>
               {selectedItem
-                ? `Distribute "${selectedItem.name}" (${selectedItem.stockQuantity} available) to an enrolled student.`
-                : 'Select a student and quantity to record material distribution.'}
+                ? `${selectedItem.name} · ${selectedItem.stockQuantity} ${selectedItem.unit || 'pcs'} in stock`
+                : 'Select distribution recipient and quantity.'}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleIssue} className="space-y-4 pt-1">
-            <div className="space-y-2">
-              <Label htmlFor="issue-student-select">
-                Student <span className="text-destructive">*</span>
-              </Label>
-              <StudentSearchCombobox
-                id="issue-student-select"
-                value={studentId}
-                onChange={(val) => {
-                  setIssueErrors((prev) => ({ ...prev, studentId: undefined }));
-                  setStudentId(val);
-                }}
-                disabled={issueMutation.isPending}
-              />
-              {issueErrors.studentId && (
-                <p className="text-xs font-medium text-destructive">{issueErrors.studentId}</p>
+            {selectedItem && (
+              <div className="grid grid-cols-2 gap-2 rounded-xl border border-border bg-muted/35 p-1">
+                <button
+                  type="button"
+                  disabled={!selectedItem.isStudentIssuable}
+                  onClick={() => setIssueMode('STUDENT_ISSUE')}
+                  className={cn(
+                    'rounded-lg px-3 py-2 text-xs font-semibold transition-colors',
+                    issueMode === 'STUDENT_ISSUE'
+                      ? 'bg-card text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground',
+                    !selectedItem.isStudentIssuable && 'cursor-not-allowed opacity-50',
+                  )}
+                >
+                  Issue to Student
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIssueMode('INTERNAL_USE')}
+                  className={cn(
+                    'rounded-lg px-3 py-2 text-xs font-semibold transition-colors',
+                    issueMode === 'INTERNAL_USE'
+                      ? 'bg-card text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  Internal Branch Use
+                </button>
+              </div>
+            )}
+
+            {issueMode === 'STUDENT_ISSUE' && (
+              <div className="space-y-2">
+                <Label htmlFor="issue-student-select">
+                  Student <span className="text-destructive">*</span>
+                </Label>
+                <StudentSearchCombobox
+                  id="issue-student-select"
+                  value={studentId}
+                  onChange={(val) => {
+                    setIssueErrors((prev) => ({ ...prev, studentId: undefined }));
+                    setStudentId(val);
+                  }}
+                  disabled={issueMutation.isPending}
+                />
+                {issueErrors.studentId && (
+                  <p className="text-xs font-medium text-destructive">{issueErrors.studentId}</p>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="quantity">
+                  Quantity ({selectedItem?.unit || 'pcs'}) <span className="text-destructive">*</span>
+                </Label>
+                <NumericInput
+                  id="quantity"
+                  allowDecimal={false}
+                  placeholder="1"
+                  required
+                  aria-invalid={!!issueErrors.quantity}
+                  disabled={issueMutation.isPending}
+                  value={issueQuantity}
+                  onValueChange={(value) => {
+                    setIssueErrors((prev) => ({ ...prev, quantity: undefined }));
+                    setIssueQuantity(value);
+                  }}
+                />
+                {issueErrors.quantity && (
+                  <p className="text-xs font-medium text-destructive">{issueErrors.quantity}</p>
+                )}
+              </div>
+
+              {issueMode === 'STUDENT_ISSUE' && issuePaidOverride && (
+                <div className="space-y-2">
+                  <Label htmlFor="issue-due-date">Fee Due Date</Label>
+                  <Input
+                    id="issue-due-date"
+                    type="date"
+                    value={issueDueDate}
+                    onChange={(e) => setIssueDueDate(e.target.value)}
+                    className="numeric"
+                  />
+                </div>
               )}
             </div>
+
+            {issueMode === 'STUDENT_ISSUE' && selectedItem && (
+              <div className="space-y-2 rounded-xl border border-border bg-muted/35 p-3.5">
+                <div className="flex items-start gap-2.5">
+                  <Checkbox
+                    id="issue-paid-toggle"
+                    checked={issuePaidOverride}
+                    onChange={(e) => setIssuePaidOverride(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <div className="space-y-0.5 text-xs">
+                    <Label htmlFor="issue-paid-toggle" className="cursor-pointer font-semibold">
+                      Bill Student Fee Ledger ({formatCurrencyFromPaise(selectedItem.price)}/
+                      {selectedItem.unit || 'pcs'})
+                    </Label>
+                    <p className="text-muted-foreground">
+                      {issuePaidOverride && estimatedIssueTotalPaise > 0
+                        ? `Automatically posts a ${formatCurrencyFromPaise(estimatedIssueTotalPaise)} Inventory Charge installment to this student's fees.`
+                        : 'Recorded as a free student issuance with ₹0 fee charge.'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
             <div className="space-y-2">
-              <Label htmlFor="quantity">
-                Quantity <span className="text-destructive">*</span>
-              </Label>
-              <NumericInput
-                id="quantity"
-                allowDecimal={false}
-                placeholder="1"
-                required
-                aria-invalid={!!issueErrors.quantity}
-                disabled={issueMutation.isPending}
-                value={issueQuantity}
-                onValueChange={(value) => {
-                  setIssueErrors((prev) => ({ ...prev, quantity: undefined }));
-                  setIssueQuantity(value);
-                }}
-              />
-              {issueErrors.quantity && (
-                <p className="text-xs font-medium text-destructive">{issueErrors.quantity}</p>
-              )}
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="remarks">Remarks (Optional)</Label>
+              <Label htmlFor="remarks">Note / Remarks (Optional)</Label>
               <Input
                 id="remarks"
                 disabled={issueMutation.isPending}
                 value={issueRemarks}
                 onChange={(e) => setIssueRemarks(e.target.value)}
-                placeholder="e.g. Uniform kit or Semester 1 textbook"
+                placeholder={
+                  issueMode === 'STUDENT_ISSUE'
+                    ? 'e.g. Semester 1 printed module kit'
+                    : 'e.g. Classroom A3 lab setup'
+                }
               />
             </div>
+
             <DialogFooter className="border-t border-border pt-4">
               <Button
                 type="button"
@@ -750,7 +1213,7 @@ export default function InventoryDashboardPage() {
               </Button>
               <Button
                 type="submit"
-                disabled={!studentId || issueMutation.isPending}
+                disabled={(issueMode === 'STUDENT_ISSUE' && !studentId) || issueMutation.isPending}
                 isLoading={issueMutation.isPending}
               >
                 {!issueMutation.isPending && <Send className="h-3.5 w-3.5" aria-hidden="true" />}
@@ -761,7 +1224,7 @@ export default function InventoryDashboardPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Add Stock / Restock Modal */}
+      {/* Restock Modal */}
       <Dialog
         open={restockModalOpen}
         onOpenChange={(open) => {
@@ -795,7 +1258,7 @@ export default function InventoryDashboardPage() {
                 <SelectContent>
                   {inventory.map((item) => (
                     <SelectItem key={item.id} value={item.id}>
-                      {item.name} ({item.stockQuantity} left)
+                      {item.name} ({item.stockQuantity} {item.unit || 'pcs'} left)
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -850,183 +1313,227 @@ export default function InventoryDashboardPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Add New Item Modal */}
+      {/* Add / Edit Catalog Item Modal */}
       <Dialog
-        open={addModalOpen}
+        open={itemModalOpen}
         onOpenChange={(open) => {
-          if (!addMutation.isPending) {
-            setAddModalOpen(open);
+          if (!saveItemMutation.isPending) {
+            setItemModalOpen(open);
           }
         }}
       >
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>Add New Inventory Item</DialogTitle>
+            <DialogTitle>{editingItem ? 'Edit Inventory Item' : 'Add Inventory Item'}</DialogTitle>
             <DialogDescription>
-              Create a SKU item for tracking branch stock and student issuance.
+              Configure SKU pricing, unit of measure, and student fee auto-billing policy.
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleAdd} className="space-y-4 pt-1">
+          <form onSubmit={handleSaveItem} className="space-y-4 pt-1">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
-                <Label htmlFor="name">
+                <Label htmlFor="item-name">
                   Item Name <span className="text-destructive">*</span>
                 </Label>
                 <Input
-                  id="name"
+                  id="item-name"
                   required
-                  aria-invalid={!!addErrors.name}
-                  disabled={addMutation.isPending}
-                  value={newItemData.name}
+                  aria-invalid={!!itemErrors.name}
+                  value={itemForm.name}
                   onChange={(e) => {
-                    setAddErrors((prev) => ({ ...prev, name: undefined }));
-                    setNewItemData({ ...newItemData, name: e.target.value });
+                    setItemErrors((prev) => ({ ...prev, name: undefined }));
+                    setItemForm({ ...itemForm, name: e.target.value });
                   }}
-                  placeholder="e.g. Physics Module Vol. 1"
+                  placeholder="e.g. JEE Physics Module Set"
                 />
-                {addErrors.name && (
-                  <p className="text-xs font-medium text-destructive">{addErrors.name}</p>
+                {itemErrors.name && (
+                  <p className="text-xs font-medium text-destructive">{itemErrors.name}</p>
                 )}
               </div>
+
               <div className="space-y-2">
-                <Label htmlFor="sku">
-                  SKU / Code <span className="text-destructive">*</span>
-                </Label>
-                <Input
-                  id="sku"
-                  required
-                  aria-invalid={!!addErrors.sku}
-                  className="numeric"
-                  disabled={addMutation.isPending}
-                  value={newItemData.sku}
-                  onChange={(e) => {
-                    setAddErrors((prev) => ({ ...prev, sku: undefined }));
-                    setNewItemData({ ...newItemData, sku: e.target.value });
-                  }}
-                  placeholder="e.g. PHY-M1-100"
-                />
-                {addErrors.sku && (
-                  <p className="text-xs font-medium text-destructive">{addErrors.sku}</p>
-                )}
-              </div>
-            </div>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <Label htmlFor="category">
+                <Label htmlFor="item-category">
                   Category <span className="text-destructive">*</span>
                 </Label>
                 <Select
-                  disabled={addMutation.isPending}
-                  value={newItemData.category}
+                  value={itemForm.category}
                   onValueChange={(value) =>
-                    setNewItemData({
-                      ...newItemData,
-                      category: value as InventoryCategory,
-                    })
+                    setItemForm({ ...itemForm, category: value as InventoryCategory })
                   }
                 >
-                  <SelectTrigger id="category" aria-label="Item category">
-                    <SelectValue />
+                  <SelectTrigger id="item-category">
+                    <SelectValue placeholder="Category" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="BOOK">Books</SelectItem>
-                    <SelectItem value="UNIFORM">Uniform</SelectItem>
-                    <SelectItem value="MERCH">Merchandise</SelectItem>
+                    {INVENTORY_CATEGORIES.map((cat) => (
+                      <SelectItem key={cat} value={cat}>
+                        {CATEGORY_LABEL_MAP.get(cat) ?? cat}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
               <div className="space-y-2">
-                <Label htmlFor="price">
+                <Label htmlFor="item-sku">
+                  SKU / Code <span className="text-destructive">*</span>
+                </Label>
+                <Input
+                  id="item-sku"
+                  required
+                  aria-invalid={!!itemErrors.sku}
+                  value={itemForm.sku}
+                  onChange={(e) => {
+                    setItemErrors((prev) => ({ ...prev, sku: undefined }));
+                    setItemForm({ ...itemForm, sku: e.target.value });
+                  }}
+                  placeholder="PHY-MOD-01"
+                  className="numeric uppercase"
+                />
+                {itemErrors.sku && (
+                  <p className="text-xs font-medium text-destructive">{itemErrors.sku}</p>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="item-unit">Unit</Label>
+                <Input
+                  id="item-unit"
+                  value={itemForm.unit}
+                  onChange={(e) => setItemForm({ ...itemForm, unit: e.target.value })}
+                  placeholder="pcs / set / kit"
+                />
+              </div>
+
+              <div className="col-span-2 space-y-2 sm:col-span-1">
+                <Label htmlFor="item-price">
                   Unit Price (₹) <span className="text-destructive">*</span>
                 </Label>
-                <div className="relative">
-                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
-                    ₹
-                  </span>
-                  <NumericInput
-                    id="price"
-                    allowDecimal
-                    maxDecimals={2}
-                    placeholder="0.00"
-                    required
-                    aria-invalid={!!addErrors.price}
-                    className="pl-7"
-                    disabled={addMutation.isPending}
-                    value={newItemData.price}
-                    onValueChange={(value) => {
-                      setAddErrors((prev) => ({ ...prev, price: undefined }));
-                      setNewItemData({
-                        ...newItemData,
-                        price: value,
-                      });
-                    }}
-                  />
-                </div>
-                {addErrors.price && (
-                  <p className="text-xs font-medium text-destructive">{addErrors.price}</p>
+                <NumericInput
+                  id="item-price"
+                  allowDecimal
+                  maxDecimals={2}
+                  placeholder="500"
+                  aria-invalid={!!itemErrors.price}
+                  value={itemForm.price}
+                  onValueChange={(value) => {
+                    setItemErrors((prev) => ({ ...prev, price: undefined }));
+                    setItemForm({ ...itemForm, price: value });
+                  }}
+                />
+                {itemErrors.price && (
+                  <p className="text-xs font-medium text-destructive">{itemErrors.price}</p>
                 )}
               </div>
             </div>
+
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {!editingItem && (
+                <div className="space-y-2">
+                  <Label htmlFor="item-stock">Opening Stock</Label>
+                  <NumericInput
+                    id="item-stock"
+                    allowDecimal={false}
+                    placeholder="50"
+                    aria-invalid={!!itemErrors.initialStock}
+                    value={itemForm.initialStock}
+                    onValueChange={(value) => {
+                      setItemErrors((prev) => ({ ...prev, initialStock: undefined }));
+                      setItemForm({ ...itemForm, initialStock: value });
+                    }}
+                  />
+                  {itemErrors.initialStock && (
+                    <p className="text-xs font-medium text-destructive">
+                      {itemErrors.initialStock}
+                    </p>
+                  )}
+                </div>
+              )}
+
               <div className="space-y-2">
-                <Label htmlFor="initialStock">
-                  Initial Stock <span className="text-destructive">*</span>
-                </Label>
+                <Label htmlFor="item-threshold">Low Stock Threshold</Label>
                 <NumericInput
-                  id="initialStock"
-                  allowDecimal={false}
-                  placeholder="0"
-                  required
-                  aria-invalid={!!addErrors.initialStock}
-                  disabled={addMutation.isPending}
-                  value={newItemData.initialStock}
-                  onValueChange={(value) => {
-                    setAddErrors((prev) => ({ ...prev, initialStock: undefined }));
-                    setNewItemData({ ...newItemData, initialStock: value });
-                  }}
-                />
-                {addErrors.initialStock && (
-                  <p className="text-xs font-medium text-destructive">{addErrors.initialStock}</p>
-                )}
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="minThreshold">
-                  Low Stock Alert Threshold <span className="text-destructive">*</span>
-                </Label>
-                <NumericInput
-                  id="minThreshold"
+                  id="item-threshold"
                   allowDecimal={false}
                   placeholder="10"
-                  required
-                  aria-invalid={!!addErrors.minStockThreshold}
-                  disabled={addMutation.isPending}
-                  value={newItemData.minStockThreshold}
+                  aria-invalid={!!itemErrors.minStockThreshold}
+                  value={itemForm.minStockThreshold}
                   onValueChange={(value) => {
-                    setAddErrors((prev) => ({ ...prev, minStockThreshold: undefined }));
-                    setNewItemData({
-                      ...newItemData,
-                      minStockThreshold: value,
-                    });
+                    setItemErrors((prev) => ({ ...prev, minStockThreshold: undefined }));
+                    setItemForm({ ...itemForm, minStockThreshold: value });
                   }}
                 />
-                {addErrors.minStockThreshold && (
+                {itemErrors.minStockThreshold && (
                   <p className="text-xs font-medium text-destructive">
-                    {addErrors.minStockThreshold}
+                    {itemErrors.minStockThreshold}
                   </p>
                 )}
               </div>
             </div>
+
+            <div className="space-y-3 rounded-xl border border-border bg-muted/35 p-4">
+              <div className="flex items-start gap-2.5">
+                <Checkbox
+                  id="item-issuable-toggle"
+                  checked={itemForm.isStudentIssuable}
+                  onChange={(e) =>
+                    setItemForm({
+                      ...itemForm,
+                      isStudentIssuable: e.target.checked,
+                      isPaidForStudent: e.target.checked ? itemForm.isPaidForStudent : false,
+                    })
+                  }
+                  className="mt-0.5"
+                />
+                <div className="space-y-0.5 text-xs">
+                  <Label htmlFor="item-issuable-toggle" className="cursor-pointer font-semibold">
+                    Issuable to Students
+                  </Label>
+                  <p className="text-muted-foreground">
+                    Enable for study books, uniforms, lab kits, or ID accessories distributed to learners.
+                  </p>
+                </div>
+              </div>
+
+              {itemForm.isStudentIssuable && (
+                <div className="flex items-start gap-2.5 border-t border-border/70 pt-3">
+                  <Checkbox
+                    id="item-paid-toggle"
+                    checked={itemForm.isPaidForStudent}
+                    onChange={(e) =>
+                      setItemForm({ ...itemForm, isPaidForStudent: e.target.checked })
+                    }
+                    className="mt-0.5"
+                  />
+                  <div className="space-y-0.5 text-xs">
+                    <Label htmlFor="item-paid-toggle" className="cursor-pointer font-semibold">
+                      Paid Item (Auto-bill student Fee Ledger on issue)
+                    </Label>
+                    <p className="text-muted-foreground">
+                      When enabled, issuing this item to a student automatically posts an Inventory Charge fee installment.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <DialogFooter className="border-t border-border pt-4">
               <Button
                 type="button"
                 variant="outline"
-                disabled={addMutation.isPending}
-                onClick={() => setAddModalOpen(false)}
+                onClick={() => setItemModalOpen(false)}
+                disabled={saveItemMutation.isPending}
               >
                 Cancel
               </Button>
-              <Button type="submit" isLoading={addMutation.isPending}>
-                {addMutation.isPending ? 'Creating…' : 'Create Item'}
+              <Button type="submit" isLoading={saveItemMutation.isPending}>
+                {saveItemMutation.isPending
+                  ? 'Saving…'
+                  : editingItem
+                    ? 'Save Changes'
+                    : 'Create Item'}
               </Button>
             </DialogFooter>
           </form>

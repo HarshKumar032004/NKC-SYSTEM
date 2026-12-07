@@ -12,13 +12,17 @@ import {
   Download,
   IndianRupee,
   Loader2,
+  Package,
   Receipt,
+  Sparkles,
   User,
   Wallet,
 } from 'lucide-react';
 
 import { apiClient } from '@/lib/api/client';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+import { getFeeChargeTypeLabel } from '@/lib/formatters/fee-calculator';
+import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import {
@@ -45,6 +49,7 @@ import {
 import { cn } from '@/lib/utils';
 
 import { PaymentModal, type InstallmentSummary } from '../components/payment-modal';
+import { AssignFeePlanDialog, type FeeStructureOption } from '../components/assign-fee-plan-dialog';
 
 interface PaymentTransaction {
   id: string;
@@ -66,16 +71,44 @@ interface StudentLedgerDetail {
   phone?: string | null;
   status?: string;
   isHosteler?: boolean;
+  discountPercent?: number | string | null;
+  courseId?: string | null;
+  sessionId?: string | null;
   course?: { id: string; name: string } | null;
   session?: { id: string; name: string; isCurrent?: boolean } | null;
+  summary?: {
+    grossTotal: number;
+    discountTotal: number;
+    netTotal: number;
+    totalPaid: number;
+    balanceDue: number;
+    tuitionTotal: number;
+    hostelTotal: number;
+    messTotal: number;
+    inventoryChargesTotal: number;
+    overdueCount: number;
+  };
   feeInstallments: Array<InstallmentSummary & { feeStructure: { name: string } }>;
   paymentTransactions: PaymentTransaction[];
 }
 
 export default function StudentFeeLedgerPage() {
   const { studentId } = useParams();
+  const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [isAssignPlanOpen, setIsAssignPlanOpen] = useState(false);
   const [selectedInstallment, setSelectedInstallment] = useState<InstallmentSummary | null>(null);
+
+  const { data: feeStructures = [] } = useQuery<FeeStructureOption[]>({
+    queryKey: ['fees-structures', activeBranchId, 'student-ledger'],
+    queryFn: async () => {
+      const res = await apiClient.get<FeeStructureOption[]>('/fees/structures', {
+        params: { branchId: activeBranchId },
+      });
+      return Array.isArray(res.data) ? res.data : [];
+    },
+    enabled: !!activeBranchId,
+  });
 
   const {
     data: student,
@@ -182,6 +215,12 @@ export default function StudentFeeLedgerPage() {
             Student Profile
           </Link>
         </Button>
+        {feeStructures.length > 0 && (
+          <Button size="sm" onClick={() => setIsAssignPlanOpen(true)}>
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            Assign Fee Plan
+          </Button>
+        )}
       </PageHeader>
 
       {/* Student Financial Hero Card */}
@@ -232,6 +271,44 @@ export default function StudentFeeLedgerPage() {
               </div>
             </div>
           </div>
+
+          {student.summary &&
+            (student.summary.discountTotal > 0 ||
+              student.summary.hostelTotal > 0 ||
+              student.summary.messTotal > 0 ||
+              student.summary.inventoryChargesTotal > 0) && (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/25 px-4 py-2.5 text-xs">
+                <span className="font-medium text-muted-foreground">Breakdown:</span>
+                <Badge variant="outline" className="numeric">
+                  Gross {formatCurrencyFromPaise(student.summary.grossTotal)}
+                </Badge>
+                {student.summary.tuitionTotal > 0 && (
+                  <Badge variant="secondary" className="numeric">
+                    Tuition {formatCurrencyFromPaise(student.summary.tuitionTotal)}
+                  </Badge>
+                )}
+                {student.summary.hostelTotal > 0 && (
+                  <Badge variant="info" className="numeric">
+                    Hostel {formatCurrencyFromPaise(student.summary.hostelTotal)}
+                  </Badge>
+                )}
+                {student.summary.messTotal > 0 && (
+                  <Badge variant="info" className="numeric">
+                    Mess {formatCurrencyFromPaise(student.summary.messTotal)}
+                  </Badge>
+                )}
+                {student.summary.discountTotal > 0 && (
+                  <Badge variant="success" className="numeric">
+                    Discount -{formatCurrencyFromPaise(student.summary.discountTotal)}
+                  </Badge>
+                )}
+                {student.summary.inventoryChargesTotal > 0 && (
+                  <Badge variant="warning" className="numeric">
+                    Inventory {formatCurrencyFromPaise(student.summary.inventoryChargesTotal)}
+                  </Badge>
+                )}
+              </div>
+            )}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div className="rounded-xl border border-border bg-muted/35 p-4">
@@ -331,13 +408,32 @@ export default function StudentFeeLedgerPage() {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="space-y-1">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="numeric inline-flex h-5 items-center rounded bg-muted px-1.5 text-[11px] font-semibold text-muted-foreground">
-                            #{idx + 1}
+                            {inst.installmentNumber && inst.totalInstallments
+                              ? `${inst.installmentNumber}/${inst.totalInstallments}`
+                              : `#${idx + 1}`}
                           </span>
                           <span className="font-semibold text-foreground">
-                            {inst.feeStructure?.name || 'Fee Installment'}
+                            {inst.label || inst.feeStructure?.name || 'Fee Installment'}
                           </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge
+                            variant={inst.chargeType === 'INVENTORY_ITEM' ? 'warning' : 'outline'}
+                            className="gap-1 text-[10px]"
+                          >
+                            {inst.chargeType === 'INVENTORY_ITEM' && (
+                              <Package className="h-3 w-3" aria-hidden="true" />
+                            )}
+                            {getFeeChargeTypeLabel(inst.chargeType)}
+                          </Badge>
+                          {(inst.discountAmount ?? 0) > 0 && (
+                            <Badge variant="success" className="numeric text-[10px]">
+                              Discount {Number(inst.discountPercent ?? 0)}% (-
+                              {formatCurrencyFromPaise(inst.discountAmount ?? 0)})
+                            </Badge>
+                          )}
                         </div>
                         <div className="numeric flex items-center gap-1.5 text-xs text-muted-foreground">
                           <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
@@ -498,6 +594,22 @@ export default function StudentFeeLedgerPage() {
         }}
         studentId={studentId as string}
         installment={selectedInstallment}
+      />
+
+      <AssignFeePlanDialog
+        isOpen={isAssignPlanOpen}
+        onClose={() => setIsAssignPlanOpen(false)}
+        student={{
+          id: student.id,
+          firstName: student.firstName,
+          lastName: student.lastName,
+          enrollmentNumber: student.enrollmentNumber,
+          isHosteler: student.isHosteler,
+          discountPercent: student.discountPercent,
+          courseId: student.courseId,
+          sessionId: student.sessionId,
+        }}
+        feeStructures={feeStructures}
       />
     </div>
   );

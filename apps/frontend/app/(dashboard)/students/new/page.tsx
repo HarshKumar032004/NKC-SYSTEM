@@ -27,6 +27,7 @@ import { toast } from 'sonner';
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+import { previewFeePlanClient } from '@/lib/formatters/fee-calculator';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
 import { useCourses } from '@/lib/hooks/use-courses';
 import { useAuthStore } from '@/store/auth-store';
@@ -131,6 +132,15 @@ const WizardStudentSchema = CreateStudentSchema.extend({
     },
     z.coerce.number().min(0, 'Discount cannot be negative').max(100, 'Discount cannot exceed 100%'),
   ),
+  installmentsCount: z.preprocess(
+    (v) => {
+      if (v === null || v === undefined || v === '' || (typeof v === 'number' && Number.isNaN(v))) {
+        return undefined;
+      }
+      return v;
+    },
+    z.coerce.number().int().min(1, 'Minimum 1 installment').max(12, 'Maximum 12 installments').optional(),
+  ),
   courseId: z.string().uuid('Please select a course'),
   sessionId: z.string().uuid('Please select an academic session'),
   batchId: z.string().uuid('Please select a batch'),
@@ -183,6 +193,12 @@ interface FeeStructureItem {
   id: string;
   name: string;
   totalAmount: number;
+  tuitionAmount?: number;
+  hostelAmount?: number;
+  messAmount?: number;
+  otherAmount?: number;
+  defaultInstallments?: number;
+  installmentIntervalDays?: number;
   sessionId?: string | null;
   session?: { id: string; name: string } | null;
 }
@@ -305,10 +321,74 @@ function NewStudentPageContent() {
 
   const relevantFeeStructures = useMemo(() => {
     const matching = feeStructures.filter(
-      (f) => !selectedSessionId || !f.sessionId || f.sessionId === selectedSessionId,
+      (f) =>
+        f.name !== 'Inventory & Materials' &&
+        (!selectedSessionId || !f.sessionId || f.sessionId === selectedSessionId),
     );
-    return matching.length > 0 ? matching : feeStructures;
+    return matching.length > 0
+      ? matching
+      : feeStructures.filter((f) => f.name !== 'Inventory & Materials');
   }, [feeStructures, selectedSessionId]);
+
+  const watchedFeeIds = form.watch('feeStructureIds');
+  const watchedIsHosteler = form.watch('isHosteler');
+  const watchedDiscountPercent = form.watch('discountPercent');
+  const watchedPaymentType = form.watch('paymentType');
+  const watchedInstallmentsCount = form.watch('installmentsCount');
+
+  const feeSchedulePreview = useMemo(() => {
+    const selectedIds = watchedFeeIds || [];
+    const selected = feeStructures.filter((f) => selectedIds.includes(f.id));
+    if (selected.length === 0) return null;
+
+    let tuitionSum = 0;
+    let hostelSum = 0;
+    let messSum = 0;
+    let otherSum = 0;
+    let maxDefaultInstallments = 1;
+    let intervalDays = 30;
+
+    for (const s of selected) {
+      const hasBreakdown =
+        (s.tuitionAmount ?? 0) > 0 ||
+        (s.hostelAmount ?? 0) > 0 ||
+        (s.messAmount ?? 0) > 0 ||
+        (s.otherAmount ?? 0) > 0;
+      tuitionSum += hasBreakdown ? s.tuitionAmount ?? 0 : s.totalAmount;
+      hostelSum += s.hostelAmount ?? 0;
+      messSum += s.messAmount ?? 0;
+      otherSum += s.otherAmount ?? 0;
+      maxDefaultInstallments = Math.max(maxDefaultInstallments, s.defaultInstallments ?? 1);
+      intervalDays = s.installmentIntervalDays ?? intervalDays;
+    }
+
+    const firstDue = new Date();
+    firstDue.setDate(firstDue.getDate() + 15);
+    const parsedDisc = Number(watchedDiscountPercent ?? 0);
+    const resolvedCount =
+      watchedPaymentType === 'INSTALLMENT'
+        ? Number(watchedInstallmentsCount ?? Math.max(2, maxDefaultInstallments)) || 2
+        : 1;
+
+    return previewFeePlanClient({
+      tuitionAmount: tuitionSum,
+      hostelAmount: hostelSum,
+      messAmount: messSum,
+      otherAmount: otherSum,
+      isHosteler: Boolean(watchedIsHosteler),
+      discountPercent: Number.isFinite(parsedDisc) ? parsedDisc : 0,
+      installmentsCount: resolvedCount,
+      firstDueDate: firstDue,
+      intervalDays,
+    });
+  }, [
+    feeStructures,
+    watchedFeeIds,
+    watchedIsHosteler,
+    watchedDiscountPercent,
+    watchedPaymentType,
+    watchedInstallmentsCount,
+  ]);
 
   const { fields: guardianFields, append: appendGuardian, remove: removeGuardian } = useFieldArray({
     control: form.control,
@@ -1238,38 +1318,158 @@ function NewStudentPageContent() {
                   )}
                 </div>
 
-                <div className="max-w-sm space-y-2">
-                  <Label htmlFor="discountPercent">Fee Discount (%)</Label>
-                  <Controller
-                    control={form.control}
-                    name="discountPercent"
-                    render={({ field }) => (
-                      <NumericInput
-                        id="discountPercent"
-                        allowDecimal
-                        maxDecimals={2}
-                        placeholder="e.g. 10"
-                        name={field.name}
-                        ref={field.ref}
-                        onBlur={field.onBlur}
-                        value={
-                          field.value === undefined || field.value === null
-                            ? ''
-                            : (field.value as string | number)
-                        }
-                        onValueChange={(value) => field.onChange(value)}
-                      />
+                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <Label htmlFor="discountPercent">Fee Discount (%)</Label>
+                    <Controller
+                      control={form.control}
+                      name="discountPercent"
+                      render={({ field }) => (
+                        <NumericInput
+                          id="discountPercent"
+                          allowDecimal
+                          maxDecimals={2}
+                          placeholder="e.g. 10"
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                          value={
+                            field.value === undefined || field.value === null
+                              ? ''
+                              : (field.value as string | number)
+                          }
+                          onValueChange={(value) => field.onChange(value)}
+                        />
+                      )}
+                    />
+                    {form.formState.errors.discountPercent && (
+                      <p role="alert" className="text-xs font-medium text-destructive">
+                        {form.formState.errors.discountPercent.message as string}
+                      </p>
                     )}
-                  />
-                  {form.formState.errors.discountPercent && (
-                    <p role="alert" className="text-xs font-medium text-destructive">
-                      {form.formState.errors.discountPercent.message as string}
+                    <p className="text-xs text-muted-foreground">
+                      Percentage scholarship/discount applied cleanly before installment split.
                     </p>
+                  </div>
+
+                  {watchedPaymentType === 'INSTALLMENT' && (
+                    <div className="space-y-2">
+                      <Label htmlFor="installmentsCount">Number of Installments (1–12)</Label>
+                      <Controller
+                        control={form.control}
+                        name="installmentsCount"
+                        render={({ field }) => (
+                          <NumericInput
+                            id="installmentsCount"
+                            placeholder="e.g. 4"
+                            name={field.name}
+                            ref={field.ref}
+                            onBlur={field.onBlur}
+                            value={
+                              field.value === undefined || field.value === null
+                                ? ''
+                                : (field.value as string | number)
+                            }
+                            onValueChange={(value) => field.onChange(value)}
+                          />
+                        )}
+                      />
+                      {form.formState.errors.installmentsCount && (
+                        <p role="alert" className="text-xs font-medium text-destructive">
+                          {form.formState.errors.installmentsCount.message as string}
+                        </p>
+                      )}
+                      <p className="text-xs text-muted-foreground">
+                        Overrides the structure default tranche count when splitting payments.
+                      </p>
+                    </div>
                   )}
-                  <p className="text-xs text-muted-foreground">
-                    Applied to tuition fee structures (excludes boarding/mess fees).
-                  </p>
                 </div>
+
+                {feeSchedulePreview && (
+                  <div className="space-y-3 rounded-xl border border-border bg-muted/35 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5 text-xs">
+                      <span className="font-semibold uppercase tracking-wider text-muted-foreground">
+                        Admission Fee Preview ({watchedIsHosteler ? 'Hosteler' : 'Day Scholar'})
+                      </span>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span>
+                          Gross:{' '}
+                          <strong className="numeric text-foreground">
+                            {formatCurrencyFromPaise(feeSchedulePreview.grossTotal)}
+                          </strong>
+                        </span>
+                        {feeSchedulePreview.discountAmount > 0 && (
+                          <span className="text-emerald-700 dark:text-emerald-400">
+                            Discount ({feeSchedulePreview.discountPercent}%):{' '}
+                            <strong className="numeric">
+                              -{formatCurrencyFromPaise(feeSchedulePreview.discountAmount)}
+                            </strong>
+                          </span>
+                        )}
+                        <span>
+                          Net Total:{' '}
+                          <strong className="numeric text-primary">
+                            {formatCurrencyFromPaise(feeSchedulePreview.netTotal)}
+                          </strong>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                      <div className="rounded-lg border border-border bg-card px-2.5 py-2">
+                        <div className="text-[11px] text-muted-foreground">Tuition</div>
+                        <div className="numeric font-semibold text-foreground">
+                          {formatCurrencyFromPaise(feeSchedulePreview.tuitionTotal)}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-border bg-card px-2.5 py-2">
+                        <div className="text-[11px] text-muted-foreground">Hostel</div>
+                        <div className="numeric font-semibold text-foreground">
+                          {formatCurrencyFromPaise(feeSchedulePreview.hostelTotal)}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-border bg-card px-2.5 py-2">
+                        <div className="text-[11px] text-muted-foreground">Mess</div>
+                        <div className="numeric font-semibold text-foreground">
+                          {formatCurrencyFromPaise(feeSchedulePreview.messTotal)}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-border bg-card px-2.5 py-2">
+                        <div className="text-[11px] text-muted-foreground">Other</div>
+                        <div className="numeric font-semibold text-foreground">
+                          {formatCurrencyFromPaise(feeSchedulePreview.otherTotal)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {feeSchedulePreview.installments.length > 0 && (
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        {feeSchedulePreview.installments.map((inst) => (
+                          <div
+                            key={inst.installmentNumber}
+                            className="flex items-center justify-between rounded-lg border border-border/70 bg-card px-3 py-1.5 text-xs"
+                          >
+                            <span className="font-medium text-foreground">
+                              Inst. {inst.installmentNumber}/{inst.totalInstallments}
+                            </span>
+                            <span className="numeric text-muted-foreground">
+                              {inst.dueDate.toLocaleDateString('en-IN', {
+                                day: 'numeric',
+                                month: 'short',
+                                year: 'numeric',
+                                timeZone: 'UTC',
+                              })}
+                            </span>
+                            <span className="numeric font-semibold text-foreground">
+                              {formatCurrencyFromPaise(inst.amountDue)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
