@@ -103,7 +103,7 @@ export class TenantInterceptor implements NestInterceptor {
         return tenantAls.run(
           {
             branchId: requestedBranchId,
-            bypassRls: false,
+            bypassRls: true,
             requestId,
           },
           () => next.handle(),

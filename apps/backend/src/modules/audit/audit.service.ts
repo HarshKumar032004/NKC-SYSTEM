@@ -113,14 +113,20 @@ export class AuditService {
         });
       };
 
-      if (store) {
+      const canReuseStore =
+        store &&
+        (effectiveBranchId
+          ? store.bypassRls === true || store.branchId === effectiveBranchId
+          : store.bypassRls === true);
+
+      if (canReuseStore) {
         await write();
       } else {
         await tenantAls.run(
           {
             branchId: effectiveBranchId ?? undefined,
-            bypassRls: !effectiveBranchId,
-            requestId: `audit-${Date.now()}`,
+            bypassRls: !effectiveBranchId || Boolean(store?.bypassRls),
+            requestId: store?.requestId ?? `audit-${Date.now()}`,
           },
           write,
         );

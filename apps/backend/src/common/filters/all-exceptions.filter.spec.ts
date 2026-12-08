@@ -106,13 +106,23 @@ describe('AllExceptionsFilter — Clear, Direct Error Payloads', () => {
     );
   });
 
-  it('maps PostgreSQL 42501 / RLS violation errors to 403 Forbidden with readable message', () => {
+  it('maps PostgreSQL 42501 / RLS violation errors to 403 Forbidden with readable message and rich server log', () => {
     const mock = createMockHost();
     const rlsErr = new Error(
       'Raw query failed. Code: `42501`. Message: `new row violates row-level security policy for table "branches"`',
     );
+    const warnings: string[] = [];
+    const origWarn = (filter as any).logger.warn.bind((filter as any).logger);
+    (filter as any).logger.warn = (msg: string) => {
+      warnings.push(msg);
+      origWarn(msg);
+    };
 
-    filter.catch(rlsErr, mock.host);
+    try {
+      filter.catch(rlsErr, mock.host);
+    } finally {
+      (filter as any).logger.warn = origWarn;
+    }
 
     assert.strictEqual(mock.getStatus(), HttpStatus.FORBIDDEN);
     assert.strictEqual(mock.getBody().error, 'Forbidden');
@@ -120,6 +130,7 @@ describe('AllExceptionsFilter — Clear, Direct Error Payloads', () => {
       mock.getBody().message,
       'You do not have permission to perform this action in this branch.',
     );
+    assert.ok(warnings.some((w) => w.includes('table=branches') && w.includes('/api/v1/test') && w.includes('code=42501')));
   });
 
   it('normalizes class-validator array messages and preserves fieldErrors', () => {

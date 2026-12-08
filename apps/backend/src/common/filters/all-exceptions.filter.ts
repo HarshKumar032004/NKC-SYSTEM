@@ -277,8 +277,15 @@ export class AllExceptionsFilter implements ExceptionFilter {
       status = HttpStatus.FORBIDDEN;
       errorName = HTTP_ERROR_NAMES[HttpStatus.FORBIDDEN];
       message = 'You do not have permission to perform this action in this branch.';
+      const errObj = exception as {
+        code?: unknown;
+        message?: unknown;
+        meta?: { code?: unknown; message?: unknown; table?: unknown; constraint?: unknown };
+      };
+      const rawMsg = String(errObj?.meta?.message ?? errObj?.message ?? '42501');
+      const extractedTable = rawMsg.match(/for (?:table|relation) "([^"]+)"/i)?.[1];
       this.logger.warn(
-        `PostgreSQL permission/RLS violation blocked: ${(exception as Error)?.message ?? '42501'}`,
+        `PostgreSQL permission/RLS violation blocked [${request.method ?? 'HTTP'} ${request.url}] code=${String(errObj?.meta?.code ?? errObj?.code ?? '42501')} table=${String(errObj?.meta?.table ?? extractedTable ?? 'unknown')} constraint=${String(errObj?.meta?.constraint ?? 'none')} message=${rawMsg}`,
       );
     } else if (exception instanceof Prisma.PrismaClientKnownRequestError) {
       switch (exception.code) {

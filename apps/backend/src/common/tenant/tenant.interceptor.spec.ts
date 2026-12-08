@@ -193,7 +193,7 @@ describe('TenantInterceptor & Multi-Branch Tenancy Context', () => {
     assert.strictEqual(capturedLookupContext.bypassRls, false);
   });
 
-  it('attaches request.activeBranchId and binds tenantAls with bypassRls: false for SuperAdmin with valid branch', async () => {
+  it('attaches request.activeBranchId and binds tenantAls with bypassRls: true for SuperAdmin with valid branch', async () => {
     const { context, request, reflector } = createMockContext({
       user: { id: 'u1', role: 'SUPER_ADMIN' },
       headers: { 'x-branch-id': branchA },
@@ -213,7 +213,7 @@ describe('TenantInterceptor & Multi-Branch Tenancy Context', () => {
 
     assert.strictEqual(request.activeBranchId, branchA);
     assert.strictEqual(capturedContext.branchId, branchA);
-    assert.strictEqual(capturedContext.bypassRls, false);
+    assert.strictEqual(capturedContext.bypassRls, true);
     assert.strictEqual(capturedContext.requestId, 'req-test-123');
   });
 
@@ -298,7 +298,7 @@ describe('TenantInterceptor & Multi-Branch Tenancy Context', () => {
     assert.strictEqual(capturedContext.bypassRls, false);
   });
 
-  it('binds SuperAdmin providing active branch on approved global route with bypassRls: false and requested branchId', async () => {
+  it('binds SuperAdmin providing active branch on approved global route with bypassRls: true and requested branchId', async () => {
     const { context, request, reflector } = createMockContext({
       user: { id: 'u1', role: 'SUPER_ADMIN' },
       headers: { 'x-branch-id': branchA },
@@ -319,7 +319,7 @@ describe('TenantInterceptor & Multi-Branch Tenancy Context', () => {
 
     assert.strictEqual(request.activeBranchId, branchA);
     assert.strictEqual(capturedContext.branchId, branchA);
-    assert.strictEqual(capturedContext.bypassRls, false);
+    assert.strictEqual(capturedContext.bypassRls, true);
   });
 
   it('binds non-SuperAdmin accessing approved global route strictly to their assigned branchId with bypassRls: false', async () => {

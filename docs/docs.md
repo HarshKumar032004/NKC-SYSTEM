@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-07
+> Last verified against codebase: 2026-12-08
 > Update this file when: a new page is added, an endpoint is added/changed, or a business rule changes.
 
 # NKC IMS — Frontend & Backend Reference
@@ -815,7 +815,7 @@ Tenant context is established per-request via `TenantInterceptor` using `AsyncLo
      - `tenantAls` runs with `{ branchId: req.user.branchId, bypassRls: false }`.
    - **SuperAdmin Role**:
      - Can switch context by providing a valid `x-branch-id` header or branch parameters.
-     - With active branch: `tenantAls` runs with `{ branchId: activeBranchId, bypassRls: false }`, enforcing branch-level isolation and RLS.
+     - With active branch: `TenantInterceptor` validates active branch existence and binds `tenantAls` with `{ branchId: activeBranchId, bypassRls: true }`, preserving service-level `activeBranchId` scoping while guaranteeing unrestricted database CRUD for `SUPER_ADMIN` across all modules and tables.
      - **No Inferred Global Mode**: SuperAdmin cannot omit the active branch on branch-scoped endpoints. Missing active branch throws `400 Bad Request`.
 
 3. **Global Branchless Access (`@AllowGlobalBranchAccess`)**:

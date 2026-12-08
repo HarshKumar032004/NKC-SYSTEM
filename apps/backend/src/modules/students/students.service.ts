@@ -90,15 +90,16 @@ export class StudentsService {
   }
 
   private async logAudit(
-    tx: any, 
-    userId: string, 
-    action: AuditAction, 
-    entityId: string, 
-    oldData: any, 
+    tx: any,
+    userId: string,
+    action: AuditAction,
+    entityId: string,
+    oldData: any,
     newData: any,
-    auditContext?: { ip?: string; userAgent?: string }
+    auditContext?: { ip?: string; userAgent?: string; branchId?: string },
   ) {
-    const resolvedBranchId = newData?.branchId || oldData?.branchId || null;
+    const resolvedBranchId =
+      auditContext?.branchId || newData?.branchId || oldData?.branchId || null;
     const studentName =
       newData?.firstName && newData?.lastName
         ? `${newData.firstName} ${newData.lastName}`
@@ -1055,17 +1056,19 @@ export class StudentsService {
         student.id,
         {
           operation: 'TRANSFER_BATCH',
+          branchId: student.branchId || activeBranchId,
           previousBatchId: currentActiveEnrollment?.batchId || null,
           previousEnrollmentStatus: currentActiveEnrollment?.status || null,
         },
         {
           operation: 'TRANSFER_BATCH',
+          branchId: student.branchId || activeBranchId,
           targetBatchId: dto.targetBatchId,
           reEnrolledInPriorBatch: Boolean(existingTargetEnrollment),
           originalEnrolledAt: targetEnrollment.enrolledAt,
           remarks: dto.remarks || null,
         },
-        auditContext
+        { ...auditContext, branchId: student.branchId || activeBranchId },
       );
 
       return await tx.student.findUnique({
@@ -1148,14 +1151,16 @@ export class StudentsService {
         student.id,
         {
           operation: 'STATUS_UPDATE',
+          branchId: student.branchId || activeBranchId,
           previousStatus: student.status,
         },
         {
           operation: 'STATUS_UPDATE',
+          branchId: student.branchId || activeBranchId,
           newStatus: dto.status,
           remarks: dto.remarks || null,
         },
-        auditContext
+        { ...auditContext, branchId: student.branchId || activeBranchId },
       );
 
       return updated;

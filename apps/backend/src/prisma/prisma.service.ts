@@ -22,7 +22,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     const prismaInstance = this;
     const logger = this.logger;
     const isDev = process.env.NODE_ENV !== 'production';
-    const initializedItxIds = new Set<string>();
+    const initializedItxPromises = new Map<string, Promise<void>>();
 
     const extended = this.$extends({
       query: {
@@ -32,31 +32,37 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
             const context = tenantAls.getStore();
 
             const executeWithContext = async () => {
-              if (context?.branchId || context?.bypassRls) {
-                const configs: Prisma.PrismaPromise<any>[] = [];
-                if (context.branchId) {
-                  configs.push(
-                    prismaInstance.$queryRaw`SELECT set_config('app.current_branch_id', ${context.branchId}, true)`
-                  );
-                }
-                if (context.bypassRls) {
-                  configs.push(
-                    prismaInstance.$queryRaw`SELECT set_config('app.bypass_rls', 'true', true)`
-                  );
-                }
+              if (context?.branchId || context?.bypassRls !== undefined) {
+                const branchSetting = context.branchId ?? '';
+                const bypassSetting = context.bypassRls ? 'true' : 'false';
+                const configs: Prisma.PrismaPromise<any>[] = [
+                  prismaInstance.$queryRaw`SELECT set_config('app.current_branch_id', ${branchSetting}, true)`,
+                  prismaInstance.$queryRaw`SELECT set_config('app.bypass_rls', ${bypassSetting}, true)`,
+                ];
 
-                // If executing within an active interactive transaction, set config once per transaction
+                // If executing within an active interactive transaction, initialize GUCs atomically once per tx
                 const itxId = __internalParams?.transaction?.id;
                 if (__internalParams?.transaction) {
-                  if (!itxId || !initializedItxIds.has(itxId)) {
+                  if (itxId) {
+                    let initPromise = initializedItxPromises.get(itxId);
+                    if (!initPromise) {
+                      initPromise = (async () => {
+                        for (const config of configs) {
+                          await (config as any).requestTransaction(__internalParams.transaction);
+                        }
+                      })().catch((err) => {
+                        initializedItxPromises.delete(itxId);
+                        throw err;
+                      });
+                      if (initializedItxPromises.size > 2000) {
+                        initializedItxPromises.clear();
+                      }
+                      initializedItxPromises.set(itxId, initPromise);
+                    }
+                    await initPromise;
+                  } else {
                     for (const config of configs) {
                       await (config as any).requestTransaction(__internalParams.transaction);
-                    }
-                    if (itxId) {
-                      initializedItxIds.add(itxId);
-                      if (initializedItxIds.size > 2000) {
-                        initializedItxIds.clear();
-                      }
                     }
                   }
                   return query(args);
@@ -127,12 +133,8 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   ): Promise<T> {
     const context = tenantAls.getStore();
     return this.$transaction(async (tx) => {
-      if (context?.branchId) {
-        await tx.$queryRaw`SELECT set_config('app.current_branch_id', ${context.branchId}, true)`;
-      }
-      if (context?.bypassRls) {
-        await tx.$queryRaw`SELECT set_config('app.bypass_rls', 'true', true)`;
-      }
+      await tx.$queryRaw`SELECT set_config('app.current_branch_id', ${context?.branchId ?? ''}, true)`;
+      await tx.$queryRaw`SELECT set_config('app.bypass_rls', ${context?.bypassRls ? 'true' : 'false'}, true)`;
       return fn(tx);
     });
   }

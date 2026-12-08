@@ -5,6 +5,9 @@ import { FIXTURE_IDS } from '../../../prisma/e2e-fixtures';
 import { PrismaService } from '../../prisma/prisma.service';
 import { tenantAls } from './tenant.context';
 import { BranchesService } from '../../modules/branches/branches.service';
+import { StudentsService } from '../../modules/students/students.service';
+import { AuditService } from '../../modules/audit/audit.service';
+import { AuditListener } from '../../modules/audit/audit.listener';
 
 // Authenticate directly as the non-superuser, unprivileged runtime role nkc_app
 const APP_DATABASE_URL =
@@ -852,6 +855,323 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
           },
         );
       }
+    }
+  });
+
+  it('ADV-19: StudentsService.updateStatus WITHDRAWN -> ENROLLED and concurrent Promise.all tx succeed under nkc_app', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const studentsService = new StudentsService(
+      prismaService,
+      {} as any,
+      { get: () => 'nkc-ims-vault' } as any,
+      { incr: async () => 1, set: async () => 'OK', del: async () => 1 } as any,
+      { emit: () => true } as any,
+    );
+
+    const adminUser = await prismaService.user.findFirst({
+      where: { role: { name: 'SUPER_ADMIN' } },
+      select: { id: true, branchId: true, email: true },
+    });
+    assert.ok(adminUser?.id, 'Seeded SUPER_ADMIN user must exist');
+
+    let createdStudentId: string | undefined;
+    try {
+      const createdStudent = await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv19-setup' },
+        async () =>
+          prismaService.student.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              enrollmentNumber: `ADV19-${suffix}`,
+              firstName: 'Status',
+              lastName: 'Transition',
+              gender: 'MALE',
+              dob: new Date('2008-05-15T00:00:00.000Z'),
+              phone: `99999${suffix}`,
+              email: `adv19.${suffix}@nkc.test`,
+              status: 'ENROLLED',
+            },
+          }),
+      );
+      createdStudentId = createdStudent.id;
+
+      // Verify concurrent Promise.all as FIRST operations inside interactive $transaction
+      const concResult = await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv19-conc' },
+        async () =>
+          prismaService.$transaction(async (tx: any) => {
+            const [sList, bList] = await Promise.all([
+              tx.student.findMany({ where: { id: createdStudentId } }),
+              tx.branch.findMany({ select: { id: true } }),
+            ]);
+            return { sLen: sList.length, bIds: bList.map((b: any) => b.id) };
+          }),
+      );
+      assert.strictEqual(concResult.sLen, 1);
+      assert.deepStrictEqual(concResult.bIds, [MAIN_BRANCH_ID]);
+
+      // SUPER_ADMIN context: branchId = MAIN_BRANCH_ID + bypassRls = true (as set by TenantInterceptor)
+      const withdrawn = await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv19-sa-withdraw' },
+        async () =>
+          studentsService.updateStatus(
+            createdStudentId!,
+            { status: 'WITHDRAWN', remarks: 'ADV-19 withdraw test' },
+            MAIN_BRANCH_ID,
+            adminUser as any,
+          ),
+      );
+      assert.strictEqual(withdrawn.status, 'WITHDRAWN');
+
+      // Re-enroll WITHDRAWN -> ENROLLED using BRANCH_ADMIN context (bypassRls: false) proving branch-scoped logAudit sets branchId cleanly
+      const reEnrolled = await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv19-ba-reenroll' },
+        async () =>
+          studentsService.updateStatus(
+            createdStudentId!,
+            { status: 'ENROLLED', remarks: 'ADV-19 re-enroll test' },
+            MAIN_BRANCH_ID,
+            adminUser as any,
+          ),
+      );
+      assert.strictEqual(reEnrolled.status, 'ENROLLED');
+
+      const auditRows = await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv19-audit-check' },
+        async () =>
+          prismaService.auditLog.findMany({
+            where: { entityId: createdStudentId!, module: 'STUDENTS' },
+            orderBy: { createdAt: 'desc' },
+          }),
+      );
+      assert.ok(auditRows.length >= 2, 'Status transitions must write branch-scoped audit_logs rows');
+      assert.ok(
+        auditRows.every((row) => row.branchId === MAIN_BRANCH_ID),
+        'StudentsService status transition audit logs must carry student branchId',
+      );
+    } finally {
+      if (createdStudentId) {
+        await tenantAls.run(
+          { bypassRls: true, requestId: 'req-adv19-cleanup' },
+          async () => {
+            await prismaService.auditLog.deleteMany({ where: { entityId: createdStudentId } });
+            await prismaService.guardian.deleteMany({ where: { studentId: createdStudentId } });
+            await prismaService.enrollment.deleteMany({ where: { studentId: createdStudentId } });
+            await prismaService.student.deleteMany({ where: { id: createdStudentId } });
+          },
+        );
+      }
+    }
+  });
+
+  it('ADV-20: SUPER_ADMIN (bypassRls: true with branchId scoped AND global) has unrestricted CRUD across all key modules under nkc_app', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    let createdStudentId: string | undefined;
+    let createdGuardianId: string | undefined;
+    let createdFeeStructureId: string | undefined;
+    let createdExamId: string | undefined;
+    let createdExamSubjectId: string | undefined;
+    let createdItemId: string | undefined;
+    let createdEmpId: string | undefined;
+    let createdExpenseId: string | undefined;
+    let createdAuditId: string | undefined;
+
+    try {
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv20-crud' },
+        async () => {
+          // 1. Students + Guardians + Null-branch AuditLog inside interactive tx
+          const student = await prismaService.student.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              enrollmentNumber: `ADV20-${suffix}`,
+              firstName: 'Super',
+              lastName: 'AdminTest',
+              gender: 'FEMALE',
+              dob: new Date('2009-02-10T00:00:00.000Z'),
+              phone: `98888${suffix}`,
+            },
+          });
+          createdStudentId = student.id;
+
+          const guardian = await prismaService.guardian.create({
+            data: {
+              studentId: createdStudentId,
+              name: 'Guardian Test',
+              relationship: 'FATHER',
+              phone: `97777${suffix}`,
+              isPrimary: true,
+            },
+          });
+          createdGuardianId = guardian.id;
+
+          // Cross-branch write when SUPER_ADMIN works across branches while activeBranchId = MAIN
+          const northAudit = await prismaService.auditLog.create({
+            data: {
+              branchId: null,
+              module: 'AUTH',
+              action: 'SECURITY',
+              entity: 'User',
+              entityId: 'global-system-op',
+              summary: `ADV-20 global audit ${suffix}`,
+            },
+          });
+          createdAuditId = northAudit.id;
+
+          // 2. Fees (FeeStructure across NORTH_BRANCH_ID)
+          const fs = await prismaService.feeStructure.create({
+            data: {
+              branchId: NORTH_BRANCH_ID,
+              name: `ADV20 Structure ${suffix}`,
+              totalAmount: 25000,
+              tuitionAmount: 25000,
+            },
+          });
+          createdFeeStructureId = fs.id;
+          await prismaService.feeStructure.update({
+            where: { id: fs.id },
+            data: { totalAmount: 27000, tuitionAmount: 27000 },
+          });
+
+          // 3. Exams + ExamSubject
+          const mainBatch = await prismaService.batch.findFirstOrThrow({
+            where: { branchId: MAIN_BRANCH_ID },
+            select: { id: true },
+          });
+          const exam = await prismaService.exam.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              batchId: mainBatch.id,
+              name: `ADV20 Exam ${suffix}`,
+              examDate: new Date('2026-06-01T00:00:00.000Z'),
+              totalMarks: 100,
+            },
+          });
+          createdExamId = exam.id;
+          const es = await prismaService.examSubject.create({
+            data: {
+              examId: exam.id,
+              name: 'Physics',
+              maxMarks: 100,
+              passingMarks: 35,
+            },
+          });
+          createdExamSubjectId = es.id;
+
+          // 4. Inventory
+          const item = await prismaService.inventoryItem.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              name: `ADV20 Uniform ${suffix}`,
+              sku: `ADV20-SKU-${suffix}`,
+              category: 'UNIFORM',
+              stockQuantity: 10,
+              minStockThreshold: 2,
+              price: 500,
+            },
+          });
+          createdItemId = item.id;
+
+          // 5. Employees
+          const emp = await prismaService.employee.create({
+            data: {
+              branchId: NORTH_BRANCH_ID,
+              employeeCode: `ADV20-E-${suffix}`,
+              firstName: 'Staff',
+              lastName: 'Member',
+              category: 'OFFICE_STAFF',
+              phone: `96666${suffix}`,
+              baseSalary: 15000,
+            },
+          });
+          createdEmpId = emp.id;
+
+          // 6. Maintenance Expense
+          const exp = await prismaService.maintenanceExpense.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              title: `ADV20 Repair ${suffix}`,
+              category: 'MAINTENANCE',
+              amount: 1200,
+            },
+          });
+          createdExpenseId = exp.id;
+
+          // 7. Users & Branches read
+          const allBranches = await prismaService.branch.findMany();
+          const allUsers = await prismaService.user.findMany({ take: 5 });
+          assert.ok(allBranches.length >= 2);
+          assert.ok(allUsers.length >= 1);
+        },
+      );
+    } finally {
+      await tenantAls.run({ bypassRls: true, requestId: 'req-adv20-cleanup' }, async () => {
+        if (createdAuditId) await prismaService.auditLog.deleteMany({ where: { id: createdAuditId } });
+        if (createdGuardianId) await prismaService.guardian.deleteMany({ where: { id: createdGuardianId } });
+        if (createdStudentId) await prismaService.student.deleteMany({ where: { id: createdStudentId } });
+        if (createdFeeStructureId) await prismaService.feeStructure.deleteMany({ where: { id: createdFeeStructureId } });
+        if (createdExamSubjectId) await prismaService.examSubject.deleteMany({ where: { id: createdExamSubjectId } });
+        if (createdExamId) await prismaService.exam.deleteMany({ where: { id: createdExamId } });
+        if (createdItemId) await prismaService.inventoryItem.deleteMany({ where: { id: createdItemId } });
+        if (createdEmpId) await prismaService.employee.deleteMany({ where: { id: createdEmpId } });
+        if (createdExpenseId) await prismaService.maintenanceExpense.deleteMany({ where: { id: createdExpenseId } });
+      });
+    }
+  });
+
+  it('ADV-21: AuditService.record and AuditListener system logs (branchId: null) succeed under nkc_app while non-SUPER_ADMIN remains strictly isolated', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const auditService = new AuditService(prismaService);
+    const auditListener = new AuditListener(prismaService);
+    const markerEntityId = `adv21-${suffix}`;
+    const listenerEntityId = `adv21-listener-${suffix}`;
+
+    try {
+      // Simulate unauthenticated request ALS context { requestId } from failed login
+      await tenantAls.run({ requestId: `req-adv21-${suffix}` }, async () => {
+        await auditService.record({
+          userId: null,
+          branchId: null,
+          module: 'AUTH',
+          action: 'SECURITY',
+          entity: 'User',
+          entityId: markerEntityId,
+          summary: `ADV-21 failed login test ${suffix}`,
+        });
+      });
+
+      // Simulate async EventEmitter2 listener firing outside HTTP tenantAls
+      await auditListener.handleAuditLogEvent({
+        action: 'UPDATE',
+        entity: 'Student',
+        entityId: listenerEntityId,
+        newData: { event: 'listener-test' },
+      });
+
+      const savedGlobal = await tenantAls.run(
+        { bypassRls: true, requestId: 'req-adv21-verify' },
+        async () =>
+          prismaService.auditLog.findMany({
+            where: { entityId: { in: [markerEntityId, listenerEntityId] } },
+          }),
+      );
+      assert.strictEqual(savedGlobal.length, 2, 'Both system audit record and listener log must persist cleanly');
+
+      // Non-SUPER_ADMIN with bypassRls: false cannot read null-branch system audit logs
+      const northVisible = await tenantAls.run(
+        { branchId: NORTH_BRANCH_ID, bypassRls: false, requestId: 'req-adv21-north' },
+        async () =>
+          prismaService.auditLog.findMany({
+            where: { entityId: { in: [markerEntityId, listenerEntityId] } },
+          }),
+      );
+      assert.strictEqual(northVisible.length, 0, 'Non-SUPER_ADMIN must NOT read system-wide null-branch audit logs');
+    } finally {
+      await tenantAls.run({ bypassRls: true, requestId: 'req-adv21-cleanup' }, async () => {
+        await prismaService.auditLog.deleteMany({
+          where: { entityId: { in: [markerEntityId, listenerEntityId] } },
+        });
+      });
     }
   });
 });
