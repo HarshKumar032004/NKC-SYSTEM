@@ -11,6 +11,10 @@ import { CreateBranchDto, UpdateBranchDto } from '@nkc/shared-types';
 import { Redis } from 'ioredis';
 import { REDIS_CLIENT } from '../../redis/redis.module';
 import { tenantAls } from '../../common/tenant/tenant.context';
+import {
+  invalidateActiveBranchCache,
+  invalidateAuthBranchCache,
+} from '../../common/cache/hot-lookup-cache';
 
 @Injectable()
 export class BranchesService {
@@ -150,6 +154,7 @@ export class BranchesService {
         : createBranchWithSession(this.prisma);
     });
 
+    invalidateActiveBranchCache(created.id);
     await this.invalidateBranchListCache();
     return created;
   }
@@ -254,6 +259,8 @@ export class BranchesService {
       });
     });
 
+    invalidateActiveBranchCache(id);
+    invalidateAuthBranchCache(id);
     await this.invalidateBranchListCache();
     return updated;
   }
@@ -274,6 +281,8 @@ export class BranchesService {
       });
     });
 
+    invalidateActiveBranchCache(id);
+    invalidateAuthBranchCache(id);
     await this.invalidateBranchListCache();
     return removed;
   }

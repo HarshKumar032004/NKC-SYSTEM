@@ -255,6 +255,7 @@ export default function FeesGlobalLedgerPage() {
       return Array.isArray(res.data) ? res.data : [];
     },
     enabled: !!activeBranchId,
+    staleTime: 5 * 60 * 1000,
   });
 
   const structureForm = useForm<FeeStructureFormValues>({

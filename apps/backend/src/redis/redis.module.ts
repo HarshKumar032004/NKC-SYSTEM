@@ -20,13 +20,23 @@ export const REDIS_CLIENT = 'REDIS_CLIENT';
             // Required for Upstash TLS (rediss:// protocol)
             tls: redisUrl.startsWith('rediss://') ? {} : undefined,
             maxRetriesPerRequest: null, // Required by BullMQ
+            connectTimeout: 3000,
+            keepAlive: 10000,
+            enableReadyCheck: false,
           });
         }
 
         // Fallback to local Redis for dev without REDIS_URL set
         const host = configService.get<string>('REDIS_HOST') ?? 'localhost';
         const port = configService.get<number>('REDIS_PORT') ?? 6379;
-        return new Redis({ host, port, maxRetriesPerRequest: null });
+        return new Redis({
+          host,
+          port,
+          maxRetriesPerRequest: null,
+          connectTimeout: 3000,
+          keepAlive: 10000,
+          enableReadyCheck: false,
+        });
       },
     },
   ],

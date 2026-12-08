@@ -8,6 +8,8 @@ import { BranchesService } from '../../modules/branches/branches.service';
 import { StudentsService } from '../../modules/students/students.service';
 import { AuditService } from '../../modules/audit/audit.service';
 import { AuditListener } from '../../modules/audit/audit.listener';
+import { InventoryService } from '../../modules/operations/inventory.service';
+import { InventoryCategory, InventoryIssueType } from '@prisma/client';
 
 // Authenticate directly as the non-superuser, unprivileged runtime role nkc_app
 const APP_DATABASE_URL =
@@ -1171,6 +1173,87 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
         await prismaService.auditLog.deleteMany({
           where: { entityId: { in: [markerEntityId, listenerEntityId] } },
         });
+      });
+    }
+  });
+
+  it('ADV-22: SUPER_ADMIN (bypassRls: true with branchId) issues paid student inventory via InventoryService under nkc_app', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const inventoryService = new InventoryService(prismaService);
+    const adminUser = await prismaService.user.findFirst({
+      where: { role: { name: 'SUPER_ADMIN' } },
+      select: { id: true },
+    });
+    assert.ok(adminUser?.id, 'Seeded SUPER_ADMIN user must exist');
+
+    let createdStudentId: string | undefined;
+    let createdItemId: string | undefined;
+    let createdIssuanceId: string | undefined;
+    let createdInstallmentId: string | undefined;
+
+    try {
+      const result = await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: `req-adv22-${suffix}` },
+        async () => {
+          const student = await prismaService.student.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              enrollmentNumber: `ADV22-${suffix}`,
+              firstName: 'Inventory',
+              lastName: 'Recipient',
+              gender: 'FEMALE',
+              dob: new Date('2008-03-10T00:00:00.000Z'),
+              phone: `95555${suffix}`,
+              status: 'ENROLLED',
+            },
+          });
+          createdStudentId = student.id;
+
+          const item = await inventoryService.addInventoryItem(MAIN_BRANCH_ID, {
+            name: `ADV22 Lab Book ${suffix}`,
+            category: InventoryCategory.BOOK,
+            sku: `ADV22-${suffix}`,
+            price: 45000,
+            minStockThreshold: 2,
+            initialStock: 6,
+            isStudentIssuable: true,
+            isPaidForStudent: true,
+            unit: 'pcs',
+          });
+          createdItemId = item.id;
+
+          return inventoryService.issueInventory(MAIN_BRANCH_ID, adminUser.id, item.id, {
+            issueType: InventoryIssueType.STUDENT_ISSUE,
+            studentId: student.id,
+            quantity: 2,
+            dueDate: '2026-12-20T00:00:00.000Z',
+            recipientNote: 'ADV-22 SUPER_ADMIN student issuance',
+          });
+        },
+      );
+
+      createdIssuanceId = result.issuance?.id;
+      createdInstallmentId = result.feeInstallment?.id;
+
+      assert.strictEqual(result.item?.stockQuantity, 4);
+      assert.strictEqual(result.issuance?.isPaid, true);
+      assert.strictEqual(result.issuance?.totalAmount, 90000);
+      assert.ok(createdInstallmentId, 'Paid student issuance must create linked FeeInstallment');
+    } finally {
+      await tenantAls.run({ bypassRls: true, requestId: 'req-adv22-cleanup' }, async () => {
+        if (createdIssuanceId) {
+          await prismaService.inventoryIssuance.deleteMany({ where: { id: createdIssuanceId } });
+        }
+        if (createdInstallmentId) {
+          await prismaService.feeInstallment.deleteMany({ where: { id: createdInstallmentId } });
+        }
+        if (createdItemId) {
+          await prismaService.stockTransaction.deleteMany({ where: { itemId: createdItemId } });
+          await prismaService.inventoryItem.deleteMany({ where: { id: createdItemId } });
+        }
+        if (createdStudentId) {
+          await prismaService.student.deleteMany({ where: { id: createdStudentId } });
+        }
       });
     }
   });

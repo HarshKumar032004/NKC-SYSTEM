@@ -23,6 +23,7 @@ import { REDIS_CLIENT } from '../redis/redis.module';
 import { AlertsService } from '../modules/alerts/alerts.service';
 import { EmailService } from '../modules/email/email.service';
 import { tenantAls } from '../common/tenant/tenant.context';
+import { invalidateAuthUserCache } from '../common/cache/hot-lookup-cache';
 
 const SUPER_ADMIN_ONLY_MFA_MESSAGE =
   'Two-factor authentication is only available for Super Admin accounts.';
@@ -110,6 +111,7 @@ export class AuthService {
 
     const invalidBeforeSec = String(Math.floor(Date.now() / 1000));
     await this.redisClient.set(`token_invalid_before:${userId}`, invalidBeforeSec, 'EX', 604800);
+    invalidateAuthUserCache(userId);
   }
 
   verifyRefreshTokenPayload(refreshToken: string): JwtPayload {
@@ -541,6 +543,7 @@ export class AuthService {
     });
 
     await this.redisClient.del(`mfa_attempts:${userId}`);
+    invalidateAuthUserCache(userId);
     return { success: true };
   }
 
@@ -669,6 +672,7 @@ export class AuthService {
   }
 
   async logout(userId: string, refreshJti?: string, accessJti?: string) {
+    invalidateAuthUserCache(userId);
     const ops: Promise<any>[] = [];
     if (refreshJti) {
       ops.push(this.redisClient.del(`refresh_token:${userId}:${refreshJti}`));

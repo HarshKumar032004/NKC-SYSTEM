@@ -181,9 +181,11 @@ export default function DashboardLayout({
   useEffect(() => {
     if (isSuperAdmin && branches.length > 0 && !activeBranchId) {
       setBranchId(branches[0].id);
-      router.refresh();
+      if (pathname === '/') {
+        router.refresh();
+      }
     }
-  }, [isSuperAdmin, branches, activeBranchId, setBranchId, router]);
+  }, [isSuperAdmin, branches, activeBranchId, setBranchId, pathname, router]);
 
   useEffect(() => {
     if (
@@ -200,9 +202,11 @@ export default function DashboardLayout({
     const hasCookie = document.cookie.split('; ').some((cookie) => cookie === expectedCookie);
     if (!hasCookie) {
       document.cookie = `${expectedCookie}; Path=/; SameSite=Lax`;
-      router.refresh();
+      if (pathname === '/') {
+        router.refresh();
+      }
     }
-  }, [activeBranchId, router]);
+  }, [activeBranchId, pathname, router]);
 
   // Enforce tab-close / browser-session logout while preserving F5 reload and multi-tab sessions
   useEffect(() => {

@@ -1,8 +1,9 @@
-import { Module } from '@nestjs/common';
+import { Logger, Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerModule, type ThrottlerStorage } from '@nestjs/throttler';
 import { ThrottlerStorageRedisService } from '@nest-lab/throttler-storage-redis';
 import { Redis } from 'ioredis';
+import { runWithTimeout } from './common/cache/hot-lookup-cache';
 
 import { appConfig, databaseConfig, redisConfig } from './config/env.config';
 import { envValidationSchema, EnvVars } from './config/env.schema';
@@ -50,21 +51,56 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (config: ConfigService<EnvVars>) => {
+        const logger = new Logger('ThrottlerModule');
         const redisUrl = config.get<string>('REDIS_URL');
-        let redisClient: Redis;
-        if (redisUrl) {
-          redisClient = new Redis(redisUrl, {
-            tls: redisUrl.startsWith('rediss://') ? {} : undefined,
-          });
-        } else {
-          redisClient = new Redis({
-            host: config.get<string>('REDIS_HOST'),
-            port: config.get<number>('REDIS_PORT'),
-          });
-        }
+        const redisClient = redisUrl
+          ? new Redis(redisUrl, {
+              tls: redisUrl.startsWith('rediss://') ? {} : undefined,
+              connectTimeout: 3000,
+              commandTimeout: 1200,
+              maxRetriesPerRequest: 1,
+              enableReadyCheck: false,
+              enableOfflineQueue: false,
+              keepAlive: 10000,
+            })
+          : new Redis({
+              host: config.get<string>('REDIS_HOST'),
+              port: config.get<number>('REDIS_PORT'),
+              connectTimeout: 3000,
+              commandTimeout: 1200,
+              maxRetriesPerRequest: 1,
+              enableReadyCheck: false,
+              enableOfflineQueue: false,
+              keepAlive: 10000,
+            });
+        redisClient.on('error', (err) => {
+          logger.warn(`Throttler Redis transient error: ${err.message}`);
+        });
+
+        const baseStorage = new ThrottlerStorageRedisService(redisClient);
+        const resilientStorage: ThrottlerStorage = {
+          async increment(key, ttl, limit, blockDuration, throttlerName) {
+            const res = await runWithTimeout(
+              baseStorage.increment(key, ttl, limit, blockDuration, throttlerName),
+              1200,
+              'Throttler Redis increment',
+              logger,
+            );
+            if (res.timedOut || res.failed || !res.value) {
+              return {
+                totalHits: 1,
+                timeToExpire: Math.ceil(ttl / 1000),
+                isBlocked: false,
+                timeToBlockExpire: 0,
+              };
+            }
+            return res.value;
+          },
+        };
+
         return {
           throttlers: [{ ttl: 60000, limit: 100 }], // 100 requests per minute by default
-          storage: new ThrottlerStorageRedisService(redisClient),
+          storage: resilientStorage,
         };
       },
     }),

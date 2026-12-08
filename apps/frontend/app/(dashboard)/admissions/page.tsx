@@ -280,15 +280,19 @@ export default function AdmissionsPage() {
     placeholderData: keepPreviousData,
   });
 
-  // Unfiltered branch summary for accurate funnel KPI cards
-  const { data: allBranchLeads = [] } = useQuery<LeadRecord[]>({
-    queryKey: ['leads', effectiveBranchId, 'summary'],
+  const hasServerFilters = Object.keys(queryParams).length > 0;
+
+  // Unfiltered branch summary for accurate funnel KPI cards (reuses `leads` when unfiltered to prevent duplicate GETs)
+  const { data: unfilteredBranchLeads } = useQuery<LeadRecord[]>({
+    queryKey: ['leads', effectiveBranchId, {}],
     queryFn: async ({ signal }) => {
       const res = await apiClient.get<LeadRecord[]>('/admissions/leads', { signal });
       return res.data;
     },
-    enabled: Boolean(effectiveBranchId),
+    enabled: Boolean(effectiveBranchId) && hasServerFilters,
   });
+
+  const allBranchLeads = hasServerFilters ? (unfilteredBranchLeads ?? leads) : leads;
 
   const sourceOptions = useMemo(() => {
     const unique = new Set<string>(COMMON_SOURCES);

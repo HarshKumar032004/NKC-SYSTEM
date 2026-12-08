@@ -235,9 +235,12 @@ export class InventoryService {
     dto: IssueInventoryDto,
     options?: { skipIssuableFlagCheck?: boolean },
   ) {
-    if (dto.quantity <= 0) {
-      throw new BadRequestException('Quantity must be greater than zero.');
+    if (!Number.isInteger(dto.quantity) || dto.quantity <= 0) {
+      throw new BadRequestException('Quantity must be a positive whole number greater than zero.');
     }
+
+    const effectiveNote =
+      dto.recipientNote?.trim() || dto.notes?.trim() || dto.purpose?.trim() || undefined;
 
     return this.prisma.$transaction(async (tx) => {
       const item = await tx.inventoryItem.findFirst({
@@ -273,7 +276,7 @@ export class InventoryService {
         }
         if (!options?.skipIssuableFlagCheck && !item.isStudentIssuable) {
           throw new BadRequestException(
-            'This item is configured for internal use only and cannot be issued to students.',
+            "Mark this item as 'Issuable to Students' in Edit Item before issuing it to a student.",
           );
         }
 
@@ -286,6 +289,20 @@ export class InventoryService {
         }
         if (!resolvedSessionId) {
           resolvedSessionId = student.sessionId;
+        }
+        // Gracefully fall back to the branch's current active session for legacy sessionless students
+        if (!resolvedSessionId && typeof (tx as any).academicSession?.findFirst === 'function') {
+          const currentSession =
+            (await (tx as any).academicSession.findFirst({
+              where: { branchId, isCurrent: true, isActive: true },
+              select: { id: true },
+            })) ??
+            (await (tx as any).academicSession.findFirst({
+              where: { branchId, isActive: true },
+              orderBy: { startDate: 'desc' },
+              select: { id: true },
+            }));
+          resolvedSessionId = currentSession?.id ?? null;
         }
       }
 
@@ -326,7 +343,7 @@ export class InventoryService {
           type: isInbound ? StockTransactionType.IN : StockTransactionType.OUT,
           quantity: dto.quantity,
           remarks:
-            dto.recipientNote ||
+            effectiveNote ||
             (dto.issueType === InventoryIssueType.STUDENT_ISSUE
               ? 'Issued to student'
               : dto.issueType === InventoryIssueType.INTERNAL_USE
@@ -350,9 +367,19 @@ export class InventoryService {
           branchId,
           resolvedSessionId,
         );
-        const dueDate = dto.dueDate
-          ? this.toUtcDateMidnight(new Date(dto.dueDate))
-          : this.toUtcDateMidnight(new Date());
+        let dueDate: Date;
+        if (dto.dueDate) {
+          const parsedDue = new Date(dto.dueDate);
+          if (Number.isNaN(parsedDue.getTime())) {
+            throw new BadRequestException('dueDate must be a valid date.');
+          }
+          dueDate = this.toUtcDateMidnight(parsedDue);
+        } else {
+          // Default to today + 7 days when issuing a paid item without an explicit due date
+          const defaultDue = new Date();
+          defaultDue.setUTCDate(defaultDue.getUTCDate() + 7);
+          dueDate = this.toUtcDateMidnight(defaultDue);
+        }
 
         createdInstallment = await tx.feeInstallment.create({
           data: {
@@ -393,7 +420,7 @@ export class InventoryService {
           unitPrice,
           totalAmount,
           issuedById: issuerId,
-          recipientNote: dto.recipientNote || null,
+          recipientNote: effectiveNote || null,
           feeInstallmentId: createdInstallment?.id ?? null,
         },
         include: {

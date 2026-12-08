@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-05
+> Last verified against codebase: 2026-12-08
 > Update this file when: new environment variables are added, the local setup changes, or a new manual step is required.
 
 # NKC IMS — Operations Runbook
@@ -62,7 +62,7 @@ After startup:
 | `PORT` | No | `3001` | HTTP listen port |
 | `API_PREFIX` | No | `api/v1` | Global route prefix |
 | `CORS_ORIGIN` | No | `http://localhost:3000` | Allowed CORS origins (comma-separated) |
-| `DATABASE_URL` | **Yes** | — | Prisma runtime connection string → **PgBouncer port 6432** as unprivileged `nkc_app` (`NOSUPERUSER NOBYPASSRLS`, no table ownership) |
+| `DATABASE_URL` | **Yes** | — | Prisma runtime connection string → **PgBouncer port 6432 / Supabase 6543** as unprivileged `nkc_app` (`NOSUPERUSER NOBYPASSRLS`, no table ownership); append `?pgbouncer=true&connection_limit=15&pool_timeout=20` in production |
 | `DIRECT_URL` | **Yes** | — | Direct Postgres URL → port 5432 as migration owner (`nkc_owner` / `postgres`) for DDL/migrations (bypasses PgBouncer) |
 | `DATABASE_HOST/PORT/USER/PASSWORD/NAME` | No | defaults | Individual parts for health checks (uses `nkc_app` credentials) |
 | `REDIS_HOST` | No | `localhost` | Redis hostname |

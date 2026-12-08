@@ -35,21 +35,20 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
               if (context?.branchId || context?.bypassRls !== undefined) {
                 const branchSetting = context.branchId ?? '';
                 const bypassSetting = context.bypassRls ? 'true' : 'false';
-                const configs: Prisma.PrismaPromise<any>[] = [
-                  prismaInstance.$queryRaw`SELECT set_config('app.current_branch_id', ${branchSetting}, true)`,
-                  prismaInstance.$queryRaw`SELECT set_config('app.bypass_rls', ${bypassSetting}, true)`,
-                ];
+                const configQuery = prismaInstance.$queryRaw`
+                  SELECT
+                    set_config('app.current_branch_id', ${branchSetting}, true),
+                    set_config('app.bypass_rls', ${bypassSetting}, true)
+                `;
 
-                // If executing within an active interactive transaction, initialize GUCs atomically once per tx
+                // If executing within an active interactive transaction, initialize GUCs atomically in one SQL round trip
                 const itxId = __internalParams?.transaction?.id;
                 if (__internalParams?.transaction) {
                   if (itxId) {
                     let initPromise = initializedItxPromises.get(itxId);
                     if (!initPromise) {
                       initPromise = (async () => {
-                        for (const config of configs) {
-                          await (config as any).requestTransaction(__internalParams.transaction);
-                        }
+                        await (configQuery as any).requestTransaction(__internalParams.transaction);
                       })().catch((err) => {
                         initializedItxPromises.delete(itxId);
                         throw err;
@@ -61,15 +60,13 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
                     }
                     await initPromise;
                   } else {
-                    for (const config of configs) {
-                      await (config as any).requestTransaction(__internalParams.transaction);
-                    }
+                    await (configQuery as any).requestTransaction(__internalParams.transaction);
                   }
                   return query(args);
                 }
 
-                // Otherwise, execute configs and query in the same transaction
-                const results = await prismaInstance.$transaction([...configs, query(args)]);
+                // Otherwise, execute combined set_config and query in the same transaction
+                const results = await prismaInstance.$transaction([configQuery, query(args)]);
                 return results[results.length - 1];
               }
 
@@ -133,8 +130,11 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   ): Promise<T> {
     const context = tenantAls.getStore();
     return this.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT set_config('app.current_branch_id', ${context?.branchId ?? ''}, true)`;
-      await tx.$queryRaw`SELECT set_config('app.bypass_rls', ${context?.bypassRls ? 'true' : 'false'}, true)`;
+      await tx.$queryRaw`
+        SELECT
+          set_config('app.current_branch_id', ${context?.branchId ?? ''}, true),
+          set_config('app.bypass_rls', ${context?.bypassRls ? 'true' : 'false'}, true)
+      `;
       return fn(tx);
     });
   }

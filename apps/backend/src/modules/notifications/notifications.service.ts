@@ -50,28 +50,34 @@ export class NotificationsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async getMyNotifications(userId: string, branchId: string) {
-    const [records, allStatuses] = await Promise.all([
-      this.prisma.notification.findMany({
-        where: {
-          recipientId: userId,
-          branchId,
-        },
-        orderBy: { createdAt: 'desc' },
-        take: 50,
-      }),
-      this.prisma.notification.findMany({
+    const records = await this.prisma.notification.findMany({
+      where: {
+        recipientId: userId,
+        branchId,
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+
+    let unreadCount: number;
+    if (records.length < 50) {
+      unreadCount = records.reduce(
+        (count, item) => (isNotificationRead(item.metadata) ? count : count + 1),
+        0,
+      );
+    } else {
+      const allStatuses = await this.prisma.notification.findMany({
         where: {
           recipientId: userId,
           branchId,
         },
         select: { metadata: true },
-      }),
-    ]);
-
-    const unreadCount = allStatuses.reduce(
-      (count, item) => (isNotificationRead(item.metadata) ? count : count + 1),
-      0,
-    );
+      });
+      unreadCount = allStatuses.reduce(
+        (count, item) => (isNotificationRead(item.metadata) ? count : count + 1),
+        0,
+      );
+    }
 
     return {
       notifications: records.map(formatNotification),

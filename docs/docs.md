@@ -552,7 +552,7 @@ Requires active branch (`@ActiveBranch()`). `GET` supports `?sessionId=` filter 
 `GET /operations/inventory/issuances` — issuance/restock audit trail (`?issueType=`, `?studentId=`, `?itemId=`) with live `feeInstallment` status.  
 `POST /operations/inventory` — create item (`isStudentIssuable`, `isPaidForStudent`, `unit`, `price` paise).  
 `PATCH /operations/inventory/:id` — update item metadata and student billing settings.  
-`POST /operations/inventory/:id/issue` — atomic `STUDENT_ISSUE` / `INTERNAL_USE` / `RESTOCK` / `ADJUSTMENT`; paid student issuances create a linked `INVENTORY_ITEM` `FeeInstallment` in the same transaction.  
+`POST /operations/inventory/:id/issue` — atomic `STUDENT_ISSUE` / `INTERNAL_USE` / `RESTOCK` / `ADJUSTMENT`; accepts both `YYYY-MM-DD` and ISO dates, strips blank/`null` optional fields, falls back to the branch's current `AcademicSession` for legacy sessionless students, defaults paid `dueDate` to +7 days when omitted, and creates a linked `INVENTORY_ITEM` `FeeInstallment` in the same transaction.  
 `POST /operations/inventory/:id/restock` — restock units with `InventoryIssuance` + `StockTransaction`.  
 `POST /operations/inventory/stock` & `POST /operations/inventory/issue` — backward-compatible legacy endpoints.  
 `GET /students/:id/inventory` — student-specific issued inventory ledger with live fee status.

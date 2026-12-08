@@ -85,6 +85,15 @@ const CATEGORY_VARIANT_MAP = new Map<string, 'primary' | 'info' | 'warning' | 's
   ['MERCH', 'warning'],
 ]);
 
+function getDefaultDueDatePlusDays(days = 7): string {
+  const target = new Date();
+  target.setDate(target.getDate() + days);
+  const year = target.getFullYear();
+  const month = String(target.getMonth() + 1).padStart(2, '0');
+  const day = String(target.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 interface InventoryItem {
   id: string;
   name: string;
@@ -154,9 +163,13 @@ export default function InventoryDashboardPage() {
   const [studentId, setStudentId] = useState('');
   const [issueQuantity, setIssueQuantity] = useState('1');
   const [issuePaidOverride, setIssuePaidOverride] = useState(false);
-  const [issueDueDate, setIssueDueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [issueDueDate, setIssueDueDate] = useState(() => getDefaultDueDatePlusDays(7));
   const [issueRemarks, setIssueRemarks] = useState('');
-  const [issueErrors, setIssueErrors] = useState<{ studentId?: string; quantity?: string }>({});
+  const [issueErrors, setIssueErrors] = useState<{
+    studentId?: string;
+    quantity?: string;
+    form?: string;
+  }>({});
 
   // Restock State
   const [restockItemId, setRestockItemId] = useState('');
@@ -212,6 +225,7 @@ export default function InventoryDashboardPage() {
   const {
     data: issuances = [],
     isLoading: loadingHistory,
+    isSuccess: issuancesLoaded,
     refetch: refetchHistory,
   } = useQuery<InventoryIssuanceRecord[]>({
     queryKey: ['inventory-issuances', activeBranchId],
@@ -221,8 +235,14 @@ export default function InventoryDashboardPage() {
       );
       return Array.isArray(data) ? data : [];
     },
-    enabled: !!activeBranchId,
+    enabled: !!activeBranchId && activeTab === 'history',
+    staleTime: 60_000,
   });
+
+  const historyBadgeCount = useMemo(() => {
+    if (issuancesLoaded) return issuances.length;
+    return inventory.reduce((sum, item) => sum + (item._count?.issuances ?? 0), 0);
+  }, [inventory, issuances.length, issuancesLoaded]);
 
   const issueMutation = useMutation({
     mutationFn: async (payload: {
@@ -260,7 +280,9 @@ export default function InventoryDashboardPage() {
       );
     },
     onError: (err: unknown) => {
-      toast.error(getApiErrorMessage(err, 'Failed to issue inventory item.'));
+      const msg = getApiErrorMessage(err, 'Failed to issue inventory item.');
+      setIssueErrors((prev) => ({ ...prev, form: msg }));
+      toast.error(msg);
     },
   });
 
@@ -419,7 +441,7 @@ export default function InventoryDashboardPage() {
     setStudentId('');
     setIssueQuantity('1');
     setIssuePaidOverride(Boolean(item.isPaidForStudent));
-    setIssueDueDate(new Date().toISOString().slice(0, 10));
+    setIssueDueDate(getDefaultDueDatePlusDays(7));
     setIssueRemarks('');
     setIssueErrors({});
     setIssueModalOpen(true);
@@ -435,10 +457,16 @@ export default function InventoryDashboardPage() {
 
   const handleIssue = (e: React.FormEvent) => {
     e.preventDefault();
-    const errors: { studentId?: string; quantity?: string } = {};
-    const parsedQuantity = Number(issueQuantity);
-    if (issueMode === 'STUDENT_ISSUE' && (!selectedItem || !studentId)) {
-      errors.studentId = 'Please select a student before issuing to a student.';
+    const errors: { studentId?: string; quantity?: string; form?: string } = {};
+    const parsedQuantity = Number.parseInt(issueQuantity.trim(), 10);
+    const trimmedStudentId = studentId.trim();
+    if (issueMode === 'STUDENT_ISSUE') {
+      if (!selectedItem?.isStudentIssuable) {
+        errors.form = "Mark this item as 'Issuable to Students' in Edit Item before issuing it to a student.";
+      }
+      if (!trimmedStudentId) {
+        errors.studentId = 'Please select a student before issuing to a student.';
+      }
     }
     if (issueQuantity.trim() === '' || !Number.isInteger(parsedQuantity) || parsedQuantity < 1) {
       errors.quantity = 'Enter a whole quantity of at least 1.';
@@ -447,22 +475,24 @@ export default function InventoryDashboardPage() {
     }
     if (Object.keys(errors).length > 0) {
       setIssueErrors(errors);
-      toast.error(Object.values(errors)[0] ?? 'Check issuance details.');
+      toast.error(errors.form ?? errors.studentId ?? errors.quantity ?? 'Check issuance details.');
       return;
     }
+    const trimmedNote = issueRemarks.trim();
+    const trimmedDueDate = issueDueDate.trim();
     setIssueErrors({});
     issueMutation.mutate({
       itemId: selectedItem!.id,
       issueType: issueMode,
-      ...(issueMode === 'STUDENT_ISSUE' ? { studentId } : {}),
       quantity: parsedQuantity,
       ...(issueMode === 'STUDENT_ISSUE'
         ? {
+            studentId: trimmedStudentId,
             isPaidOverride: issuePaidOverride,
-            ...(issuePaidOverride && issueDueDate ? { dueDate: issueDueDate } : {}),
+            ...(issuePaidOverride && trimmedDueDate ? { dueDate: trimmedDueDate } : {}),
           }
         : {}),
-      recipientNote: issueRemarks.trim() || undefined,
+      ...(trimmedNote ? { recipientNote: trimmedNote } : {}),
     });
   };
 
@@ -685,7 +715,7 @@ export default function InventoryDashboardPage() {
                   <History className="h-4 w-4" aria-hidden="true" />
                   Issuance &amp; Ledger Log
                   <Badge variant="secondary" className="numeric ml-1 px-1.5 py-0 text-[10px]">
-                    {issuances.length}
+                    {historyBadgeCount}
                   </Badge>
                 </TabsTrigger>
               </TabsList>
@@ -1075,34 +1105,60 @@ export default function InventoryDashboardPage() {
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleIssue} className="space-y-4 pt-1">
+            {issueErrors.form && (
+              <div
+                role="alert"
+                className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive"
+              >
+                {issueErrors.form}
+              </div>
+            )}
             {selectedItem && (
-              <div className="grid grid-cols-2 gap-2 rounded-xl border border-border bg-muted/35 p-1">
-                <button
-                  type="button"
-                  disabled={!selectedItem.isStudentIssuable}
-                  onClick={() => setIssueMode('STUDENT_ISSUE')}
-                  className={cn(
-                    'rounded-lg px-3 py-2 text-xs font-semibold transition-colors',
-                    issueMode === 'STUDENT_ISSUE'
-                      ? 'bg-card text-foreground shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground',
-                    !selectedItem.isStudentIssuable && 'cursor-not-allowed opacity-50',
-                  )}
-                >
-                  Issue to Student
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIssueMode('INTERNAL_USE')}
-                  className={cn(
-                    'rounded-lg px-3 py-2 text-xs font-semibold transition-colors',
-                    issueMode === 'INTERNAL_USE'
-                      ? 'bg-card text-foreground shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  Internal Branch Use
-                </button>
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2 rounded-xl border border-border bg-muted/35 p-1">
+                  <button
+                    type="button"
+                    disabled={!selectedItem.isStudentIssuable}
+                    title={
+                      !selectedItem.isStudentIssuable
+                        ? "Mark this item as 'Issuable to Students' in Edit Item before issuing it to a student."
+                        : undefined
+                    }
+                    onClick={() => {
+                      setIssueErrors((prev) => ({ ...prev, form: undefined }));
+                      setIssueMode('STUDENT_ISSUE');
+                    }}
+                    className={cn(
+                      'rounded-lg px-3 py-2 text-xs font-semibold transition-colors',
+                      issueMode === 'STUDENT_ISSUE'
+                        ? 'bg-card text-foreground shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground',
+                      !selectedItem.isStudentIssuable && 'cursor-not-allowed opacity-50',
+                    )}
+                  >
+                    Issue to Student
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIssueErrors((prev) => ({ ...prev, form: undefined }));
+                      setIssueMode('INTERNAL_USE');
+                    }}
+                    className={cn(
+                      'rounded-lg px-3 py-2 text-xs font-semibold transition-colors',
+                      issueMode === 'INTERNAL_USE'
+                        ? 'bg-card text-foreground shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    Internal Branch Use
+                  </button>
+                </div>
+                {!selectedItem.isStudentIssuable && (
+                  <p className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
+                    Mark this item as &apos;Issuable to Students&apos; in Edit Item before issuing it to a student.
+                  </p>
+                )}
               </div>
             )}
 
@@ -1213,7 +1269,11 @@ export default function InventoryDashboardPage() {
               </Button>
               <Button
                 type="submit"
-                disabled={(issueMode === 'STUDENT_ISSUE' && !studentId) || issueMutation.isPending}
+                disabled={
+                  (issueMode === 'STUDENT_ISSUE' &&
+                    (!selectedItem?.isStudentIssuable || !studentId)) ||
+                  issueMutation.isPending
+                }
                 isLoading={issueMutation.isPending}
               >
                 {!issueMutation.isPending && <Send className="h-3.5 w-3.5" aria-hidden="true" />}

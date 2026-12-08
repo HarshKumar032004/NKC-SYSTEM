@@ -7,6 +7,10 @@ import { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { Action } from './action.enum';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  getCachedRolePermissions,
+  setCachedRolePermissions,
+} from '../common/cache/hot-lookup-cache';
 
 // Use @casl/prisma Subjects helper to extract all Prisma models as subjects
 type AppSubjects =
@@ -72,20 +76,30 @@ export class CaslAbilityFactory {
       // MFA must be strictly enforced via Auth/Identity provider for all SUPER_ADMIN accounts.
       can('manage', 'all');
     } else {
-      // Query role permissions from database
-      const roleData = await this.prisma.role.findUnique({
-        where: { name: user.role },
-        include: {
-          permissions: {
-            include: { permission: true },
-          },
-        },
-      });
+      let permissions = getCachedRolePermissions(this.prisma, user.role);
 
-      if (roleData) {
-        for (const rolePerm of roleData.permissions) {
-          const action = rolePerm.permission.action as Action;
-          const resourceString = rolePerm.permission.resource;
+      if (!permissions) {
+        const roleData = await this.prisma.role.findUnique({
+          where: { name: user.role },
+          include: {
+            permissions: {
+              include: { permission: true },
+            },
+          },
+        });
+        permissions =
+          roleData?.permissions.map((rp) => ({
+            action: rp.permission.action,
+            resource: rp.permission.resource,
+          })) ?? [];
+        if (roleData) {
+          setCachedRolePermissions(this.prisma, user.role, permissions);
+        }
+      }
+
+      for (const rolePerm of permissions) {
+        const action = rolePerm.action as Action;
+        const resourceString = rolePerm.resource;
           
           const resourceMap: Record<string, string | string[]> = {
             'users': 'User',
@@ -136,7 +150,6 @@ export class CaslAbilityFactory {
               can(action, resource, { branchId: user.branchId } as any);
             }
           }
-        }
       }
     }
 

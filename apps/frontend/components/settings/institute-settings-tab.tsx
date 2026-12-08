@@ -65,6 +65,7 @@ export function InstituteSettingsTab({ canEdit }: { canEdit: boolean }) {
     queryFn: async () =>
       (await apiClient.get<InstituteSettingsRecord>('/settings/institute')).data,
     enabled: Boolean(activeBranchId),
+    staleTime: 5 * 60 * 1000,
   });
 
   const [displayName, setDisplayName] = useState('');

@@ -12,6 +12,7 @@ import { tenantAls } from './tenant.context';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ALLOW_GLOBAL_BRANCH_ACCESS_KEY } from '../decorators/allow-global-branch-access.decorator';
 import { ALLOW_TARGET_BRANCH_OVERRIDE_KEY } from '../decorators/allow-target-branch-override.decorator';
+import { getCachedActiveBranch, setCachedActiveBranch } from '../cache/hot-lookup-cache';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -169,7 +170,12 @@ export class TenantInterceptor implements NestInterceptor {
       return null;
     }
 
-    return tenantAls.run(
+    const cached = getCachedActiveBranch(this.prisma, branchId);
+    if (cached) {
+      return cached;
+    }
+
+    const branch = await tenantAls.run(
       { branchId, bypassRls: false, requestId },
       async () => {
         return (this.prisma!.branch as any).findFirst
@@ -183,5 +189,10 @@ export class TenantInterceptor implements NestInterceptor {
             });
       },
     );
+
+    if (branch?.id) {
+      setCachedActiveBranch(this.prisma, branchId, { id: branch.id });
+    }
+    return branch;
   }
 }

@@ -23,6 +23,7 @@ import { checkPwnedPassword } from '../../utils/pwned-password.util';
 import { JwtPayload } from '../../auth/interfaces/jwt-payload.interface';
 import { EmptyToUndefined, TrimString } from '../../common/dto/trim.decorator';
 import { tenantAls } from '../../common/tenant/tenant.context';
+import { invalidateAuthUserCache } from '../../common/cache/hot-lookup-cache';
 
 export class CreateUserDto {
   @TrimString()
@@ -365,6 +366,7 @@ export class UsersService {
     });
 
     const branch = await this.verifyActiveBranch(updated.branchId);
+    invalidateAuthUserCache(id);
     return {
       ...updated,
       branch,
@@ -402,10 +404,12 @@ export class UsersService {
       );
     }
 
-    return this.prisma.user.update({
+    const result = await this.prisma.user.update({
       where: { id },
       data: { isActive: !user.isActive },
       select: { id: true, isActive: true },
     });
+    invalidateAuthUserCache(id);
+    return result;
   }
 }

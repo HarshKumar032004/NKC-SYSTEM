@@ -18,6 +18,56 @@ import { Transform, Type } from 'class-transformer';
 import { InventoryCategory, InventoryIssueType, RoomType } from '@prisma/client';
 import { EmptyToUndefined, TrimString } from '../../../common/dto/trim.decorator';
 
+const normalizeOptionalString = (value: unknown): unknown => {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+};
+
+const normalizeOptionalInt = (value: unknown): unknown => {
+  if (value === null || value === undefined || value === '') return undefined;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed === '') return undefined;
+    return Number(trimmed);
+  }
+  return value;
+};
+
+const normalizeOptionalBoolean = (value: unknown): unknown => {
+  if (value === null || value === undefined || value === '') return undefined;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === '') return undefined;
+    if (normalized === 'true' || normalized === '1') return true;
+    if (normalized === 'false' || normalized === '0') return false;
+  }
+  return value;
+};
+
+const normalizeOptionalDateInput = (value: unknown): unknown => {
+  const cleaned = normalizeOptionalString(value);
+  if (cleaned === undefined || typeof cleaned !== 'string') return cleaned;
+  const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(cleaned);
+  if (ymdMatch) {
+    const year = Number(ymdMatch[1]);
+    const month = Number(ymdMatch[2]);
+    const day = Number(ymdMatch[3]);
+    const parsed = new Date(Date.UTC(year, month - 1, day));
+    if (
+      parsed.getUTCFullYear() === year &&
+      parsed.getUTCMonth() === month - 1 &&
+      parsed.getUTCDate() === day
+    ) {
+      return parsed.toISOString();
+    }
+    return 'invalid-calendar-date';
+  }
+  return cleaned;
+};
+
 export class CreateAcademicSessionDto {
   @TrimString()
   @IsString()
@@ -346,50 +396,74 @@ export class RestockInventoryItemDto {
   remarks?: string;
 }
 
+const rawInput = (value: unknown, obj: unknown, key: string): unknown =>
+  obj && typeof obj === 'object' && key in obj
+    ? (obj as Record<string, unknown>)[key]
+    : value;
+
 export class IssueInventoryDto {
   @IsEnum(InventoryIssueType)
   issueType!: InventoryIssueType;
 
-  @Type(() => Number)
-  @IsInt()
-  @IsPositive()
+  @Transform(({ value, obj, key }) => {
+    const raw = rawInput(value, obj, key);
+    if (typeof raw === 'string' && raw.trim() !== '') {
+      return Number(raw.trim());
+    }
+    return raw;
+  })
+  @IsInt({ message: 'Quantity must be a whole number.' })
+  @IsPositive({ message: 'Quantity must be greater than zero.' })
   quantity!: number;
 
   @IsOptional()
-  @EmptyToUndefined()
-  @IsUUID('4', { message: 'Invalid studentId format' })
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsUUID(undefined, { message: 'Invalid studentId format' })
   studentId?: string;
 
   @IsOptional()
-  @EmptyToUndefined()
-  @IsUUID('4', { message: 'Invalid sessionId format' })
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsUUID(undefined, { message: 'Invalid sessionId format' })
   sessionId?: string;
 
   @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
   @IsIn(['INCREASE', 'DECREASE'])
   adjustmentDirection?: 'INCREASE' | 'DECREASE';
 
   @IsOptional()
-  @Transform(({ value }) => (value === undefined ? undefined : value === true || value === 'true'))
+  @Transform(({ value, obj, key }) => normalizeOptionalBoolean(rawInput(value, obj, key)))
   @IsBoolean()
   isPaidOverride?: boolean;
 
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
+  @Transform(({ value, obj, key }) => normalizeOptionalInt(rawInput(value, obj, key)))
+  @IsInt({ message: 'unitPriceOverride must be an integer amount in paise' })
   @Min(0)
   unitPriceOverride?: number;
 
   @IsOptional()
-  @EmptyToUndefined()
+  @Transform(({ value, obj, key }) => normalizeOptionalDateInput(rawInput(value, obj, key)))
   @IsDateString({}, { message: 'dueDate must be a valid ISO date' })
   dueDate?: string;
 
   @IsOptional()
-  @EmptyToUndefined()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
   @IsString()
   @MaxLength(500)
   recipientNote?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(500)
+  purpose?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
 }
 
 export class IssueMaterialDto {

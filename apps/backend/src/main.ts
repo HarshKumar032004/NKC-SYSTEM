@@ -124,8 +124,16 @@ async function bootstrap(): Promise<void> {
   });
 
   const fastifyInstance = app.getHttpAdapter().getInstance();
+  fastifyInstance.addHook('onRequest', (request: any, _reply: any, done: () => void) => {
+    request.__startedAtNs = process.hrtime.bigint();
+    done();
+  });
   fastifyInstance.addHook('onSend', (request: any, reply: any, payload: any, done: () => void) => {
     reply.header('x-request-id', request.id);
+    if (typeof request.__startedAtNs === 'bigint') {
+      const elapsedMs = Number(process.hrtime.bigint() - request.__startedAtNs) / 1_000_000;
+      reply.header('Server-Timing', `app;dur=${elapsedMs.toFixed(1)}`);
+    }
     done();
   });
 
@@ -175,7 +183,7 @@ async function bootstrap(): Promise<void> {
       'x-branch-id',
       'x-request-id',
     ],
-    exposedHeaders: ['x-request-id'],
+    exposedHeaders: ['x-request-id', 'Server-Timing'],
   });
 
   app.useGlobalPipes(

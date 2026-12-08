@@ -92,7 +92,8 @@ export function NotificationBell() {
     queryKey,
     queryFn: async () => (await apiClient.get<NotificationsResponse>('/notifications')).data,
     enabled: !!user && !!activeBranchId,
-    refetchInterval: 30_000,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
   });
 
   useEffect(() => {
@@ -101,11 +102,14 @@ export function NotificationBell() {
     const socket = createAppSocket('/notifications');
     if (!socket) return;
 
-    socket.on('notification.received', () => {
+    const handleNotificationReceived = () => {
       queryClient.invalidateQueries({ queryKey: ['notifications', activeBranchId, user.id] });
-    });
+    };
+
+    socket.on('notification.received', handleNotificationReceived);
 
     return () => {
+      socket.off('notification.received', handleNotificationReceived);
       socket.disconnect();
     };
   }, [activeBranchId, queryClient, user]);
