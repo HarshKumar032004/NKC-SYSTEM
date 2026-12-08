@@ -437,10 +437,6 @@ export class IdCardService {
       });
 
     // Structured Academic & Emergency Details
-    const courseName =
-      student.course?.name ||
-      student.enrollments?.[0]?.batch?.course?.name ||
-      'Unassigned';
     const batchName = student.enrollments?.[0]?.batch?.name || 'Unassigned';
     const sessionObj =
       student.session ||
@@ -465,9 +461,9 @@ export class IdCardService {
 
     const labelX = x + 14;
     const valueW = cardWidth - 28;
-    let curY = y + 183;
+    let curY = y + 186;
 
-    const drawField = (label: string, val: string, maxChars = 34) => {
+    const drawField = (label: string, val: string, maxChars = 35) => {
       doc
         .fillColor('#64748b')
         .font('Helvetica-Bold')
@@ -478,10 +474,9 @@ export class IdCardService {
         .font('Helvetica')
         .fontSize(7.5)
         .text(` ${this.truncate(val, maxChars)}`, { width: valueW });
-      curY += 13;
+      curY += 15;
     };
 
-    drawField('COURSE', courseName, 34);
     drawField('BATCH', batchName, 35);
 
     // Split line: Session & Blood Group
@@ -614,13 +609,12 @@ export class IdCardService {
         state: true,
         pincode: true,
         photoUrl: true,
-        course: { select: { id: true, name: true, code: true } },
         session: { select: { id: true, name: true, endDate: true } },
         enrollments: {
           where: { status: 'ACTIVE' },
           take: 1,
           select: {
-            batch: { select: { id: true, name: true, course: { select: { id: true, name: true } } } },
+            batch: { select: { id: true, name: true } },
             session: { select: { id: true, name: true, endDate: true } },
           },
         },
@@ -645,7 +639,6 @@ export class IdCardService {
       this.prisma.student.findFirst({
         where: { id: studentId, branchId, deletedAt: null },
         include: {
-          course: { select: { id: true, name: true, code: true } },
           session: { select: { id: true, name: true, endDate: true } },
           guardians: {
             where: { isPrimary: true },
@@ -657,7 +650,6 @@ export class IdCardService {
               session: { select: { id: true, name: true, endDate: true } },
               batch: {
                 include: {
-                  course: { select: { id: true, name: true, code: true } },
                   session: { select: { id: true, name: true, endDate: true } },
                 },
               },
@@ -699,7 +691,7 @@ export class IdCardService {
   }
 
   /**
-   * Bulk generates ID cards in a 2x2 A4 grid by batchId string OR session/course/batch/studentIds filter.
+   * Bulk generates ID cards in a 2x2 A4 grid by batchId string OR session/batch/studentIds filter.
    */
   async bulkGenerateIdCards(
     branchId: string,
@@ -713,7 +705,6 @@ export class IdCardService {
       this.prisma.student.findMany({
         where,
         include: {
-          course: { select: { id: true, name: true, code: true } },
           session: { select: { id: true, name: true, endDate: true } },
           guardians: {
             where: { isPrimary: true },
@@ -725,7 +716,6 @@ export class IdCardService {
               session: { select: { id: true, name: true, endDate: true } },
               batch: {
                 include: {
-                  course: { select: { id: true, name: true, code: true } },
                   session: { select: { id: true, name: true, endDate: true } },
                 },
               },

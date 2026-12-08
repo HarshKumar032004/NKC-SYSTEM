@@ -578,7 +578,7 @@ model Course {
 
 model Batch {
   id        String   @id @default(uuid()) @db.Uuid
-  courseId  String   @map("course_id") @db.Uuid
+  courseId  String?  @map("course_id") @db.Uuid
   sessionId String?  @map("session_id") @db.Uuid
   branchId  String   @map("branch_id") @db.Uuid
   name      String   @db.VarChar(100)
@@ -589,9 +589,10 @@ model Batch {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
-  course            Course             @relation(fields: [courseId], references: [id])
+  course            Course?            @relation(fields: [courseId], references: [id], onDelete: SetNull)
   session           AcademicSession?   @relation(fields: [sessionId], references: [id])
   branch            Branch             @relation(fields: [branchId], references: [id])
+  leads             Lead[]
   enrollments       Enrollment[]
   timetableSessions TimetableSession[]
   attendanceRecords AttendanceRecord[]
@@ -821,6 +822,7 @@ model Lead {
   branchId            String     @map("branch_id") @db.Uuid
   courseId            String?    @map("course_id") @db.Uuid
   sessionId           String?    @map("session_id") @db.Uuid
+  batchId             String?    @map("batch_id") @db.Uuid
   name                String     @db.VarChar(150)
   phone               String     @db.VarChar(20)
   email               String?    @db.VarChar(255)
@@ -833,6 +835,7 @@ model Lead {
   branch            Branch           @relation(fields: [branchId], references: [id])
   course            Course?          @relation(fields: [courseId], references: [id])
   session           AcademicSession? @relation(fields: [sessionId], references: [id])
+  batch             Batch?           @relation(fields: [batchId], references: [id], onDelete: SetNull)
   assignedCounselor User?            @relation("LeadCounselor", fields: [assignedCounselorId], references: [id])
   followUps         LeadFollowUp[]
 
@@ -841,6 +844,7 @@ model Lead {
   @@index([branchId, updatedAt])
   @@index([branchId, status, updatedAt])
   @@index([branchId, sessionId])
+  @@index([branchId, batchId])
   @@index([branchId, courseId])
   @@index([assignedCounselorId])
   @@map("leads")

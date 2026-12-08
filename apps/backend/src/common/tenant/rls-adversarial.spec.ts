@@ -1257,4 +1257,90 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
       });
     }
   });
+
+  it('ADV-23: Unified Session + Batch + Lead CRUD under nkc_app works with courseId: null and stays tenant-isolated', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    let createdSessionId: string | null = null;
+    let createdBatchId: string | null = null;
+    let createdLeadId: string | null = null;
+
+    try {
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv23-main' },
+        async () => {
+          const session = await prismaService.academicSession.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              name: `ADV23-${suffix}`,
+              startDate: new Date('2026-04-01T00:00:00.000Z'),
+              endDate: new Date('2027-03-31T00:00:00.000Z'),
+              isCurrent: false,
+              isActive: true,
+            },
+          });
+          createdSessionId = session.id;
+
+          const batch = await prismaService.batch.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              sessionId: session.id,
+              courseId: null,
+              name: `ADV23 NEET Batch ${suffix}`,
+              capacity: 45,
+              startDate: new Date('2026-04-01T00:00:00.000Z'),
+              endDate: new Date('2027-03-31T00:00:00.000Z'),
+            },
+          });
+          createdBatchId = batch.id;
+          assert.strictEqual(batch.courseId, null, 'Standalone batch must allow courseId = null');
+
+          const lead = await prismaService.lead.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              sessionId: session.id,
+              batchId: batch.id,
+              courseId: null,
+              name: `ADV23 Lead ${suffix}`,
+              phone: `97777${suffix}`,
+            },
+            include: {
+              batch: { select: { id: true, name: true } },
+              session: { select: { id: true, name: true } },
+            },
+          });
+          createdLeadId = lead.id;
+          assert.strictEqual(lead.batchId, batch.id);
+          assert.strictEqual(lead.batch?.name, batch.name);
+          assert.strictEqual(lead.session?.name, session.name);
+        },
+      );
+
+      // Cross-branch isolation check: North Branch must NOT see Main Branch batch or lead
+      await tenantAls.run(
+        { branchId: NORTH_BRANCH_ID, bypassRls: false, requestId: 'req-adv23-north' },
+        async () => {
+          const crossBatch = await prismaService.batch.findFirst({
+            where: { id: createdBatchId! },
+          });
+          const crossLead = await prismaService.lead.findFirst({
+            where: { id: createdLeadId! },
+          });
+          assert.strictEqual(crossBatch, null, 'Cross-branch batch must be hidden by RLS');
+          assert.strictEqual(crossLead, null, 'Cross-branch lead must be hidden by RLS');
+        },
+      );
+    } finally {
+      await tenantAls.run({ bypassRls: true, requestId: 'req-adv23-cleanup' }, async () => {
+        if (createdLeadId) {
+          await prismaService.lead.deleteMany({ where: { id: createdLeadId } });
+        }
+        if (createdBatchId) {
+          await prismaService.batch.deleteMany({ where: { id: createdBatchId } });
+        }
+        if (createdSessionId) {
+          await prismaService.academicSession.deleteMany({ where: { id: createdSessionId } });
+        }
+      });
+    }
+  });
 });

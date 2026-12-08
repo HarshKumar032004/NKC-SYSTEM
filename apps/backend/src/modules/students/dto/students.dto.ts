@@ -152,7 +152,10 @@ export const BackendCreateStudentSchema = CreateStudentSchema.extend({
     z.coerce.number().int().min(1).max(12).optional(),
   ),
   guardians: z.array(GuardianInputSchema).min(1, 'At least one guardian is required'),
-  courseId: z.string().uuid('Valid Course (courseId) is required'),
+  courseId: z.preprocess(
+    blankOrNullToUndefined,
+    z.string().uuid('Invalid Course (courseId) format').optional(),
+  ),
   sessionId: z.string().uuid('Valid Academic Session (sessionId) is required'),
 });
 
@@ -162,7 +165,7 @@ export const BackendUpdateStudentSchema = BackendCreateStudentSchema.partial().e
   dob: optionalDateSchema,
   courseId: z.preprocess(
     blankOrNullToUndefined,
-    z.string().uuid('Valid Course (courseId) is required').optional(),
+    z.string().uuid('Invalid Course (courseId) format').optional(),
   ),
   sessionId: z.preprocess(
     blankOrNullToUndefined,

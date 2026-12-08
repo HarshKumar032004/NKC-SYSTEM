@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-07
+> Last verified against codebase: 2026-12-08
 > Update this file when: any Prisma migration runs, a column is added/changed/removed, or a new enum value is introduced.
 
 # NKC IMS — Database Schema Reference
@@ -137,7 +137,7 @@
 | `category` | VarChar(40)? | |
 | `nationality` | VarChar(80)? | |
 | `branch_id` | UUID FK → `branches` | |
-| `course_id` | UUID FK → `courses`? | Nullable on legacy rows; required on new admissions (`SET NULL`) |
+| `course_id` | UUID FK → `courses`? | Nullable / deprecated legacy FK (`SET NULL`); new admissions use `session_id` + `Batch` |
 | `session_id` | UUID FK → `academic_sessions`? | Nullable on legacy rows; required on new admissions (`SET NULL`) |
 | `status` | StudentStatus | Default `ENROLLED` |
 | `photo_url` | Text? | |
@@ -181,7 +181,7 @@
 | `occupation` | VarChar? | |
 | `is_primary` | Boolean | Designates primary guardian |
 
-### `courses`
+### `courses` *(Legacy / Deprecated)*
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | |
@@ -189,17 +189,17 @@
 | `name` | VarChar | |
 | `code` | VarChar(20) | Unique per branch |
 | `semester` | Int | |
-| `base_fee` | Decimal(10,2) | Informational — not used in installment calc directly |
+| `base_fee` | Decimal(10,2) | Legacy informational field (preserves historical rows; not required for Batches/Leads/Students) |
 - **Unique:** `(branch_id, code)`
 
 ### `batches`
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | |
-| `course_id` | UUID FK → `courses` | |
+| `course_id` | UUID FK → `courses`? | Nullable / deprecated (`ON DELETE SET NULL`) — Batches are standalone under Academic Sessions |
 | `session_id` | UUID FK → `academic_sessions`? | Nullable on legacy rows; required on new batches (`SET NULL`) |
 | `branch_id` | UUID FK → `branches` | |
-| `name` | VarChar | Standard names: `7th` `8th` `9th` `10th` `11th` `12th` `NEET` `JEE` |
+| `name` | VarChar | Standalone class/cohort names: `7th`–`12th`, `NEET`, `JEE`, etc. |
 | `capacity` | Int | Default 60 |
 | `start_date`, `end_date` | Date | |
 - **Indexes:** `(branch_id, session_id)`
@@ -421,15 +421,16 @@
 | `id` | UUID PK | |
 | `branch_id` | UUID FK | |
 | `assigned_counselor_id` | UUID FK → `users`? | Nullable |
-| `course_id` | UUID FK → `courses`? | Nullable on legacy rows; required on new leads (`SET NULL`) |
+| `course_id` | UUID FK → `courses`? | Nullable / deprecated (`SET NULL`) |
 | `session_id` | UUID FK → `academic_sessions`? | Nullable on legacy rows; required on new leads (`SET NULL`) |
+| `batch_id` | UUID FK → `batches`? | Optional target batch (`SET NULL`) for Session + Batch admissions funnel |
 | `name` | VarChar | |
 | `phone` | VarChar | |
 | `email` | VarChar? | |
 | `source` | VarChar(50)? | e.g. `WALK_IN`, `REFERRAL`, `ONLINE` |
 | `status` | LeadStatus | Default `NEW` |
 | `created_at`, `updated_at` | Timestamptz | |
-- **Indexes:** `(branch_id, created_at)`, `(branch_id, updated_at)`, `(branch_id, status, updated_at)`, `(branch_id, session_id)`, `(branch_id, course_id)`
+- **Indexes:** `(branch_id, created_at)`, `(branch_id, updated_at)`, `(branch_id, status, updated_at)`, `(branch_id, session_id)`, `(branch_id, batch_id)`, `(branch_id, course_id)`
 
 ### `lead_follow_ups`
 | Column | Type | Notes |

@@ -300,7 +300,7 @@ describe('ExamsService — findFirst Scoping & Soft-Delete Model Separation', ()
     );
   });
 
-  it('getMarksRoster returns enrolled batch roster joined with saved marks, session/course/room context', async () => {
+  it('getMarksRoster returns enrolled batch roster joined with saved marks, session/batch/room context', async () => {
     const service = createService({
       exam: {
         findFirst: async () => ({
@@ -313,7 +313,6 @@ describe('ExamsService — findFirst Scoping & Soft-Delete Model Separation', ()
             id: 'batch-1',
             name: 'Batch 10A',
             sessionId: 'session-1',
-            course: { id: 'course-1', name: 'Foundation', code: 'FND' },
             session: { id: 'session-1', name: '2026-27', startDate: new Date(), endDate: new Date(), isCurrent: true },
           },
           room: { id: 'room-1', name: 'Room 101', roomType: 'CLASSROOM', floor: '1st', building: 'Main', capacity: 40 },
@@ -351,7 +350,7 @@ describe('ExamsService — findFirst Scoping & Soft-Delete Model Separation', ()
 
     const roster = await service.getMarksRoster(branchId, examId);
     assert.strictEqual(roster.session?.name, '2026-27');
-    assert.strictEqual(roster.course?.code, 'FND');
+    assert.strictEqual(roster.batch?.name, 'Batch 10A');
     assert.strictEqual(roster.room?.name, 'Room 101');
     assert.strictEqual(roster.students.length, 1);
     assert.strictEqual(roster.students[0].results['sub-1'].marksObtained, 84.5);

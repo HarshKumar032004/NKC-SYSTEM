@@ -149,10 +149,12 @@ export class StudentsService {
         where: { id: dto.batchId, branchId: activeBranchId },
         select: { id: true, sessionId: true },
       }),
-      this.prisma.course.findFirst({
-        where: { id: dto.courseId, branchId: activeBranchId },
-        select: { id: true },
-      }),
+      dto.courseId
+        ? this.prisma.course.findFirst({
+            where: { id: dto.courseId, branchId: activeBranchId },
+            select: { id: true },
+          })
+        : Promise.resolve({ id: 'skip' }),
       this.prisma.academicSession.findFirst({
         where: { id: dto.sessionId, branchId: activeBranchId },
         select: { id: true },
@@ -164,7 +166,7 @@ export class StudentsService {
     ]);
 
     if (!batch) throw new BadRequestException('Invalid batch ID');
-    if (!course) throw new NotFoundException('Selected course does not exist in this branch');
+    if (dto.courseId && !course) throw new NotFoundException('Selected course does not exist in this branch');
     if (!academicSession) throw new NotFoundException('Selected academic session does not exist in this branch');
     if (!branch) throw new BadRequestException('Branch not found');
 
@@ -184,7 +186,7 @@ export class StudentsService {
           category: dto.category || null,
           nationality: dto.nationality || null,
           branchId: activeBranchId, // Enforced tenant isolation
-          courseId: dto.courseId,
+          courseId: dto.courseId ?? null,
           sessionId: dto.sessionId,
           photoUrl: dto.photoUrl || null,
           address: dto.address || null,
@@ -523,7 +525,6 @@ export class StudentsService {
             include: {
               batch: {
                 include: {
-                  course: true,
                   session: { select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true } },
                 },
               },

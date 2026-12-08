@@ -501,7 +501,6 @@ export class ReportsService {
           select: {
             id: true,
             name: true,
-            course: { select: { id: true, name: true, code: true } },
             _count: { select: { enrollments: { where: { status: 'ACTIVE', deletedAt: null } } } },
           },
         },
@@ -604,7 +603,6 @@ export class ReportsService {
         batch: exam.batch
           ? { id: exam.batch.id, name: exam.batch.name }
           : null,
-        course: exam.batch?.course ?? null,
         room: exam.room ?? null,
         enrolledCount: exam.batch?._count?.enrollments ?? 0,
         studentsEvaluated: evaluated,

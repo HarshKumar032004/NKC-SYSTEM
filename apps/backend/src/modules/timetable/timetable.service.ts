@@ -20,7 +20,6 @@ export class TimetableService {
       include: {
         batch: {
           include: {
-            course: true,
             session: {
               select: {
                 id: true,
@@ -120,7 +119,6 @@ export class TimetableService {
       include: {
         batch: {
           include: {
-            course: true,
             session: {
               select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true },
             },
@@ -179,7 +177,6 @@ export class TimetableService {
       include: {
         batch: {
           include: {
-            course: true,
             session: {
               select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true },
             },

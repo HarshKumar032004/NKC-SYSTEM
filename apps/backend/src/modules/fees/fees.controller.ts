@@ -45,12 +45,21 @@ export class FeesController {
   getFeeStructures(
     @ActiveBranch() branchId: string,
     @Query('sessionId') sessionId?: string,
+    @Query('batchId') batchId?: string,
   ) {
     const trimmedSessionId = sessionId?.trim();
+    const trimmedBatchId = batchId?.trim();
     if (trimmedSessionId && !UUID_REGEX.test(trimmedSessionId)) {
       throw new BadRequestException('Invalid sessionId filter format; expected UUID');
     }
-    return this.feesService.getFeeStructures(branchId, trimmedSessionId || undefined);
+    if (trimmedBatchId && !UUID_REGEX.test(trimmedBatchId)) {
+      throw new BadRequestException('Invalid batchId filter format; expected UUID');
+    }
+    return this.feesService.getFeeStructures(
+      branchId,
+      trimmedSessionId || undefined,
+      trimmedBatchId || undefined,
+    );
   }
 
   @Post('structures')

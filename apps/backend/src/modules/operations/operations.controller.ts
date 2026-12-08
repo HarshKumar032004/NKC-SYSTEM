@@ -201,14 +201,10 @@ export class OperationsController {
         name: true,
         capacity: true,
         branchId: true,
-        courseId: true,
         sessionId: true,
         startDate: true,
         endDate: true,
         isActive: true,
-        course: {
-          select: { id: true, name: true, code: true },
-        },
         session: {
           select: {
             id: true,
@@ -218,6 +214,9 @@ export class OperationsController {
             isCurrent: true,
             isActive: true,
           },
+        },
+        _count: {
+          select: { enrollments: { where: { status: 'ACTIVE', deletedAt: null } } },
         },
       },
       take: 100,
@@ -248,18 +247,10 @@ export class OperationsController {
     const missing = standardBatches.filter(b => !existingNames.includes(b));
     
     if (missing.length > 0) {
-      let [course, session] = await Promise.all([
-        this.prisma.course.findFirst({ where: { branchId } }),
-        this.prisma.academicSession.findFirst({
-          where: { branchId },
-          orderBy: [{ isCurrent: 'desc' }, { startDate: 'desc' }],
-        }),
-      ]);
-      if (!course) {
-        course = await this.prisma.course.create({ 
-          data: { name: 'General', code: 'GEN-' + branchId.substring(0,4), branchId, semester: 1 } 
-        });
-      }
+      let session = await this.prisma.academicSession.findFirst({
+        where: { branchId },
+        orderBy: [{ isCurrent: 'desc' }, { startDate: 'desc' }],
+      });
       if (!session) {
         session = await this.prisma.academicSession.create({
           data: {
@@ -276,7 +267,6 @@ export class OperationsController {
         data: missing.map(name => ({
           name,
           branchId,
-          courseId: course.id,
           sessionId: session.id,
           startDate: session.startDate,
           endDate: session.endDate,
@@ -326,7 +316,6 @@ export class OperationsController {
     const batch = await this.prisma.batch.findFirst({
       where: { id, branchId },
       include: {
-        course: { select: { id: true, name: true, code: true } },
         session: {
           select: {
             id: true,
@@ -356,17 +345,19 @@ export class OperationsController {
   )
   async createBatch(@ActiveBranch() branchId: string, @Body() data: CreateBatchDto) {
     const [course, session] = await Promise.all([
-      this.prisma.course.findFirst({
-        where: { id: data.courseId, branchId },
-        select: { id: true },
-      }),
+      data.courseId
+        ? this.prisma.course.findFirst({
+            where: { id: data.courseId, branchId },
+            select: { id: true },
+          })
+        : Promise.resolve(null),
       this.prisma.academicSession.findFirst({
         where: { id: data.sessionId, branchId },
         select: { id: true, name: true, startDate: true, endDate: true },
       }),
     ]);
 
-    if (!course) {
+    if (data.courseId && !course) {
       throw new NotFoundException('Course not found in this branch');
     }
     if (!session) {
@@ -381,14 +372,13 @@ export class OperationsController {
       data: {
         name: data.name,
         capacity: data.capacity,
-        courseId: data.courseId,
+        ...(data.courseId ? { courseId: data.courseId } : {}),
         sessionId: data.sessionId,
         branchId,
         startDate,
         endDate,
       },
       include: {
-        course: { select: { id: true, name: true, code: true } },
         session: {
           select: {
             id: true,
@@ -476,7 +466,6 @@ export class OperationsController {
         ...(data.endDate !== undefined || switchedSessionWithoutDates ? { endDate } : {}),
       },
       include: {
-        course: { select: { id: true, name: true, code: true } },
         session: {
           select: {
             id: true,

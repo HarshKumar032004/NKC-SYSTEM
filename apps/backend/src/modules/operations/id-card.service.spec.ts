@@ -17,14 +17,12 @@ describe('IdCardService — Student ID Card Generation & Query Scoping', () => {
     bloodGroup: 'B_POSITIVE',
     emergencyContact: '+919876543210',
     deletedAt: null,
-    course: { id: 'course-1', name: 'Class 10 Foundation' },
     session: { id: 'session-1', name: '2026-27' },
     enrollments: [
       {
         session: { id: 'session-1', name: '2026-27' },
         batch: {
           name: 'Class 10th - Morning',
-          course: { id: 'course-1', name: 'Class 10 Foundation' },
           session: { id: 'session-1', name: '2026-27' },
         },
         status: 'ACTIVE',
@@ -32,7 +30,7 @@ describe('IdCardService — Student ID Card Generation & Query Scoping', () => {
     ],
   };
 
-  it('queries prisma.student.findFirst with id, branchId, course, session, and deletedAt: null', async () => {
+  it('queries prisma.student.findFirst with id, branchId, session, enrollments.batch, and deletedAt: null (no course required)', async () => {
     let capturedQuery: any;
     const mockPrisma: any = {
       student: {
@@ -51,8 +49,9 @@ describe('IdCardService — Student ID Card Generation & Query Scoping', () => {
       branchId,
       deletedAt: null,
     });
-    assert.ok(capturedQuery.include?.course);
     assert.ok(capturedQuery.include?.session);
+    assert.ok(capturedQuery.include?.enrollments);
+    assert.strictEqual(capturedQuery.include?.course, undefined);
     assert(Buffer.isBuffer(pdfBuffer));
     assert(pdfBuffer.length > 0);
   });
@@ -157,7 +156,7 @@ describe('IdCardService — Student ID Card Generation & Query Scoping', () => {
     assert(fallbackPdf.length > 500);
   });
 
-  it('bulkGenerateIdCards supports sessionId + courseId + batchId filter objects', async () => {
+  it('bulkGenerateIdCards supports sessionId + batchId filter objects without courseId', async () => {
     let capturedWhere: any;
     const mockPrisma: any = {
       student: {
@@ -171,14 +170,13 @@ describe('IdCardService — Student ID Card Generation & Query Scoping', () => {
     const service = new IdCardService(mockPrisma);
     const pdf = await service.bulkGenerateIdCards(branchId, {
       sessionId: 'sess-2026',
-      courseId: 'course-1',
       batchId: 'batch-1',
     });
 
     assert.strictEqual(capturedWhere.branchId, branchId);
     assert.strictEqual(capturedWhere.deletedAt, null);
     assert.ok(Array.isArray(capturedWhere.AND));
-    assert.strictEqual(capturedWhere.AND.length, 3);
+    assert.strictEqual(capturedWhere.AND.length, 2);
     assert(Buffer.isBuffer(pdf));
   });
 });

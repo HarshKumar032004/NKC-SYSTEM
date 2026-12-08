@@ -288,7 +288,7 @@ describe('DataExportProcessor (Tenant Isolation & Safety)', () => {
     assert.ok(capturedFeeSelect?.student);
   });
 
-  it('includes Course and Academic Session columns cleanly in student/lead/feeInvoice CSV outputs', async () => {
+  it('includes Batch and Academic Session columns cleanly in student/lead/feeInvoice CSV outputs', async () => {
     let uploadedCsv = '';
     const mockPrisma: any = {
       student: {
@@ -301,7 +301,7 @@ describe('DataExportProcessor (Tenant Isolation & Safety)', () => {
                   enrollmentNumber: 'NKC-001',
                   firstName: 'Aarav',
                   lastName: 'Sharma',
-                  course: { name: 'JEE Main' },
+                  enrollments: [{ batch: { name: 'NEET Morning' } }],
                   session: { name: '2026-27' },
                 },
               ],
@@ -330,7 +330,7 @@ describe('DataExportProcessor (Tenant Isolation & Safety)', () => {
       createMockJob('job-csv-columns', { branchId: branchA, userId, type: 'students' }),
     );
 
-    assert.ok(uploadedCsv.includes('course,academicSession'), 'CSV header must include course and academicSession');
-    assert.ok(uploadedCsv.includes('JEE Main,2026-27'), 'CSV body must include course and session values');
+    assert.ok(uploadedCsv.includes('batch,academicSession'), 'CSV header must include batch and academicSession');
+    assert.ok(uploadedCsv.includes('NEET Morning,2026-27'), 'CSV body must include batch and session values');
   });
 });

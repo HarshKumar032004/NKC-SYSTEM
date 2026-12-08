@@ -304,7 +304,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         case 'P2003': {
           status = HttpStatus.BAD_REQUEST;
           message =
-            'Selected reference (course, batch, session, or branch) is invalid or no longer exists.';
+            'Selected reference (batch, session, or branch) is invalid or no longer exists.';
           break;
         }
         case 'P2000': {

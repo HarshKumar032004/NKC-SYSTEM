@@ -1409,7 +1409,23 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
       );
     });
 
-    it('rejects cross-branch or missing courseId / sessionId cleanly during createStudent and update', async () => {
+    it('creates student cleanly without courseId and rejects missing/cross-branch sessionId or explicit invalid courseId', async () => {
+      const dtoNoCourse = { ...baseCreateDto };
+      delete (dtoNoCourse as any).courseId;
+
+      const serviceWithoutCourse = createService({
+        batch: { findFirst: async () => mockBatchData },
+        academicSession: { findFirst: async () => ({ id: 'session-1', branchId }) },
+        branch: { findUnique: async () => mockBranchData },
+      });
+
+      const createdWithoutCourse = await serviceWithoutCourse.createStudent(
+        dtoNoCourse,
+        branchId,
+        mockUser,
+      );
+      assert.ok(createdWithoutCourse?.id, 'Student creation must succeed with Session + Batch and no courseId');
+
       const serviceMissingCourse = createService({
         batch: { findFirst: async () => mockBatchData },
         course: { findFirst: async () => null },
@@ -1418,7 +1434,12 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
       });
 
       await assert.rejects(
-        async () => serviceMissingCourse.createStudent(baseCreateDto, branchId, mockUser),
+        async () =>
+          serviceMissingCourse.createStudent(
+            { ...baseCreateDto, courseId: '11111111-1111-4111-8111-111111111111' },
+            branchId,
+            mockUser,
+          ),
         (err: any) =>
           err instanceof NotFoundException &&
           err.message.includes('course does not exist in this branch'),
@@ -1426,13 +1447,12 @@ describe('StudentsService — Lifecycle, Batch Transfer & Guardian Integrity', (
 
       const serviceMissingSession = createService({
         batch: { findFirst: async () => mockBatchData },
-        course: { findFirst: async () => ({ id: 'course-1', branchId }) },
         academicSession: { findFirst: async () => null },
         branch: { findUnique: async () => mockBranchData },
       });
 
       await assert.rejects(
-        async () => serviceMissingSession.createStudent(baseCreateDto, branchId, mockUser),
+        async () => serviceMissingSession.createStudent(dtoNoCourse, branchId, mockUser),
         (err: any) =>
           err instanceof NotFoundException &&
           err.message.includes('academic session does not exist in this branch'),

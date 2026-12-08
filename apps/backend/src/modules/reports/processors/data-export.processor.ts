@@ -129,14 +129,18 @@ export class DataExportProcessor extends WorkerHost {
                 discountPercent: true,
                 paymentType: true,
                 createdAt: true,
-                course: { select: { name: true } },
                 session: { select: { name: true } },
+                enrollments: {
+                  where: { status: 'ACTIVE', deletedAt: null },
+                  take: 1,
+                  select: { batch: { select: { name: true } } },
+                },
               },
               ...pagination,
             });
-            batch = rawBatch.map(({ course, session, ...rest }: any) => ({
+            batch = rawBatch.map(({ enrollments, session, ...rest }: any) => ({
               ...rest,
-              course: course?.name ?? '',
+              batch: enrollments?.[0]?.batch?.name ?? '',
               academicSession: session?.name ?? '',
             }));
           } else if (type === 'leads') {
@@ -151,14 +155,14 @@ export class DataExportProcessor extends WorkerHost {
                 status: true,
                 createdAt: true,
                 updatedAt: true,
-                course: { select: { name: true } },
+                batch: { select: { name: true } },
                 session: { select: { name: true } },
               },
               ...pagination,
             });
-            batch = rawBatch.map(({ course, session, ...rest }: any) => ({
+            batch = rawBatch.map(({ batch: targetBatch, session, ...rest }: any) => ({
               ...rest,
-              course: course?.name ?? '',
+              batch: targetBatch?.name ?? '',
               academicSession: session?.name ?? '',
             }));
           } else if (type === 'feeInvoices') {
@@ -178,8 +182,12 @@ export class DataExportProcessor extends WorkerHost {
                 session: { select: { name: true } },
                 student: {
                   select: {
-                    course: { select: { name: true } },
                     session: { select: { name: true } },
+                    enrollments: {
+                      where: { status: 'ACTIVE', deletedAt: null },
+                      take: 1,
+                      select: { batch: { select: { name: true } } },
+                    },
                   },
                 },
               },
@@ -187,7 +195,7 @@ export class DataExportProcessor extends WorkerHost {
             });
             batch = rawBatch.map(({ session, student, ...rest }: any) => ({
               ...rest,
-              course: student?.course?.name ?? '',
+              batch: student?.enrollments?.[0]?.batch?.name ?? '',
               academicSession: session?.name ?? student?.session?.name ?? '',
             }));
           } else {

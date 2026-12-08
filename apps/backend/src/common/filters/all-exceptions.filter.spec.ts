@@ -102,7 +102,7 @@ describe('AllExceptionsFilter — Clear, Direct Error Payloads', () => {
     assert.strictEqual(mock.getBody().error, 'Bad Request');
     assert.strictEqual(
       mock.getBody().message,
-      'Selected reference (course, batch, session, or branch) is invalid or no longer exists.',
+      'Selected reference (batch, session, or branch) is invalid or no longer exists.',
     );
   });
 

@@ -141,8 +141,10 @@ export class CreateBatchDto {
   @Min(1)
   capacity!: number;
 
+  @IsOptional()
+  @EmptyToUndefined()
   @IsUUID()
-  courseId!: string;
+  courseId?: string;
 
   @IsUUID('4', { message: 'Valid Academic Session (sessionId) is required' })
   sessionId!: string;
@@ -170,6 +172,7 @@ export class UpdateBatchDto {
   capacity?: number;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsUUID()
   courseId?: string;
 

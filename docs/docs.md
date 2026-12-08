@@ -83,25 +83,25 @@ Standard email-submission / token-consumption pages. Call `POST /auth/forgot-pas
 ### `/admissions`
 
 **Files:** `app/(dashboard)/admissions/page.tsx`, `app/(dashboard)/admissions/loading.tsx`  
-**Data:** `GET /admissions/leads` with search, stage pills (`ALL`, `NEW`, `CONTACTED`, `FOLLOW_UP`, `CONVERTED`, `LOST`), `sessionId`, `courseId`, and `source` filters.  
-**Actions:** Simple responsive lead manager (KPI strip + stage filter pills + desktop table + mobile cards) with Create/Edit lead modals (`POST`/`PATCH`), inline backend-enforced status `<Select>` (`PATCH /admissions/leads/:id/status`), follow-up logging (`POST /admissions/leads/:id/follow-up`), and Convert to Student routing (`/students/new?leadId=...&courseId=...&sessionId=...`).  
+**Data:** `GET /admissions/leads` with search, stage pills (`ALL`, `NEW`, `CONTACTED`, `FOLLOW_UP`, `CONVERTED`, `LOST`), `sessionId`, `batchId`, and `source` filters.  
+**Actions:** Simple responsive lead manager (KPI strip + stage filter pills + desktop table + mobile cards) with Create/Edit lead modals (`POST`/`PATCH` — Academic Session required, Target Batch filtered by Session), inline backend-enforced status `<Select>` (`PATCH /admissions/leads/:id/status`), follow-up logging (`POST /admissions/leads/:id/follow-up`), and Convert to Student routing (`/students/new?leadId=...&batchId=...&sessionId=...`).  
 **Sub-route:** `/admissions/performance` — lead source/funnel analytics.
 
 ### `/students`
 
-**Data:** `GET /students` with cursor pagination + URL-backed filters (`search`, `status`, `batchId`, `courseId`, `sessionId`, `isHosteler`, `feeStatus`).  
+**Data:** `GET /students` with cursor pagination + URL-backed filters (`search`, `status`, `sessionId`, `batchId`, `isHosteler`, `feeStatus`).  
 **Actions:** Click row → `/students/[id]`; "Add Student" → `/students/new`.
-**Phase 5.3 status:** Stages 1–4 are implemented. The typed list architecture now uses URL-backed `search`, `status`, `batchId`, `courseId`, `sessionId`, `isHosteler`, and `feeStatus` filters with debounced search, browser navigation support, invalid-value normalization, active-branch batch validation, a desktop/tablet table, and a semantic mobile list that uses the verified list response fields. Pagination remains a later implementation stage.
+**Phase 5.3 status:** Stages 1–4 are implemented. The typed list architecture now uses URL-backed `search`, `status`, `sessionId`, `batchId`, `isHosteler`, and `feeStatus` filters with debounced search, browser navigation support, invalid-value normalization, active-branch batch validation, a desktop/tablet table, and a semantic mobile list that uses the verified list response fields. Pagination remains a later implementation stage.
 **States:** A successful empty response keeps the existing "No results." state; request failures use the shared retryable error state.
 **Pagination:** The `GET /students` endpoint supports cursor pagination using deterministic sorting (`createdAt` DESC, `id` ASC) and returns a `{ data, meta: { hasMore, nextCursor } }` wrapper. The frontend correctly consumes this wrapper but does not yet render infinite scroll UX (Phase 7.3).
 
 ### `/students/new`
 
-5-step zero-skip validated admission wizard (`Personal`, `Guardians`, `Enrollment & Session`, `Fee Setup`, `Review`) → `POST /students` with strict Course (`courseId`) & Academic Session (`sessionId`, defaulted to current session), batch filtering by selected course & session, fee structures filtered by selected session, and full per-step Zod `trigger()` gating. After `POST /students` succeeds, photo and document R2 uploads execute concurrently via `Promise.allSettled`; if any upload fails, a warning toast is shown and navigation still proceeds to `/students/[id]`.
+5-step zero-skip validated admission wizard (`Personal`, `Guardians`, `Enrollment & Session`, `Fee Setup`, `Review`) → `POST /students` with strict Academic Session (`sessionId`, defaulted to current session) & Batch Allocation (`batchId`, filtered by selected session), fee structures filtered by selected session + batch, and full per-step Zod `trigger()` gating. After `POST /students` succeeds, photo and document R2 uploads execute concurrently via `Promise.allSettled`; if any upload fails, a warning toast is shown and navigation still proceeds to `/students/[id]`.
 
 ### `/students/[id]`
 
-**Data:** `GET /students/:id` (includes full personal/address/emergency profile, `course`, `session`, primary/secondary `guardians` with email/occupation/isPrimary, enrollments+batch+course+session, documents, enriched `examResults`, grouped `examHistory`, `performanceSummary`, `issuedInventory` synced with fee payment status, last 20 audit logs), `GET /students/:id/performance`, and `GET /students/:id/inventory`.  
+**Data:** `GET /students/:id` (includes full personal/address/emergency profile, `session`, primary/secondary `guardians` with email/occupation/isPrimary, enrollments+batch+session, documents, enriched `examResults`, grouped `examHistory`, `performanceSummary`, `issuedInventory` synced with fee payment status, last 20 audit logs), `GET /students/:id/performance`, and `GET /students/:id/inventory`.  
 **Actions:** View demographic details & expandable exam report cards (`ExamsTab`); inspect distributed materials & fee charge status (`IssuedItemsTab`); Edit personal/address/guardian fields (`PATCH /students/:id`); Transfer Batch (`POST /students/:id/transfer-batch`); Change Status (`PATCH /students/:id/status`); upload docs to R2; link to `/fees/[studentId]`.
 **Errors:** Malformed IDs are rejected as `400` by the route validation and valid but missing students return `404`; the profile renders separate controlled messages for each.
 **Decimal display:** The frontend formats the Prisma `discountPercent` Decimal representation with the shared lossless decimal formatter before rendering or editing it.
@@ -121,7 +121,7 @@ List (filterable by status & `?sessionId=`, showing Batch, Session, and optional
 
 ### `/fees` + `/fees/[studentId]`
 
-Branch-wide ledger & smart fee templates filterable by Academic Session (`?sessionId=`); Create/Edit Fee Structure (`POST /fees/structures`, `PATCH /fees/structures/:id`) with Tuition/Hostel/Mess/Other paise breakdown, optional Course/Batch scoping, default installments, and Day Scholar vs Hosteler preview. Assign customized plans (`POST /fees/assign-plan`) with Hosteler toggle, percentage discounts, and installment splits; collect partial or full installment payments (`PaymentModal`) including auto-billed `Inventory Charge` items.  
+Branch-wide ledger & smart fee templates filterable by Academic Session (`?sessionId=`); Create/Edit Fee Structure (`POST /fees/structures`, `PATCH /fees/structures/:id`) with Tuition/Hostel/Mess/Other paise breakdown, optional Batch scoping under Academic Session, default installments, and Day Scholar vs Hosteler preview. Assign customized plans (`POST /fees/assign-plan`) auto-matched by Session + Batch with Hosteler toggle, percentage discounts, and installment splits; collect partial or full installment payments (`PaymentModal`) including auto-billed `Inventory Charge` items.  
 **Payment must include `Idempotency-Key` header** (UUID) — enforced by controller.
 
 ### `/timetable`
@@ -138,13 +138,13 @@ Weekly grid with Academic Session filter toolbar (`?sessionId=`, defaulted to `c
 ### `/operations/inventory` & `/operations/id-cards`
 
 - `/operations/inventory` — Catalog CRUD across 11 `InventoryCategory` values (`isStudentIssuable`, `isPaidForStudent`, `unit`), atomic stock replenishment & issuance (`STUDENT_ISSUE`, `INTERNAL_USE`, `RESTOCK`, `ADJUSTMENT`), auto-generated student `FeeInstallment` billing for paid student issues, and unified issuance/ledger history tab.
-- `/operations/id-cards` (nested under `Inventory` in sidebar nav for roles with both permissions) — Single & bulk (`2×2` A4 cut-grid) ID Card Studio filtering by Academic Session, Course, Batch, and selective student checkboxes with live R2 photo preview, `InstituteSettings` branding/contact headers, and embedded QR verification PDFs.
+- `/operations/id-cards` (nested under `Inventory` in sidebar nav for roles with both permissions) — Single & bulk (`2×2` A4 cut-grid) ID Card Studio filtering by Academic Session, Batch, and selective student checkboxes with live R2 photo preview, `InstituteSettings` branding/contact headers, and embedded QR verification PDFs.
 
 ### `/branches`, `/staff`, `/maintenance`, `/reports`, `/rooms`, `/batches`
 
 - `/staff` — Provision and edit staff accounts with `RoleSidebarAccessPreview` inside Create & Edit modals plus a collapsible `Role Permissions Overview` matrix backed by `getRoleSidebarAccess` in `lib/rbac.ts` (human-readable Sidebar names only, excluding `STUDENT`).
 - `/rooms` — Manage classrooms, labs, halls & facilities (`roomType`, `floor`, `building`, facility presets/tags, `description`, `isActive` scheduling status, filter by room type).
-- `/batches` — Course & Academic Session filtering/modals with automatic start/end date sync from the selected `AcademicSession`.
+- `/batches` — Academic Session filtering and standalone Batch CRUD (`7th`–`12th`, `NEET`, `JEE`, custom cohorts) with automatic start/end date sync from the selected `AcademicSession`.
 - `/maintenance` — Rich repair & operating expense ledger (`18` categories, priority, work status, vendor/invoice fields, optional room metadata, `UNPAID`/`PARTIAL`/`PAID` tracking, and `Mark Paid` modal) synced directly to `ReportsService.getDashboardKpis`.
 - `/reports` — Dashboard KPI trends, async CSV exports, and live **Exam & Cohort Performance** analytics (`GET /reports/academic-performance`) filterable by Session and Batch.
 
@@ -235,14 +235,14 @@ Verify current password. HIBP check. Update hash and revoke all user sessions (`
 ### Students — `POST /students`
 
 **Permission:** `Create` on `Student`  
-**Request:** `BackendCreateStudentDto` — trimmed `firstName`, `lastName`, `dob`, `gender`, `bloodGroup?`, `category?`, `nationality?`, `branchId?` (SUPER_ADMIN only), `courseId` (required UUID), `sessionId` (required UUID), `photoUrl?`, `address?`, `city?`, `state?`, `pincode?`, `emergencyContactName?`, `emergencyContactPhone?`, `email?`, `phone?`, `aadharNumber?`, `admissionDate?`, `previousSchool?`, `isHosteler`, `discountPercent`, `paymentType (LUMP_SUM|INSTALLMENT)`, `batchId`, `feeStructureIds[]`, `leadId?`, `guardians[]`  
+**Request:** `BackendCreateStudentDto` — trimmed `firstName`, `lastName`, `dob`, `gender`, `bloodGroup?`, `category?`, `nationality?`, `branchId?` (SUPER_ADMIN only), `courseId?` (optional legacy/deprecated UUID), `sessionId` (required UUID), `photoUrl?`, `address?`, `city?`, `state?`, `pincode?`, `emergencyContactName?`, `emergencyContactPhone?`, `email?`, `phone?`, `aadharNumber?`, `admissionDate?`, `previousSchool?`, `isHosteler`, `discountPercent`, `paymentType (LUMP_SUM|INSTALLMENT)`, `batchId`, `feeStructureIds[]`, `leadId?`, `guardians[]`  
 **Logic:**
 
 1. Branch isolation: non-SUPER_ADMIN forces `branchId = user.branchId`
 2. Redis atomic incr `seq:student:<branchId>` → enrollment number `NKC-<branchPrefix4>-<year>-<seq4>`
-3. Validate `batch`, `course`, `academicSession`, and `branch` exist within `activeBranchId` concurrently (`404 NotFoundException` if course/session belong to another branch)
+3. Validate `batch`, `academicSession`, `branch`, and optional `course` (when provided) exist within `activeBranchId` concurrently (`404 NotFoundException` if session/optional course belong to another branch)
 4. DB transaction (15s timeout):
-   - Create Student (`courseId`, `sessionId`) + nested Guardian.createMany + Enrollment (`sessionId`, status: ACTIVE)
+   - Create Student (`sessionId`, optional `courseId`) + nested Guardian.createMany + Enrollment (`batchId`, `sessionId`, status: ACTIVE)
    - For each feeStructureId: `discountedAmount = max(0, totalAmount - floor(totalAmount × discountPercent / 100))`
      - LUMP_SUM → 1 installment, due +15 days
      - INSTALLMENT → 2 installments: `floor(discounted/2)` due +1 month; `discounted - floor(discounted/2)` due +4 months
@@ -264,7 +264,7 @@ Always scoped to `branchId`; always `deletedAt: null`. Includes `course` and `se
 
 ### Students — `GET /students/:id`, `GET /students/:id/performance`
 
-`GET /students/:id` includes full personal/address/emergency fields, `course`, `session`, full `guardians` (`id`, `name`, `relationship`, `phone`, `email`, `occupation`, `isPrimary`), enrollments+batch+course+session, documents, enriched `examResults` (`isAbsent`, `remarks`, session, batch, course, room), grouped `examHistory` with percentage/grade/pass-fail summary, `performanceSummary`, and last 20 audit logs. `GET /students/:id/performance` returns `{ student, summary, exams }` directly.
+`GET /students/:id` includes full personal/address/emergency fields, `session`, full `guardians` (`id`, `name`, `relationship`, `phone`, `email`, `occupation`, `isPrimary`), enrollments+batch+session, documents, enriched `examResults` (`isAbsent`, `remarks`, session, batch, room), grouped `examHistory` with percentage/grade/pass-fail summary, `performanceSummary`, and last 20 audit logs. `GET /students/:id/performance` returns `{ student, summary, exams }` directly.
 
 ### Students — `PATCH /students/:id`
 
@@ -318,16 +318,16 @@ Query: `?status`. Returns enrollment list with student name/photo — used by th
 ### Admissions — `POST /admissions/leads`
 
 **Permission:** `Create` on `Lead`  
-**Request:** `{ name, phone, email?, source?, courseId, sessionId }` (both `courseId` and `sessionId` required and verified against active branch; trimmed strings & phone format enforced).
+**Request:** `{ name, phone, email?, source?, sessionId, batchId?, courseId? }` (`sessionId` required; optional `batchId` and optional legacy `courseId` verified against active branch; trimmed strings & phone format enforced).
 
 ### Admissions — `GET /admissions/leads`
 
-**Query:** `?search`, `?status`, `?sessionId`, `?courseId`. Branch-scoped. Includes `course`, `session`, `assignedCounselor`, and `followUps`.
+**Query:** `?search`, `?status`, `?sessionId`, `?batchId`, `?courseId`. Branch-scoped. Includes `batch`, `session`, `assignedCounselor`, and `followUps`.
 
 ### Admissions — `PATCH /admissions/leads/:id`
 
 **Permission:** `Update` on `Lead`  
-**Request:** Partial update `{ name?, phone?, email?, source?, courseId?, sessionId? }`, verifying cross-branch ownership of `courseId`/`sessionId`.
+**Request:** Partial update `{ name?, phone?, email?, source?, batchId?, sessionId?, courseId? }`, verifying cross-branch ownership of `batchId`/`sessionId`/`courseId`.
 
 ### Admissions — `PATCH /admissions/leads/:id/status`
 
@@ -352,21 +352,21 @@ Invalid transition → `BadRequestException 400`.
 
 ### Admissions — `POST /admissions/leads/:id/convert`
 
-Reads lead data → creates Student (forwarding/validating `courseId` and `sessionId` onto Student) → sets lead status `CONVERTED` → audit log.
+Reads lead data → creates Student (forwarding/validating `sessionId` and creating `ACTIVE` `Enrollment` for `batchId` when set) → sets lead status `CONVERTED` → audit log.
 
 ---
 
 ### Fees — `GET /fees/structures`, `POST /fees/structures`, `PATCH /fees/structures/:id`, `POST /fees/assign-plan`
 
-Get/create/update non-archived fee structures with component breakdown (`tuitionAmount`, `hostelAmount`, `messAmount`, `otherAmount`, `defaultInstallments`, `installmentIntervalDays`, optional `courseId`, `batchId`, required `sessionId`). `POST /fees/assign-plan` runs `calculateFeePlan` to assign custom Hosteler/Day Scholar + percentage-discounted installments (`1..12` tranches, with `replaceUnpaid` support when `amountPaid === 0`).
+Get/create/update non-archived fee structures (`?sessionId=&batchId=`) with component breakdown (`tuitionAmount`, `hostelAmount`, `messAmount`, `otherAmount`, `defaultInstallments`, `installmentIntervalDays`, optional `batchId`, required `sessionId`, optional legacy `courseId`). `POST /fees/assign-plan` runs `calculateFeePlan` to assign custom Hosteler/Day Scholar + percentage-discounted installments (`1..12` tranches, with `replaceUnpaid` support when `amountPaid === 0`).
 
 ### Fees — `GET /fees`
 
-Branch fee ledger: students (with `course`, `session`, `isHosteler`, `discountPercent`) + installments with dynamically resolved `OVERDUE` status. Supports `?sessionId=`.
+Branch fee ledger: students (with active batch `enrollments`, `session`, `isHosteler`, `discountPercent`) + installments with dynamically resolved `OVERDUE` status. Supports `?sessionId=`.
 
 ### Fees — `GET /fees/student/:studentId`
 
-Student ledger with `summary` totals, `course`, `session`, itemized `feeInstallments` (including `chargeType`, `discountAmount`, component breakdown, `inventoryIssuance` link, dynamic `OVERDUE` status), and `paymentTransactions` (+ receipt).
+Student ledger with `summary` totals, active batch `enrollments`, `session`, itemized `feeInstallments` (including `chargeType`, `discountAmount`, component breakdown, `inventoryIssuance` link, dynamic `OVERDUE` status), and `paymentTransactions` (+ receipt).
 
 ### Fees — `POST /fees/student/:studentId/installments/:installmentId/pay`
 
@@ -429,7 +429,7 @@ Verifies `batch` belongs to `branchId` and optional `roomId` belongs to `branchI
 
 ### Exams — `GET /exams`, `GET /exams/:examId`, `GET /exams/:examId/marks-roster`
 
-List or get single exam with `batch` (including `course` and `session`), `subjects`, `session`, and `room`. `GET /exams` supports `?sessionId=` filter. `GET /exams/:examId/marks-roster` returns exam metadata alongside all actively enrolled non-deleted batch students pre-joined with existing `ExamResult` rows (`marksObtained`, `isAbsent`, `remarks`), computed totals, percentage, grade, and pass/fail status.
+List or get single exam with `batch` (`session` attached), `subjects`, `session`, and `room`. `GET /exams` supports `?sessionId=` filter. `GET /exams/:examId/marks-roster` returns exam metadata alongside all actively enrolled non-deleted batch students pre-joined with existing `ExamResult` rows (`marksObtained`, `isAbsent`, `remarks`), computed totals, percentage, grade, and pass/fail status.
 
 ### Exams — `POST /exams/:examId/marks`, `PUT /exams/:examId/marks`, `POST /exams/:examId/results`
 
@@ -537,7 +537,7 @@ Standard CRUD with strict trimmed string validation. Creation/mutation requires 
 
 ### Operations — `GET /operations/batches`, `GET /operations/batches/:id`, `POST /operations/batches`, `PUT /operations/batches/:id`
 
-Requires active branch (`@ActiveBranch()`). `GET` supports `?sessionId=` filter and returns `course` and full `session` (`id`, `name`, `startDate`, `endDate`, `isCurrent`, `isActive`), sorted in standard order (`7th`–`12th`, `NEET`, `JEE`). `POST /operations/batches` defaults `startDate`/`endDate` from the selected `AcademicSession` when omitted and validates `session.startDate <= startDate < endDate <= session.endDate`. Auto-initialization via `POST /operations/batches/init` attaches missing standard batches using `session.startDate`/`session.endDate`.
+Requires active branch (`@ActiveBranch()`). `GET` supports `?sessionId=` filter and returns active enrollment counts (`_count`) plus full `session` (`id`, `name`, `startDate`, `endDate`, `isCurrent`, `isActive`), sorted in standard order (`7th`–`12th`, `NEET`, `JEE`). `POST /operations/batches` accepts `{ name, capacity, sessionId, startDate?, endDate?, courseId? }` (no `courseId` required), defaults `startDate`/`endDate` from the selected `AcademicSession` when omitted, and validates `session.startDate <= startDate < endDate <= session.endDate`. Auto-initialization via `POST /operations/batches/init` attaches missing standard batches directly to the active `AcademicSession`.
 
 ### Operations — Rooms
 
@@ -559,10 +559,10 @@ Requires active branch (`@ActiveBranch()`). `GET` supports `?sessionId=` filter 
 
 ### Operations — ID Cards
 
-`GET /operations/id-cards/eligible` — preview active students matching `?sessionId=`, `?courseId=`, `?batchId=` with signed R2 photo readiness.  
-`GET /operations/id-cards/student/:studentId` — PDFKit single executive card with R2 photo (fallback initials monogram), Branch contact header, Course/Batch/Session/Blood Group/Emergency/Address, Valid Thru, and `qrcode` PNG verification → streamed as `application/pdf`.  
+`GET /operations/id-cards/eligible` — preview active students matching `?sessionId=`, `?batchId=` (plus optional legacy `?courseId=`) with signed R2 photo readiness.  
+`GET /operations/id-cards/student/:studentId` — PDFKit single executive card with R2 photo (fallback initials monogram), Branch/Institute branding header, Batch/Session/Blood Group/DOB/Emergency/Address, Valid Thru, and `qrcode` PNG verification → streamed as `application/pdf`.  
 `GET /operations/id-cards/batch/:batchId` — backward-compatible batch bulk PDF (`2×2` A4 cut-grid).  
-`POST /operations/id-cards/bulk` — `{ sessionId?, courseId?, batchId?, studentIds? }` multi-filter `2×2` A4 cut-grid bulk PDF.
+`POST /operations/id-cards/bulk` — `{ sessionId?, batchId?, studentIds?, courseId? }` multi-filter `2×2` A4 cut-grid bulk PDF.
 
 ---
 
@@ -629,7 +629,7 @@ Live, non-cached branch-scoped analytics aggregating `Exam` and `ExamResult` row
 
 ### Reports — `POST /reports/export`
 
-Queues a BullMQ `data-export` job. Requests are validated via `ZodValidationPipe(TriggerExportSchema)` to enforce `type` is one of `students`, `leads`, or `feeInvoices`. The background `DataExportProcessor` validates `branchId` (UUID format), executes within `tenantAls.run({ branchId, bypassRls: false })` across all paginated batch queries (including resolved `course` and `academicSession` columns across `students`, `leads`, and `feeInvoices` CSV rows), streams CSV rows to S3 with formula-injection sanitization, and ensures stream cleanup and error notification on failure. All BullMQ queues (`data-export`, `attendance-alerts`, `fee-reminders`, `report-generation`) are configured with standardized default job options: `attempts: 3`, exponential backoff (`delay: 1000`), completed pruning (`count: 1000, age: 86400`), and 7-day failed-job retention (`removeOnFail: { count: 5000, age: 604800 }`). Connection settings enforce `maxRetriesPerRequest: null`. Notification processors (`fee-reminders`, `attendance-alerts`) execute within `tenantAls.run({ branchId, bypassRls: false })`, verify delivery before marking `DELIVERED`, and dedup already-delivered recipients on retry to avoid duplicate external messages.
+Queues a BullMQ `data-export` job. Requests are validated via `ZodValidationPipe(TriggerExportSchema)` to enforce `type` is one of `students`, `leads`, or `feeInvoices`. The background `DataExportProcessor` validates `branchId` (UUID format), executes within `tenantAls.run({ branchId, bypassRls: false })` across all paginated batch queries (including resolved `batch` and `academicSession` columns across `students`, `leads`, and `feeInvoices` CSV rows), streams CSV rows to S3 with formula-injection sanitization, and ensures stream cleanup and error notification on failure. All BullMQ queues (`data-export`, `attendance-alerts`, `fee-reminders`, `report-generation`) are configured with standardized default job options: `attempts: 3`, exponential backoff (`delay: 1000`), completed pruning (`count: 1000, age: 86400`), and 7-day failed-job retention (`removeOnFail: { count: 5000, age: 604800 }`). Connection settings enforce `maxRetriesPerRequest: null`. Notification processors (`fee-reminders`, `attendance-alerts`) execute within `tenantAls.run({ branchId, bypassRls: false })`, verify delivery before marking `DELIVERED`, and dedup already-delivered recipients on retry to avoid duplicate external messages.
 
 ---
 

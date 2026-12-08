@@ -44,28 +44,42 @@ describe('Feature Sprint 1 — Strict Validation & Module Course/Session Wiring'
     const batchMissingSession = plainToInstance(CreateBatchDto, {
       name: '  Morning JEE  ',
       capacity: 40,
-      courseId: UUID_1,
       startDate: '2026-04-01',
       endDate: '2027-03-31',
     });
     assert.strictEqual(batchMissingSession.name, 'Morning JEE');
     assert.ok((await validate(batchMissingSession)).length > 0, 'CreateBatchDto must require sessionId');
 
+    const batchWithoutCourseValid = plainToInstance(CreateBatchDto, {
+      name: '  NEET Foundation  ',
+      capacity: 45,
+      sessionId: UUID_2,
+    });
+    assert.strictEqual((await validate(batchWithoutCourseValid)).length, 0, 'CreateBatchDto must succeed without courseId');
+
     const leadBlankPhone = plainToInstance(CreateLeadDto, {
       name: '   ',
       phone: '123',
-      courseId: UUID_1,
+      batchId: UUID_1,
       sessionId: UUID_2,
     });
     assert.ok((await validate(leadBlankPhone)).length >= 2, 'CreateLeadDto must reject whitespace name and invalid phone');
 
-    const leadMissingCourseSession = plainToInstance(CreateLeadDto, {
+    const leadMissingSession = plainToInstance(CreateLeadDto, {
       name: '  Riya Patel  ',
       phone: ' +919876543210 ',
     });
-    assert.strictEqual(leadMissingCourseSession.name, 'Riya Patel');
-    assert.strictEqual(leadMissingCourseSession.phone, '+919876543210');
-    assert.ok((await validate(leadMissingCourseSession)).length >= 2, 'CreateLeadDto must require courseId and sessionId');
+    assert.strictEqual(leadMissingSession.name, 'Riya Patel');
+    assert.strictEqual(leadMissingSession.phone, '+919876543210');
+    assert.ok((await validate(leadMissingSession)).length >= 1, 'CreateLeadDto must require sessionId');
+
+    const leadWithoutCourseValid = plainToInstance(CreateLeadDto, {
+      name: 'Riya Patel',
+      phone: '+919876543210',
+      sessionId: UUID_2,
+      batchId: UUID_1,
+    });
+    assert.strictEqual((await validate(leadWithoutCourseValid)).length, 0, 'CreateLeadDto must succeed with sessionId + batchId and no courseId');
 
     const feeMissingSession = plainToInstance(CreateFeeStructureDto, {
       name: '  Tuition  ',
@@ -83,8 +97,8 @@ describe('Feature Sprint 1 — Strict Validation & Module Course/Session Wiring'
     assert.ok((await validate(examBlankName)).length > 0, 'CreateExamDto must reject whitespace name');
   });
 
-  it('enforces courseId, sessionId, trimmed strings, and guardian phone validation in BackendCreateStudentSchema', () => {
-    const missingCourseSession = BackendCreateStudentSchema.safeParse({
+  it('enforces sessionId, batchId, trimmed strings, and guardian phone validation in BackendCreateStudentSchema without requiring courseId', () => {
+    const missingSession = BackendCreateStudentSchema.safeParse({
       firstName: 'Aarav',
       lastName: 'Sharma',
       dob: '2009-05-10',
@@ -93,7 +107,7 @@ describe('Feature Sprint 1 — Strict Validation & Module Course/Session Wiring'
       batchId: UUID_2,
       guardians: [{ name: 'Rajesh Sharma', relationship: 'Father', phone: '+919876543210', isPrimary: true }],
     });
-    assert.strictEqual(missingCourseSession.success, false);
+    assert.strictEqual(missingSession.success, false);
 
     const validTrimmed = BackendCreateStudentSchema.safeParse({
       firstName: '  Aarav  ',
@@ -102,7 +116,6 @@ describe('Feature Sprint 1 — Strict Validation & Module Course/Session Wiring'
       gender: 'MALE',
       branchId: UUID_1,
       batchId: UUID_2,
-      courseId: UUID_1,
       sessionId: UUID_3,
       email: '   ',
       guardians: [
@@ -207,13 +220,13 @@ describe('Feature Sprint 1 — Strict Validation & Module Course/Session Wiring'
     assert.strictEqual(BackendUpdateStudentSchema.safeParse({ dob: 'not-a-date' }).success, false);
   });
 
-  it('AdmissionsService validates cross-branch courseId/sessionId, filters leads, and copies courseId/sessionId on conversion', async () => {
+  it('AdmissionsService validates cross-branch batchId/sessionId, filters leads, and copies batchId/sessionId + enrollment on conversion', async () => {
     let createdStudentData: any = null;
     let capturedLeadWhere: any = null;
 
     const mockPrisma: any = {
       user: { findMany: async () => [] },
-      course: { findFirst: async ({ where }: any) => (where.id === UUID_1 ? { id: UUID_1 } : null) },
+      batch: { findFirst: async ({ where }: any) => (where.id === UUID_1 ? { id: UUID_1, sessionId: UUID_2 } : null) },
       academicSession: { findFirst: async ({ where }: any) => (where.id === UUID_2 ? { id: UUID_2 } : null) },
       lead: {
         findMany: async ({ where }: any) => {
@@ -227,7 +240,7 @@ describe('Feature Sprint 1 — Strict Validation & Module Course/Session Wiring'
           phone: '+919876543210',
           email: 'priya@example.com',
           status: LeadStatus.ADMISSION_PENDING,
-          courseId: UUID_1,
+          batchId: UUID_1,
           sessionId: UUID_2,
         }),
         update: async () => ({ id: UUID_3, status: LeadStatus.CONVERTED }),
@@ -252,17 +265,17 @@ describe('Feature Sprint 1 — Strict Validation & Module Course/Session Wiring'
     await assert.rejects(
       async () =>
         service.createLead(UUID_1, {
-          name: 'Foreign Course Lead',
+          name: 'Foreign Batch Lead',
           phone: '+919876543210',
-          courseId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+          batchId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
           sessionId: UUID_2,
         }),
       (err: any) => err instanceof NotFoundException,
     );
 
-    await service.getLeads(UUID_1, { sessionId: UUID_2, courseId: UUID_1 });
+    await service.getLeads(UUID_1, { sessionId: UUID_2, batchId: UUID_1 });
     assert.strictEqual(capturedLeadWhere.sessionId, UUID_2);
-    assert.strictEqual(capturedLeadWhere.courseId, UUID_1);
+    assert.strictEqual(capturedLeadWhere.batchId, UUID_1);
 
     await service.convertLeadToStudent(
       UUID_3,
@@ -278,8 +291,9 @@ describe('Feature Sprint 1 — Strict Validation & Module Course/Session Wiring'
       UUID_1,
     );
 
-    assert.strictEqual(createdStudentData.courseId, UUID_1);
     assert.strictEqual(createdStudentData.sessionId, UUID_2);
+    assert.strictEqual(createdStudentData.enrollments?.create?.batchId, UUID_1);
+    assert.strictEqual(createdStudentData.enrollments?.create?.sessionId, UUID_2);
   });
 
   it('FeesService validates sessionId on createFeeStructure and filters by sessionId', async () => {
@@ -417,7 +431,6 @@ describe('Feature Sprint 1 — Strict Validation & Module Course/Session Wiring'
     await controller.createBatch(UUID_1, {
       name: 'Morning JEE',
       capacity: 40,
-      courseId: UUID_1,
       sessionId: UUID_2,
     });
 
@@ -429,7 +442,6 @@ describe('Feature Sprint 1 — Strict Validation & Module Course/Session Wiring'
         controller.createBatch(UUID_1, {
           name: 'Invalid Window',
           capacity: 30,
-          courseId: UUID_1,
           sessionId: UUID_2,
           startDate: '2026-02-01',
           endDate: '2027-03-31',

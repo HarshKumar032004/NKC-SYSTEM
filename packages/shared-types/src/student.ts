@@ -51,8 +51,9 @@ export const CreateStudentSchema = z.object({
     })
   ).min(1, 'At least one guardian is required'),
   
-  // Target batch
+  // Target batch & academic session
   batchId: z.string().uuid(),
+  sessionId: z.string().uuid().optional(),
   
   // Link to Lead
   leadId: z.string().uuid().optional(),
@@ -66,6 +67,7 @@ export type UpdateStudentDto = z.infer<typeof UpdateStudentSchema>;
 export const StudentFilterQuerySchema = z.object({
   branchId: z.string().uuid().optional(),
   status: z.enum(['ENROLLED', 'SUSPENDED', 'ALUMNI', 'WITHDRAWN']).optional(),
+  sessionId: z.string().uuid().optional(),
   batchId: z.string().uuid().optional(),
   search: z.string().optional(), // For name or enrollment number
   isHosteler: z.coerce.boolean().optional(),

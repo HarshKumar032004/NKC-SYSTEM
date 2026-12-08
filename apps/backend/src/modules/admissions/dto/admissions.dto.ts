@@ -41,8 +41,15 @@ export class CreateLeadDto {
   @MaxLength(50)
   source?: string;
 
-  @IsUUID('4', { message: 'Valid Course (courseId) is required' })
-  courseId!: string;
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid Course (courseId) format' })
+  courseId?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid Batch (batchId) format' })
+  batchId?: string;
 
   @IsUUID('4', { message: 'Valid Academic Session (sessionId) is required' })
   sessionId!: string;
@@ -77,10 +84,17 @@ export class UpdateLeadDto {
   source?: string;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsUUID('4', { message: 'Invalid Course (courseId) format' })
   courseId?: string;
 
   @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid Batch (batchId) format' })
+  batchId?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
   @IsUUID('4', { message: 'Invalid Academic Session (sessionId) format' })
   sessionId?: string;
 }
@@ -148,10 +162,17 @@ export class ConvertLeadDto {
   parentPhone!: string;
 
   @IsOptional()
+  @EmptyToUndefined()
   @IsUUID('4', { message: 'Invalid Course (courseId) format' })
   courseId?: string;
 
   @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid Batch (batchId) format' })
+  batchId?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
   @IsUUID('4', { message: 'Invalid Academic Session (sessionId) format' })
   sessionId?: string;
 }

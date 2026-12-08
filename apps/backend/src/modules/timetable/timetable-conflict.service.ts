@@ -61,12 +61,12 @@ export class TimetableConflictService {
     // 3. Check Batch Conflict
     const batchConflict = await this.prisma.timetableSession.findFirst({
       where: { ...baseWhere, batchId },
-      include: { batch: { include: { course: true } } }
+      include: { batch: true }
     });
 
     if (batchConflict) {
       throw new ConflictException(
-        `Batch '${batchConflict.batch.name}' (${batchConflict.batch.course.name}) already has a class from ${batchConflict.startTime} to ${batchConflict.endTime} on ${dayOfWeek}.`
+        `Batch '${batchConflict.batch.name}' already has a class from ${batchConflict.startTime} to ${batchConflict.endTime} on ${dayOfWeek}.`
       );
     }
   }

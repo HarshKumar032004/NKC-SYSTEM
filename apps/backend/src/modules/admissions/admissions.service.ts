@@ -15,32 +15,41 @@ export class AdmissionsService {
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
-  private async validateCourseAndSession(
+  private async validateLeadReferences(
     branchId: string,
-    courseId?: string,
-    sessionId?: string,
-  ): Promise<void> {
-    const [course, session] = await Promise.all([
-      courseId
+    refs: { sessionId?: string; batchId?: string; courseId?: string },
+  ) {
+    const [course, session, batch] = await Promise.all([
+      refs.courseId
         ? this.prisma.course.findFirst({
-            where: { id: courseId, branchId },
+            where: { id: refs.courseId, branchId },
             select: { id: true },
           })
         : Promise.resolve({ id: 'skip' }),
-      sessionId
+      refs.sessionId
         ? this.prisma.academicSession.findFirst({
-            where: { id: sessionId, branchId },
+            where: { id: refs.sessionId, branchId },
             select: { id: true },
           })
         : Promise.resolve({ id: 'skip' }),
+      refs.batchId
+        ? this.prisma.batch.findFirst({
+            where: { id: refs.batchId, branchId },
+            select: { id: true, sessionId: true },
+          })
+        : Promise.resolve(null),
     ]);
 
-    if (courseId && !course) {
+    if (refs.courseId && !course) {
       throw new NotFoundException('Selected course does not exist in this branch');
     }
-    if (sessionId && !session) {
+    if (refs.sessionId && !session) {
       throw new NotFoundException('Selected academic session does not exist in this branch');
     }
+    if (refs.batchId && !batch) {
+      throw new NotFoundException('Selected batch does not exist in this branch');
+    }
+    return { batch };
   }
 
   async createLead(branchId: string, data: CreateLeadDto) {
@@ -52,7 +61,11 @@ export class AdmissionsService {
         orderBy: { assignedLeads: { _count: 'asc' } },
         take: 1,
       }),
-      this.validateCourseAndSession(branchId, data.courseId, data.sessionId),
+      this.validateLeadReferences(branchId, {
+        sessionId: data.sessionId,
+        batchId: data.batchId,
+        courseId: data.courseId,
+      }),
     ]);
 
     const assignedCounselorId = counselors.length > 0 ? counselors[0].id : null;
@@ -63,14 +76,15 @@ export class AdmissionsService {
         phone: data.phone,
         email: data.email ?? null,
         source: data.source ?? null,
-        courseId: data.courseId,
+        courseId: data.courseId ?? null,
+        batchId: data.batchId ?? null,
         sessionId: data.sessionId,
         branchId,
         assignedCounselorId,
         status: LeadStatus.NEW,
       },
       include: {
-        course: { select: { id: true, name: true } },
+        batch: { select: { id: true, name: true } },
         session: { select: { id: true, name: true, isCurrent: true } },
       },
     });
@@ -86,7 +100,13 @@ export class AdmissionsService {
 
   async getLeads(
     branchId: string,
-    filters?: { search?: string; status?: LeadStatus; sessionId?: string; courseId?: string },
+    filters?: {
+      search?: string;
+      status?: LeadStatus;
+      sessionId?: string;
+      batchId?: string;
+      courseId?: string;
+    },
   ) {
     const where: any = { branchId };
 
@@ -96,6 +116,10 @@ export class AdmissionsService {
 
     if (filters?.sessionId) {
       where.sessionId = filters.sessionId;
+    }
+
+    if (filters?.batchId) {
+      where.batchId = filters.batchId;
     }
 
     if (filters?.courseId) {
@@ -121,11 +145,12 @@ export class AdmissionsService {
         source: true,
         status: true,
         courseId: true,
+        batchId: true,
         sessionId: true,
         assignedCounselorId: true,
         createdAt: true,
         updatedAt: true,
-        course: { select: { id: true, name: true } },
+        batch: { select: { id: true, name: true } },
         session: { select: { id: true, name: true, isCurrent: true } },
         assignedCounselor: { select: { id: true, email: true } },
         followUps: {
@@ -151,7 +176,11 @@ export class AdmissionsService {
         where: { id, branchId },
         select: { id: true },
       }),
-      this.validateCourseAndSession(branchId, dto.courseId, dto.sessionId),
+      this.validateLeadReferences(branchId, {
+        sessionId: dto.sessionId,
+        batchId: dto.batchId,
+        courseId: dto.courseId,
+      }),
     ]);
 
     if (!existing) {
@@ -166,10 +195,11 @@ export class AdmissionsService {
         ...(dto.email !== undefined ? { email: dto.email } : {}),
         ...(dto.source !== undefined ? { source: dto.source } : {}),
         ...(dto.courseId !== undefined ? { courseId: dto.courseId } : {}),
+        ...(dto.batchId !== undefined ? { batchId: dto.batchId } : {}),
         ...(dto.sessionId !== undefined ? { sessionId: dto.sessionId } : {}),
       },
       include: {
-        course: { select: { id: true, name: true } },
+        batch: { select: { id: true, name: true } },
         session: { select: { id: true, name: true, isCurrent: true } },
       },
     });
@@ -255,8 +285,14 @@ export class AdmissionsService {
     LeadStateMachine.validateTransition(lead.status, LeadStatus.CONVERTED);
 
     const effectiveCourseId = dto.courseId ?? lead.courseId ?? undefined;
-    const effectiveSessionId = dto.sessionId ?? lead.sessionId ?? undefined;
-    await this.validateCourseAndSession(effectiveBranchId, effectiveCourseId, effectiveSessionId);
+    const effectiveBatchId = dto.batchId ?? (lead as any).batchId ?? undefined;
+    const { batch: resolvedBatch } = await this.validateLeadReferences(effectiveBranchId, {
+      sessionId: dto.sessionId ?? lead.sessionId ?? undefined,
+      batchId: effectiveBatchId,
+      courseId: effectiveCourseId,
+    });
+    const effectiveSessionId =
+      dto.sessionId ?? lead.sessionId ?? resolvedBatch?.sessionId ?? undefined;
 
     let retries = 3;
     while (retries > 0) {
@@ -302,7 +338,18 @@ export class AdmissionsService {
                   email: dto.parentEmail || lead.email || undefined,
                   isPrimary: true
                 }
-              }
+              },
+              ...(effectiveBatchId
+                ? {
+                    enrollments: {
+                      create: {
+                        batchId: effectiveBatchId,
+                        sessionId: effectiveSessionId ?? null,
+                        status: 'ACTIVE',
+                      },
+                    },
+                  }
+                : {}),
             }
           });
 

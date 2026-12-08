@@ -53,16 +53,16 @@ export class FeesService {
     this.bucketName = this.configService.get('R2_BUCKET_NAME') || 'nkc-ims-vault';
   }
 
-  async getFeeStructures(branchId: string, sessionId?: string) {
+  async getFeeStructures(branchId: string, sessionId?: string, batchId?: string) {
     return this.prisma.feeStructure.findMany({
       where: {
         branchId,
         isArchived: false,
         ...(sessionId ? { sessionId } : {}),
+        ...(batchId ? { batchId } : {}),
       },
       include: {
         session: { select: { id: true, name: true, isCurrent: true } },
-        course: { select: { id: true, name: true, code: true } },
         batch: { select: { id: true, name: true } },
       },
       orderBy: { createdAt: 'desc' },
@@ -93,12 +93,11 @@ export class FeesService {
         where: {
           id: data.batchId,
           branchId,
-          ...(data.courseId ? { courseId: data.courseId } : {}),
         },
         select: { id: true },
       });
       if (!batch) {
-        throw new NotFoundException('Batch not found in this branch or course');
+        throw new NotFoundException('Batch not found in this branch');
       }
     }
 
@@ -137,7 +136,6 @@ export class FeesService {
       },
       include: {
         session: { select: { id: true, name: true, isCurrent: true } },
-        course: { select: { id: true, name: true, code: true } },
         batch: { select: { id: true, name: true } },
       },
     });
@@ -161,7 +159,6 @@ export class FeesService {
       }
     }
 
-    const targetCourseId = data.courseId !== undefined ? data.courseId : existing.courseId;
     if (data.courseId) {
       const course = await this.prisma.course.findFirst({
         where: { id: data.courseId, branchId },
@@ -177,12 +174,11 @@ export class FeesService {
         where: {
           id: data.batchId,
           branchId,
-          ...(targetCourseId ? { courseId: targetCourseId } : {}),
         },
         select: { id: true },
       });
       if (!batch) {
-        throw new NotFoundException('Batch not found in this branch or course');
+        throw new NotFoundException('Batch not found in this branch');
       }
     }
 
@@ -226,7 +222,6 @@ export class FeesService {
       },
       include: {
         session: { select: { id: true, name: true, isCurrent: true } },
-        course: { select: { id: true, name: true, code: true } },
         batch: { select: { id: true, name: true } },
       },
     });
@@ -379,12 +374,19 @@ export class FeesService {
         lastName: true,
         enrollmentNumber: true,
         phone: true,
-        courseId: true,
-        sessionId: true,
         isHosteler: true,
         discountPercent: true,
-        course: { select: { id: true, name: true } },
         session: { select: { id: true, name: true, isCurrent: true } },
+        enrollments: {
+          where: { status: 'ACTIVE', deletedAt: null },
+          take: 1,
+          select: {
+            id: true,
+            batchId: true,
+            sessionId: true,
+            batch: { select: { id: true, name: true } },
+          },
+        },
         feeInstallments: {
           select: {
             id: true,
@@ -439,10 +441,18 @@ export class FeesService {
           discountPercent: true,
           paymentType: true,
           branchId: true,
-          courseId: true,
           sessionId: true,
-          course: { select: { id: true, name: true } },
           session: { select: { id: true, name: true, isCurrent: true } },
+          enrollments: {
+            where: { status: 'ACTIVE', deletedAt: null },
+            take: 1,
+            select: {
+              id: true,
+              batchId: true,
+              sessionId: true,
+              batch: { select: { id: true, name: true } },
+            },
+          },
           createdAt: true,
         },
       }),

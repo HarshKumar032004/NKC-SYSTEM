@@ -45,13 +45,18 @@ export class AdmissionsController {
     @Query('search') search: string | undefined,
     @Query('status') status: LeadStatus | undefined,
     @Query('sessionId') sessionId: string | undefined,
+    @Query('batchId') batchId: string | undefined,
     @Query('courseId') courseId: string | undefined,
     @ActiveBranch() branchId: string,
   ) {
     const trimmedSessionId = sessionId?.trim();
+    const trimmedBatchId = batchId?.trim();
     const trimmedCourseId = courseId?.trim();
     if (trimmedSessionId && !UUID_REGEX.test(trimmedSessionId)) {
       throw new BadRequestException('Invalid sessionId filter format; expected UUID');
+    }
+    if (trimmedBatchId && !UUID_REGEX.test(trimmedBatchId)) {
+      throw new BadRequestException('Invalid batchId filter format; expected UUID');
     }
     if (trimmedCourseId && !UUID_REGEX.test(trimmedCourseId)) {
       throw new BadRequestException('Invalid courseId filter format; expected UUID');
@@ -61,6 +66,7 @@ export class AdmissionsController {
       search: search?.trim() || undefined,
       status,
       sessionId: trimmedSessionId || undefined,
+      batchId: trimmedBatchId || undefined,
       courseId: trimmedCourseId || undefined,
     });
   }

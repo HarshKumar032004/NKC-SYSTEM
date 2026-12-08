@@ -59,7 +59,6 @@ export class ExamsService {
           },
           batch: {
             include: {
-              course: { select: { id: true, name: true, code: true } },
               session: {
                 select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true },
               },
@@ -193,7 +192,6 @@ export class ExamsService {
         roomId: exam.roomId ?? null,
       },
       session: exam.session ?? exam.batch?.session ?? null,
-      course: exam.batch?.course ?? null,
       batch: exam.batch
         ? { id: exam.batch.id, name: exam.batch.name }
         : null,
@@ -351,7 +349,6 @@ export class ExamsService {
             select: {
               id: true,
               name: true,
-              course: { select: { id: true, name: true, code: true } },
             },
           },
           room: { select: RICH_ROOM_SELECT },
@@ -473,7 +470,6 @@ export class ExamsService {
     const student = await this.prisma.student.findFirst({
       where: { id: studentId, branchId, deletedAt: null },
       include: {
-        course: { select: { id: true, name: true } },
         session: { select: { id: true, name: true } },
       },
     });
@@ -596,7 +592,7 @@ export class ExamsService {
           (exam as any).batch?.session?.name ||
           (student as any).session?.name ||
           null;
-        const courseName = (student as any).course?.name || null;
+        const batchName = (exam as any).batch?.name || null;
 
         if (instituteSettings?.displayName) {
           doc.fontSize(16).text(instituteSettings.displayName, { align: 'center' });
@@ -616,8 +612,8 @@ export class ExamsService {
         doc.moveDown();
         doc.fontSize(14).text(`Name: ${student.firstName} ${student.lastName}`);
         doc.text(`Enrollment No: ${student.enrollmentNumber}`);
-        if (courseName) {
-          doc.text(`Course: ${courseName}`);
+        if (batchName) {
+          doc.text(`Batch: ${batchName}`);
         }
         if (sessionName) {
           doc.text(`Academic Session: ${sessionName}`);
@@ -721,7 +717,6 @@ export class ExamsService {
         subjects: true,
         batch: {
           include: {
-            course: { select: { id: true, name: true, code: true } },
             session: { select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true } },
           },
         },
@@ -740,7 +735,6 @@ export class ExamsService {
       include: {
         batch: {
           include: {
-            course: { select: { id: true, name: true, code: true } },
             session: { select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true } },
           },
         },
@@ -760,7 +754,6 @@ export class ExamsService {
       include: {
         batch: {
           include: {
-            course: { select: { id: true, name: true, code: true } },
             session: { select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true } },
           },
         },
