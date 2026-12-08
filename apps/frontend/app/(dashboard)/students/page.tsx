@@ -8,7 +8,6 @@ import { Filter, GraduationCap, Layers, Loader2, Plus, UserCheck, Users, X } fro
 
 import { apiClient } from '@/lib/api/client';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
-import { useCourses } from '@/lib/hooks/use-courses';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -19,7 +18,7 @@ import { cn } from '@/lib/utils';
 import { StudentList, type StudentListItem } from './components/student-list';
 import StudentsLoading from './loading';
 
-const FILTER_KEYS = ['search', 'status', 'sessionId', 'courseId', 'batchId', 'isHosteler', 'feeStatus'] as const;
+const FILTER_KEYS = ['search', 'status', 'sessionId', 'batchId', 'isHosteler', 'feeStatus'] as const;
 type StudentFilterKey = (typeof FILTER_KEYS)[number];
 
 const STATUS_VALUES = ['ENROLLED', 'SUSPENDED', 'ALUMNI', 'WITHDRAWN'] as const;
@@ -29,6 +28,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3
 interface BatchOption {
   id: string;
   name: string;
+  sessionId?: string | null;
 }
 
 function isAllowedValue(value: string, allowedValues: readonly string[]) {
@@ -67,17 +67,6 @@ function readStudentFilters(
     }
   } else if (sessionId !== null) {
     invalidKeys.push('sessionId');
-  }
-
-  const courseId = params.get('courseId');
-  if (courseId) {
-    if (!UUID_PATTERN.test(courseId)) {
-      invalidKeys.push('courseId');
-    } else {
-      filters.courseId = courseId;
-    }
-  } else if (courseId !== null) {
-    invalidKeys.push('courseId');
   }
 
   const batchId = params.get('batchId');
@@ -125,7 +114,6 @@ function StudentsPageContent() {
   const activeBranchId = useAuthStore((state) => state.activeBranchId);
 
   const { allSessions } = useAcademicSessions();
-  const { courses } = useCourses();
 
   const {
     data: batches = [],
@@ -234,14 +222,11 @@ function StudentsPageContent() {
         })),
       },
       {
-        id: 'courseId',
-        label: 'Course',
-        options: courses.map((course) => ({ label: course.name, value: course.id })),
-      },
-      {
         id: 'batchId',
         label: 'Batch',
-        options: batches.map((batch) => ({ label: batch.name, value: batch.id })),
+        options: batches
+          .filter((b) => !filters.sessionId || !b.sessionId || b.sessionId === filters.sessionId)
+          .map((batch) => ({ label: batch.name, value: batch.id })),
       },
       {
         id: 'status',
@@ -271,7 +256,7 @@ function StudentsPageContent() {
         ],
       },
     ],
-    [allSessions, batches, courses],
+    [allSessions, batches, filters.sessionId],
   );
 
   const clearFilters = useCallback(() => replaceFilterUrl({}), [replaceFilterUrl]);
@@ -368,9 +353,7 @@ function StudentsPageContent() {
                     ? (batches.find((b) => b.id === val)?.name ?? val)
                     : key === 'sessionId'
                       ? (allSessions.find((s) => s.id === val)?.name ?? val)
-                      : key === 'courseId'
-                        ? (courses.find((c) => c.id === val)?.name ?? val)
-                        : val;
+                      : val;
                 return (
                   <Badge key={key} variant="primary" className="text-[10px]">
                     {key}: {displayValue}

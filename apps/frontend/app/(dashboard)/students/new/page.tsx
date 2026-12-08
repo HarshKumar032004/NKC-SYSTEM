@@ -29,7 +29,6 @@ import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { previewFeePlanClient } from '@/lib/formatters/fee-calculator';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
-import { useCourses } from '@/lib/hooks/use-courses';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import {
@@ -57,7 +56,7 @@ import { cn } from '@/lib/utils';
 const STEPS = [
   { id: 1, code: '01', name: 'Personal Details', subtitle: 'Identity & contact', icon: User },
   { id: 2, code: '02', name: 'Guardians', subtitle: 'Emergency & parent info', icon: Users },
-  { id: 3, code: '03', name: 'Academic & Allocation', subtitle: 'Course, session & batch', icon: GraduationCap },
+  { id: 3, code: '03', name: 'Academic & Allocation', subtitle: 'Session, batch & address', icon: GraduationCap },
   { id: 4, code: '04', name: 'Finance & Hostel', subtitle: 'Fee structures & terms', icon: CreditCard },
   { id: 5, code: '05', name: 'Documents', subtitle: 'R2 vault attachments', icon: FolderUp },
 ] as const;
@@ -141,7 +140,6 @@ const WizardStudentSchema = CreateStudentSchema.extend({
     },
     z.coerce.number().int().min(1, 'Minimum 1 installment').max(12, 'Maximum 12 installments').optional(),
   ),
-  courseId: z.string().uuid('Please select a course'),
   sessionId: z.string().uuid('Please select an academic session'),
   batchId: z.string().uuid('Please select a batch'),
   guardians: z
@@ -177,7 +175,7 @@ type WizardFormOutput = z.infer<typeof WizardStudentSchema>;
 const STEP_FIELDS_MAP = new Map<number, Array<keyof WizardFormInput>>([
   [1, ['firstName', 'lastName', 'dob', 'gender', 'category', 'nationality', 'email', 'phone', 'aadharNumber']],
   [2, ['guardians', 'emergencyContactName', 'emergencyContactPhone']],
-  [3, ['courseId', 'sessionId', 'batchId', 'admissionDate', 'previousSchool', 'address', 'city', 'state', 'pincode']],
+  [3, ['sessionId', 'batchId', 'admissionDate', 'previousSchool', 'address', 'city', 'state', 'pincode']],
   [4, ['isHosteler', 'paymentType', 'feeStructureIds', 'discountPercent']],
   [5, []],
 ]);
@@ -185,7 +183,6 @@ const STEP_FIELDS_MAP = new Map<number, Array<keyof WizardFormInput>>([
 interface BatchItem {
   id: string;
   name: string;
-  courseId?: string;
   sessionId?: string | null;
 }
 
@@ -200,7 +197,9 @@ interface FeeStructureItem {
   defaultInstallments?: number;
   installmentIntervalDays?: number;
   sessionId?: string | null;
+  batchId?: string | null;
   session?: { id: string; name: string } | null;
+  batch?: { id: string; name: string } | null;
 }
 
 function resolveUploadMimeType(file: File): string {
@@ -222,7 +221,6 @@ function NewStudentPageContent() {
   const effectiveBranchId = activeBranchId || user?.branchId || '';
 
   const { activeSessions, currentSession } = useAcademicSessions({ activeOnly: true });
-  const { courses } = useCourses();
 
   const [batches, setBatches] = useState<BatchItem[]>([]);
   const [feeStructures, setFeeStructures] = useState<FeeStructureItem[]>([]);
@@ -236,7 +234,7 @@ function NewStudentPageContent() {
   const nameParam = searchParams.get('name') || '';
   const phoneParam = searchParams.get('phone') || '';
   const emailParam = searchParams.get('email') || '';
-  const courseIdParam = searchParams.get('courseId') || '';
+  const batchIdParam = searchParams.get('batchId') || '';
   const sessionIdParam = searchParams.get('sessionId') || '';
 
   const nameParts = nameParam.trim().split(/\s+/).filter(Boolean);
@@ -252,12 +250,11 @@ function NewStudentPageContent() {
       gender: 'MALE',
       bloodGroup: 'O_POS',
       branchId: effectiveBranchId,
-      courseId: courseIdParam,
       sessionId: sessionIdParam || currentSession?.id || '',
       guardians: [
         { name: '', relationship: 'Father', phone: '', email: '', occupation: '', isPrimary: true },
       ],
-      batchId: '',
+      batchId: batchIdParam,
       email: emailParam,
       phone: phoneParam,
       aadharNumber: '',
@@ -300,19 +297,17 @@ function NewStudentPageContent() {
     }
   }, [currentSession?.id, form]);
 
-  const selectedCourseId = form.watch('courseId');
   const selectedSessionId = form.watch('sessionId');
   const selectedBatchId = form.watch('batchId');
 
   const filteredBatches = useMemo(() => {
     return batches.filter((b) => {
-      if (selectedCourseId && b.courseId && b.courseId !== selectedCourseId) return false;
-      if (selectedSessionId && b.sessionId !== selectedSessionId) return false;
+      if (selectedSessionId && b.sessionId && b.sessionId !== selectedSessionId) return false;
       return true;
     });
-  }, [batches, selectedCourseId, selectedSessionId]);
+  }, [batches, selectedSessionId]);
 
-  // Clear batchId whenever course or session changes away from current batch
+  // Clear batchId whenever session changes away from current batch
   useEffect(() => {
     if (selectedBatchId && !filteredBatches.some((b) => b.id === selectedBatchId)) {
       form.setValue('batchId', '', { shouldValidate: step >= 3 });
@@ -320,15 +315,17 @@ function NewStudentPageContent() {
   }, [filteredBatches, selectedBatchId, form, step]);
 
   const relevantFeeStructures = useMemo(() => {
-    const matching = feeStructures.filter(
-      (f) =>
-        f.name !== 'Inventory & Materials' &&
-        (!selectedSessionId || !f.sessionId || f.sessionId === selectedSessionId),
+    const activeStructures = feeStructures.filter((f) => f.name !== 'Inventory & Materials');
+    const sessionMatches = activeStructures.filter(
+      (f) => !selectedSessionId || !f.sessionId || f.sessionId === selectedSessionId,
     );
-    return matching.length > 0
-      ? matching
-      : feeStructures.filter((f) => f.name !== 'Inventory & Materials');
-  }, [feeStructures, selectedSessionId]);
+    const batchMatches = sessionMatches.filter(
+      (f) => !selectedBatchId || !f.batchId || f.batchId === selectedBatchId,
+    );
+    if (batchMatches.length > 0) return batchMatches;
+    if (sessionMatches.length > 0) return sessionMatches;
+    return activeStructures;
+  }, [feeStructures, selectedSessionId, selectedBatchId]);
 
   const watchedFeeIds = form.watch('feeStructureIds');
   const watchedIsHosteler = form.watch('isHosteler');
@@ -441,7 +438,6 @@ function NewStudentPageContent() {
         ...data,
         firstName: data.firstName.trim(),
         lastName: data.lastName.trim(),
-        courseId: data.courseId,
         sessionId: data.sessionId,
         aadharNumber: data.aadharNumber?.trim() || undefined,
         category: data.category?.trim() || undefined,
@@ -576,7 +572,6 @@ function NewStudentPageContent() {
     } else if (errors.guardians || errors.emergencyContactName || errors.emergencyContactPhone) {
       setStep(2);
     } else if (
-      errors.courseId ||
       errors.sessionId ||
       errors.batchId ||
       errors.branchId ||
@@ -1044,45 +1039,6 @@ function NewStudentPageContent() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="courseId">
-                      Course <span className="text-destructive">*</span>
-                    </Label>
-                    <Controller
-                      control={form.control}
-                      name="courseId"
-                      render={({ field }) => (
-                        <Select
-                          value={field.value || ''}
-                          onValueChange={(val) => field.onChange(val)}
-                        >
-                          <SelectTrigger id="courseId">
-                            <SelectValue placeholder="Select enrolled course" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {courses.map((c) => (
-                              <SelectItem key={c.id} value={c.id}>
-                                {c.name} ({c.code})
-                              </SelectItem>
-                            ))}
-                            {courses.length === 0 && (
-                              <SelectItem value="none" disabled>
-                                No courses found in this branch
-                              </SelectItem>
-                            )}
-                          </SelectContent>
-                        </Select>
-                      )}
-                    />
-                    {form.formState.errors.courseId && (
-                      <p role="alert" className="text-xs font-medium text-destructive">
-                        {form.formState.errors.courseId.message}
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-                  <div className="space-y-2">
                     <Label htmlFor="batchId">
                       Batch Allocation <span className="text-destructive">*</span>
                     </Label>
@@ -1102,23 +1058,23 @@ function NewStudentPageContent() {
                             ))}
                             {filteredBatches.length === 0 && (
                               <SelectItem value="none" disabled>
-                                No batches match selected course &amp; session
+                                No batches match selected session
                               </SelectItem>
                             )}
                           </SelectContent>
                         </Select>
                       )}
                     />
-                    {selectedCourseId && selectedSessionId && filteredBatches.length === 0 ? (
+                    {selectedSessionId && filteredBatches.length === 0 ? (
                       <p className="rounded-md border border-amber-500/30 bg-highlight-subtle/60 px-2.5 py-1.5 text-xs text-highlight">
-                        No batch exists yet for this Course + Academic Session.{' '}
+                        No batch exists yet for this Academic Session.{' '}
                         <Link href="/batches" className="font-semibold underline">
                           Create a matching batch
                         </Link>
                       </p>
                     ) : (
                       <p className="text-xs text-muted-foreground">
-                        Batches are filtered by the chosen Course and Academic Session.
+                        Batches are filtered by the chosen Academic Session.
                       </p>
                     )}
                     {form.formState.errors.batchId && (
@@ -1127,7 +1083,9 @@ function NewStudentPageContent() {
                       </p>
                     )}
                   </div>
+                </div>
 
+                <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
                   <div className="space-y-2">
                     <Label htmlFor="admissionDate">Admission Date</Label>
                     <Input
@@ -1136,9 +1094,6 @@ function NewStudentPageContent() {
                       {...form.register('admissionDate', { valueAsDate: true })}
                     />
                   </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
                   <div className="space-y-2">
                     <Label htmlFor="previousSchool">Previous School (optional)</Label>
                     <Input
@@ -1147,15 +1102,15 @@ function NewStudentPageContent() {
                       {...form.register('previousSchool')}
                     />
                   </div>
+                </div>
 
-                  <div className="space-y-2">
-                    <Label htmlFor="address">Street / Locality Address (optional)</Label>
-                    <Input
-                      id="address"
-                      placeholder="123 Main Street, Civil Lines"
-                      {...form.register('address')}
-                    />
-                  </div>
+                <div className="space-y-2">
+                  <Label htmlFor="address">Street / Locality Address (optional)</Label>
+                  <Input
+                    id="address"
+                    placeholder="123 Main Street, Civil Lines"
+                    {...form.register('address')}
+                  />
                 </div>
 
                 <div className="grid grid-cols-1 gap-5 md:grid-cols-3">

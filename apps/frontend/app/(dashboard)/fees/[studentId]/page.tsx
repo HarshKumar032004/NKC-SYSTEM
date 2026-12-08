@@ -72,10 +72,13 @@ interface StudentLedgerDetail {
   status?: string;
   isHosteler?: boolean;
   discountPercent?: number | string | null;
-  courseId?: string | null;
   sessionId?: string | null;
-  course?: { id: string; name: string } | null;
   session?: { id: string; name: string; isCurrent?: boolean } | null;
+  enrollments?: Array<{
+    id?: string;
+    batchId?: string | null;
+    batch?: { id: string; name: string } | null;
+  }>;
   summary?: {
     grossTotal: number;
     discountTotal: number;
@@ -237,7 +240,9 @@ export default function StudentFeeLedgerPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-lg font-semibold text-foreground">{fullName}</h2>
                   {student.status && <StatusBadge status={student.status} />}
-                  {student.course?.name && <Badge variant="outline">{student.course.name}</Badge>}
+                  {student.enrollments?.[0]?.batch?.name && (
+                    <Badge variant="outline">{student.enrollments[0].batch.name}</Badge>
+                  )}
                   {student.session?.name && (
                     <Badge variant="secondary" className="numeric">
                       {student.session.name}
@@ -606,8 +611,8 @@ export default function StudentFeeLedgerPage() {
           enrollmentNumber: student.enrollmentNumber,
           isHosteler: student.isHosteler,
           discountPercent: student.discountPercent,
-          courseId: student.courseId,
           sessionId: student.sessionId,
+          enrollments: student.enrollments,
         }}
         feeStructures={feeStructures}
       />

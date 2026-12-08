@@ -10,7 +10,6 @@ import {
   CheckSquare,
   Download,
   Eye,
-  GraduationCap,
   IdCard,
   Layers,
   Loader2,
@@ -24,7 +23,6 @@ import { toast } from 'sonner';
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
-import { useCourses } from '@/lib/hooks/use-courses';
 import { useAuthStore } from '@/store/auth-store';
 import { StudentSearchCombobox } from '@/components/operations/entity-combobox';
 import { Badge } from '@/components/ui/badge';
@@ -107,9 +105,7 @@ interface BranchMeta {
 interface BatchOption {
   id: string;
   name: string;
-  courseId: string;
   sessionId?: string | null;
-  course?: { id: string; name: string } | null;
   session?: { id: string; name: string; endDate?: string } | null;
 }
 
@@ -130,7 +126,6 @@ interface PreviewStudentDetail {
   signedPhotoUrl?: string | null;
   hasPhoto?: boolean;
   guardians?: Array<{ phone?: string | null; isPrimary?: boolean }>;
-  course?: { id: string; name: string } | null;
   session?: { id: string; name: string; endDate?: string } | null;
   enrollments?: Array<{
     status: string;
@@ -138,7 +133,6 @@ interface PreviewStudentDetail {
     batch?: {
       id: string;
       name: string;
-      course?: { id: string; name: string } | null;
       session?: { id: string; name: string; endDate?: string } | null;
     } | null;
   }>;
@@ -152,9 +146,8 @@ export default function IdCardStudioPage() {
   const [studentId, setStudentId] = useState('');
   const [loadingSingle, setLoadingSingle] = useState(false);
 
-  // Bulk Session/Course/Batch filters
+  // Bulk Session/Batch filters
   const [bulkSessionId, setBulkSessionId] = useState<string>('ALL');
-  const [bulkCourseId, setBulkCourseId] = useState<string>('ALL');
   const [bulkBatchId, setBulkBatchId] = useState<string>('ALL');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [loadingBulk, setLoadingBulk] = useState(false);
@@ -163,7 +156,6 @@ export default function IdCardStudioPage() {
   const [errorMsg, setErrorMsg] = useState('');
 
   const { sessions, currentSession } = useAcademicSessions();
-  const { courses } = useCourses();
 
   const { data: branchesList = [] } = useQuery<BranchMeta[]>({
     queryKey: ['branches-idcard-meta', activeBranchId],
@@ -195,10 +187,9 @@ export default function IdCardStudioPage() {
   const filteredBatches = useMemo(() => {
     return batchesList.filter((b) => {
       if (bulkSessionId !== 'ALL' && b.sessionId !== bulkSessionId) return false;
-      if (bulkCourseId !== 'ALL' && b.courseId !== bulkCourseId) return false;
       return true;
     });
-  }, [batchesList, bulkSessionId, bulkCourseId]);
+  }, [batchesList, bulkSessionId]);
 
   useEffect(() => {
     if (bulkBatchId !== 'ALL' && !filteredBatches.some((b) => b.id === bulkBatchId)) {
@@ -220,18 +211,11 @@ export default function IdCardStudioPage() {
     isLoading: loadingRoster,
     isFetching: fetchingRoster,
   } = useQuery<PreviewStudentDetail[]>({
-    queryKey: [
-      'id-cards-eligible',
-      activeBranchId,
-      bulkSessionId,
-      bulkCourseId,
-      bulkBatchId,
-    ],
+    queryKey: ['id-cards-eligible', activeBranchId, bulkSessionId, bulkBatchId],
     queryFn: async () => {
       const res = await apiClient.get<PreviewStudentDetail[]>('/operations/id-cards/eligible', {
         params: {
           ...(bulkSessionId !== 'ALL' ? { sessionId: bulkSessionId } : {}),
-          ...(bulkCourseId !== 'ALL' ? { courseId: bulkCourseId } : {}),
           ...(bulkBatchId !== 'ALL' ? { batchId: bulkBatchId } : {}),
         },
       });
@@ -323,7 +307,6 @@ export default function IdCardStudioPage() {
           '/operations/id-cards/bulk',
           {
             ...(bulkSessionId !== 'ALL' ? { sessionId: bulkSessionId } : {}),
-            ...(bulkCourseId !== 'ALL' ? { courseId: bulkCourseId } : {}),
             ...(bulkBatchId !== 'ALL' ? { batchId: bulkBatchId } : {}),
             studentIds: selectedList,
           },
@@ -358,8 +341,6 @@ export default function IdCardStudioPage() {
   const activeEnrollment =
     previewStudent?.enrollments?.find((e) => e.status === 'ACTIVE') ??
     previewStudent?.enrollments?.[0];
-  const previewCourseName =
-    previewStudent?.course?.name ?? activeEnrollment?.batch?.course?.name ?? 'Unassigned';
   const previewBatchName = activeEnrollment?.batch?.name ?? 'Unassigned';
   const previewSession =
     previewStudent?.session ??
@@ -490,16 +471,16 @@ export default function IdCardStudioPage() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <CardTitle className="flex items-center gap-2 text-base">
                       <Layers className="h-4 w-4 text-primary" aria-hidden="true" />
-                      Filter By Session, Course &amp; Batch
+                      Filter By Session &amp; Batch
                     </CardTitle>
                     <Badge variant="primary">A4 2×2 Cut Grid (4/page)</Badge>
                   </div>
                   <CardDescription>
-                    Filter students cleanly across academic sessions, courses, or batches and export print-ready A4 PDF sheets with crop guides.
+                    Filter students cleanly across academic sessions or batches and export print-ready A4 PDF sheets with crop guides.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="space-y-1.5">
                       <Label htmlFor="bulk-session-filter" className="flex items-center gap-1 text-xs">
                         <CalendarRange className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
@@ -515,26 +496,6 @@ export default function IdCardStudioPage() {
                             <SelectItem key={s.id} value={s.id}>
                               <span className="numeric">{s.name}</span>
                               {s.isCurrent ? ' (Current)' : ''}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <Label htmlFor="bulk-course-filter" className="flex items-center gap-1 text-xs">
-                        <GraduationCap className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                        Course Track
-                      </Label>
-                      <Select value={bulkCourseId} onValueChange={setBulkCourseId}>
-                        <SelectTrigger id="bulk-course-filter">
-                          <SelectValue placeholder="All Courses" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="ALL">All Courses</SelectItem>
-                          {courses.map((c) => (
-                            <SelectItem key={c.id} value={c.id}>
-                              {c.name}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -596,7 +557,7 @@ export default function IdCardStudioPage() {
                       <EmptyState
                         type="students"
                         title="No active students match these filters"
-                        description="Broaden your session, course, or batch filters to stage students for printing."
+                        description="Broaden your academic session or batch filters to stage students for printing."
                         className="py-8"
                       />
                     ) : (
@@ -639,9 +600,7 @@ export default function IdCardStudioPage() {
                                     </div>
                                     <div className="numeric text-xs text-muted-foreground">
                                       {stu.enrollmentNumber || 'Pending ID'} ·{' '}
-                                      {stu.enrollments?.[0]?.batch?.name ||
-                                        stu.course?.name ||
-                                        'Unassigned'}
+                                      {stu.enrollments?.[0]?.batch?.name || 'Unassigned'}
                                     </div>
                                   </TableCell>
                                   <TableCell>
@@ -746,12 +705,6 @@ export default function IdCardStudioPage() {
 
                   {/* Metadata Rows */}
                   <div className="space-y-1 border-t border-border/70 pt-2.5 text-[11px]">
-                    <div className="flex justify-between gap-2">
-                      <span className="font-semibold text-muted-foreground">COURSE</span>
-                      <span className="truncate text-right font-medium text-foreground">
-                        {previewCourseName}
-                      </span>
-                    </div>
                     <div className="flex justify-between gap-2">
                       <span className="font-semibold text-muted-foreground">BATCH</span>
                       <span className="truncate text-right font-medium text-foreground">

@@ -111,11 +111,6 @@ interface StudentEnrollment {
   batch?: {
     id: string;
     name: string;
-    course?: {
-      id: string;
-      name: string;
-      code?: string;
-    } | null;
     session?: {
       id: string;
       name: string;
@@ -148,7 +143,6 @@ interface StudentExamResult {
     batch?: {
       id: string;
       name: string;
-      course?: { id?: string; name: string; code?: string | null } | null;
     } | null;
     room?: {
       id: string;
@@ -186,7 +180,6 @@ interface StudentExamHistoryItem {
   status: string;
   session: { id: string; name: string; isCurrent?: boolean } | null;
   batch: { id: string; name: string } | null;
-  course: { id?: string; name: string; code?: string | null } | null;
   room: {
     id: string;
     name: string;
@@ -271,9 +264,7 @@ interface StudentProfile {
   isHosteler: boolean;
   discountPercent: unknown;
   paymentType: string;
-  courseId?: string | null;
   sessionId?: string | null;
-  course?: { id: string; name: string; code?: string } | null;
   session?: { id: string; name: string; isCurrent?: boolean } | null;
   guardians: StudentGuardian[];
   enrollments: StudentEnrollment[];
@@ -288,7 +279,7 @@ interface StudentProfile {
 interface BatchOption {
   id: string;
   name: string;
-  course?: { name?: string } | null;
+  session?: { name?: string } | null;
 }
 
 function formatDate(value?: string | null) {
@@ -538,7 +529,6 @@ function StudentSummary({
             <div className="flex flex-wrap items-center gap-2">
               <StatusBadge status={student.status} />
               <Badge variant="outline">{formatEnumLabel(student.gender)}</Badge>
-              {student.course?.name && <Badge variant="info">{student.course.name}</Badge>}
               {student.session?.name && (
                 <Badge variant="outline" className="numeric">
                   Session {student.session.name}
@@ -547,17 +537,11 @@ function StudentSummary({
               {student.isHosteler && <Badge variant="info">Hosteler</Badge>}
             </div>
 
-            <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-5">
+            <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
               <DetailItem label="Enrollment number">
                 <span className="numeric font-semibold text-foreground">
                   {student.enrollmentNumber}
                 </span>
-              </DetailItem>
-              <DetailItem label="Course">
-                {student.course?.name ||
-                  activeEnrollment?.batch?.course?.name || (
-                    <span className="text-muted-foreground">Not assigned</span>
-                  )}
               </DetailItem>
               <DetailItem label="Academic session">
                 {student.session?.name ? (
@@ -753,11 +737,6 @@ function OverviewTab({ student }: { student: StudentProfile }) {
           </CardHeader>
           <CardContent>
             <dl className="grid gap-y-5">
-              <DetailItem label="Course">
-                {student.course?.name ||
-                  activeEnrollment?.batch?.course?.name ||
-                  'Not assigned'}
-              </DetailItem>
               <DetailItem label="Academic session">
                 <span className="numeric">
                   {student.session?.name || activeEnrollment?.batch?.session?.name || 'Not assigned'}
@@ -906,8 +885,9 @@ function EnrollmentsTab({
                     <StatusBadge status={enrollment.status} />
                   </div>
                   <p className="mt-1 break-words text-xs text-muted-foreground">
-                    {enrollment.batch?.course?.name || 'Course not provided'}
-                    {enrollment.batch?.course?.code ? ` · ${enrollment.batch.course.code}` : ''}
+                    {enrollment.batch?.session?.name
+                      ? `Session ${enrollment.batch.session.name}`
+                      : 'Active academic cohort'}
                   </p>
                   <p className="numeric mt-2 inline-flex items-center gap-2 text-xs text-muted-foreground">
                     <CalendarDays className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1183,11 +1163,6 @@ function ExamsTab({ student }: { student: StudentProfile }) {
                         {exam.batch?.name && (
                           <span>
                             Batch: <strong className="font-medium text-foreground">{exam.batch.name}</strong>
-                          </span>
-                        )}
-                        {exam.course?.name && (
-                          <span>
-                            Course: <strong className="font-medium text-foreground">{exam.course.name}</strong>
                           </span>
                         )}
                         {exam.room?.name && (
@@ -2071,7 +2046,7 @@ export default function StudentProfilePage() {
                     .filter((b) => b.id !== activeBatchId)
                     .map((batch) => (
                       <SelectItem key={batch.id} value={batch.id}>
-                        {batch.name} {batch.course?.name ? `(${batch.course.name})` : ''}
+                        {batch.name} {batch.session?.name ? `(${batch.session.name})` : ''}
                       </SelectItem>
                     ))}
                 </SelectContent>
@@ -2133,7 +2108,7 @@ export default function StudentProfilePage() {
                 <SelectContent>
                   <SelectItem value="ENROLLED">Enrolled (Active)</SelectItem>
                   <SelectItem value="SUSPENDED">Suspended (Temporary halt)</SelectItem>
-                  <SelectItem value="ALUMNI">Alumni (Completed course)</SelectItem>
+                  <SelectItem value="ALUMNI">Alumni (Graduated)</SelectItem>
                   <SelectItem value="WITHDRAWN">Withdrawn (Left institute)</SelectItem>
                 </SelectContent>
               </Select>

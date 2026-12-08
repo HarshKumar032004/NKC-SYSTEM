@@ -67,7 +67,6 @@ interface ExamRecord {
   batch?: {
     id: string;
     name: string;
-    course?: { id: string; name: string; code?: string } | null;
   } | null;
   room?: {
     id: string;

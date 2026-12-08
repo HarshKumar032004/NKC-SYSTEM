@@ -90,11 +90,6 @@ interface MarksRosterResponse {
     name: string;
     isCurrent?: boolean;
   } | null;
-  course?: {
-    id: string;
-    name: string;
-    code?: string | null;
-  } | null;
   batch?: {
     id: string;
     name: string;
@@ -459,7 +454,7 @@ export default function MarksEntryPage() {
         title={roster?.exam.name ?? 'Marks Entry'}
         description={
           roster
-            ? `${roster.course?.name ?? 'Course'} · Batch ${roster.batch?.name ?? '—'} · Scheduled ${new Date(roster.exam.examDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`
+            ? `${roster.session?.name ? `Session ${roster.session.name} · ` : ''}Batch ${roster.batch?.name ?? '—'} · Scheduled ${new Date(roster.exam.examDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`
             : 'Enter marks per subject for all actively enrolled batch students.'
         }
       >

@@ -4,7 +4,6 @@ import { useMemo, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
-  BookOpen,
   CalendarRange,
   Layers,
   MoreHorizontal,
@@ -76,7 +75,6 @@ interface BatchRecord {
   name: string;
   capacity: number;
   branchId: string;
-  courseId: string;
   sessionId?: string | null;
   startDate?: string | null;
   endDate?: string | null;
@@ -87,13 +85,9 @@ interface BatchRecord {
     endDate?: string | null;
     isCurrent?: boolean;
   } | null;
-}
-
-interface CourseRecord {
-  id: string;
-  name: string;
-  code: string;
-  baseFee?: number | null;
+  _count?: {
+    enrollments?: number;
+  };
 }
 
 const batchSchema = z
@@ -106,7 +100,6 @@ const batchSchema = z
         .int('Capacity must be a whole number')
         .min(1, 'Capacity must be at least 1'),
     ),
-    courseId: z.string().uuid('Course is required'),
     sessionId: z.string().uuid('Academic session is required'),
     startDate: z.string().min(1, 'Start date is required'),
     endDate: z.string().min(1, 'End date is required'),
@@ -137,7 +130,6 @@ export default function BatchesPage() {
   const queryClient = useQueryClient();
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [courseFilter, setCourseFilter] = useState('ALL');
   const [sessionFilter, setSessionFilter] = useState('ALL');
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
@@ -167,20 +159,9 @@ export default function BatchesPage() {
     placeholderData: keepPreviousData,
   });
 
-  const { data: courses = [] } = useQuery<CourseRecord[]>({
-    queryKey: ['courses', activeBranchId],
-    queryFn: async () => {
-      const res = await apiClient.get<CourseRecord[]>('/operations/courses');
-      return res.data;
-    },
-    enabled: !!activeBranchId,
-    staleTime: 5 * 60 * 1000,
-  });
-
   const getDefaultCreateValues = (): BatchFormValues => ({
     name: '',
     capacity: 60,
-    courseId: '',
     sessionId: currentSession?.id ?? sessions[0]?.id ?? '',
     startDate: currentSession?.startDate
       ? new Date(currentSession.startDate).toISOString().split('T')[0]
@@ -207,7 +188,6 @@ export default function BatchesPage() {
     mutationFn: () => apiClient.post('/operations/batches/init'),
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['batches'] });
-      queryClient.invalidateQueries({ queryKey: ['courses'] });
       const added = (res.data as { added?: number })?.added ?? 0;
       toast.success(
         added > 0
@@ -250,7 +230,6 @@ export default function BatchesPage() {
     defaultValues: {
       name: '',
       capacity: 60,
-      courseId: '',
       sessionId: '',
       startDate: new Date().toISOString().split('T')[0],
       endDate: new Date(new Date().setFullYear(new Date().getFullYear() + 1))
@@ -264,20 +243,11 @@ export default function BatchesPage() {
     defaultValues: {
       name: '',
       capacity: 60,
-      courseId: '',
       sessionId: '',
       startDate: '',
       endDate: '',
     },
   });
-
-  const courseLookup = useMemo(() => {
-    const map = new Map<string, CourseRecord>();
-    for (const c of courses) {
-      map.set(c.id, c);
-    }
-    return map;
-  }, [courses]);
 
   const sessionLookup = useMemo(() => {
     const map = new Map<string, (typeof sessions)[number]>();
@@ -320,30 +290,27 @@ export default function BatchesPage() {
       maxCap = Math.max(maxCap, b.capacity || 0);
     }
     return {
-      totalCourses: courses.length,
+      totalSessions: sessions.length,
       totalBatches: batches.length,
       totalCapacity,
       maxCap: Math.max(maxCap, 1),
     };
-  }, [batches, courses.length]);
+  }, [batches, sessions.length]);
 
   const filteredBatches = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     return batches.filter((b) => {
-      const courseName = courseLookup.get(b.courseId)?.name || '';
       const resolvedSessionId = b.sessionId ?? b.session?.id ?? '';
       const sessionName =
         b.session?.name ?? (resolvedSessionId ? sessionLookup.get(resolvedSessionId)?.name ?? '' : '');
       const matchesQuery =
         query === '' ||
         b.name.toLowerCase().includes(query) ||
-        courseName.toLowerCase().includes(query) ||
         sessionName.toLowerCase().includes(query);
-      const matchesCourse = courseFilter === 'ALL' || b.courseId === courseFilter;
       const matchesSession = sessionFilter === 'ALL' || resolvedSessionId === sessionFilter;
-      return matchesQuery && matchesCourse && matchesSession;
+      return matchesQuery && matchesSession;
     });
-  }, [batches, courseFilter, courseLookup, searchQuery, sessionFilter, sessionLookup]);
+  }, [batches, searchQuery, sessionFilter, sessionLookup]);
 
   const openCreateModal = () => {
     createForm.reset(getDefaultCreateValues());
@@ -355,7 +322,6 @@ export default function BatchesPage() {
     editForm.reset({
       name: batch.name,
       capacity: batch.capacity,
-      courseId: batch.courseId || '',
       sessionId: batch.sessionId ?? batch.session?.id ?? currentSession?.id ?? sessions[0]?.id ?? '',
       startDate: batch.startDate ? new Date(batch.startDate).toISOString().split('T')[0] : '',
       endDate: batch.endDate ? new Date(batch.endDate).toISOString().split('T')[0] : '',
@@ -368,13 +334,13 @@ export default function BatchesPage() {
     setIsDeleteOpen(true);
   };
 
-  const hasActiveFilters = searchQuery !== '' || courseFilter !== 'ALL' || sessionFilter !== 'ALL';
+  const hasActiveFilters = searchQuery !== '' || sessionFilter !== 'ALL';
 
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
-        title="Courses & Batches"
-        description="Manage academic tracks, active cohort capacities, and term durations."
+        title="Academic Batches"
+        description="Organize classes and cohorts (7th–12th, NEET, JEE) within Academic Sessions, capacities, and term windows."
       >
         <Button
           type="button"
@@ -412,17 +378,19 @@ export default function BatchesPage() {
             <Card>
               <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                 <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Active Courses
+                  Academic Sessions
                 </CardTitle>
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-subtle text-primary">
-                  <BookOpen className="h-4 w-4" aria-hidden="true" />
+                  <CalendarRange className="h-4 w-4" aria-hidden="true" />
                 </div>
               </CardHeader>
               <CardContent>
                 <div className="numeric text-2xl font-bold text-foreground">
-                  {metrics.totalCourses}
+                  {metrics.totalSessions}
                 </div>
-                <p className="mt-1 text-xs text-muted-foreground">Configured curriculum tracks</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {currentSession ? `Current: ${currentSession.name}` : 'Configured academic cycles'}
+                </p>
               </CardContent>
             </Card>
 
@@ -461,7 +429,7 @@ export default function BatchesPage() {
             </Card>
           </div>
 
-          {/* Search & Course Filter Toolbar */}
+          {/* Search & Session Filter Toolbar */}
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3.5 shadow-xs">
             <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
               <Search
@@ -469,27 +437,13 @@ export default function BatchesPage() {
                 aria-hidden="true"
               />
               <Input
-                placeholder="Search batch or course..."
+                placeholder="Search batch or session (e.g., NEET, 10th)..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="bg-background pl-9"
                 aria-label="Search batches"
               />
             </div>
-
-            <Select value={courseFilter} onValueChange={setCourseFilter}>
-              <SelectTrigger className="w-48 bg-background" aria-label="Filter by course">
-                <SelectValue placeholder="All Courses" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ALL">All Courses</SelectItem>
-                {courses.map((c) => (
-                  <SelectItem key={c.id} value={c.id}>
-                    {c.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
 
             <Select value={sessionFilter} onValueChange={setSessionFilter}>
               <SelectTrigger className="w-48 bg-background" aria-label="Filter by academic session">
@@ -513,7 +467,6 @@ export default function BatchesPage() {
                 size="sm"
                 onClick={() => {
                   setSearchQuery('');
-                  setCourseFilter('ALL');
                   setSessionFilter('ALL');
                 }}
               >
@@ -535,8 +488,8 @@ export default function BatchesPage() {
                 title={hasActiveFilters ? 'No matching batches' : 'No batches configured yet'}
                 description={
                   hasActiveFilters
-                    ? 'Adjust your search query, course, or session filter.'
-                    : 'Create a custom batch or initialize the standard cohort tracks.'
+                    ? 'Adjust your search query or academic session filter.'
+                    : 'Create a custom batch or initialize the standard class and exam cohorts.'
                 }
                 action={
                   hasActiveFilters
@@ -544,7 +497,6 @@ export default function BatchesPage() {
                         label: 'Clear filters',
                         onClick: () => {
                           setSearchQuery('');
-                          setCourseFilter('ALL');
                           setSessionFilter('ALL');
                         },
                       }
@@ -556,7 +508,6 @@ export default function BatchesPage() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>Batch Name</TableHead>
-                    <TableHead>Course Track</TableHead>
                     <TableHead>Academic Session</TableHead>
                     <TableHead>Academic Term</TableHead>
                     <TableHead>Seat Capacity</TableHead>
@@ -565,7 +516,6 @@ export default function BatchesPage() {
                 </TableHeader>
                 <TableBody>
                   {filteredBatches.map((batch) => {
-                    const course = courseLookup.get(batch.courseId);
                     const resolvedSession =
                       batch.session ??
                       (batch.sessionId ? sessionLookup.get(batch.sessionId) : undefined);
@@ -580,13 +530,6 @@ export default function BatchesPage() {
                             </div>
                             <span className="font-semibold text-foreground">{batch.name}</span>
                           </div>
-                        </TableCell>
-                        <TableCell>
-                          {course ? (
-                            <Badge variant="outline">{course.name}</Badge>
-                          ) : (
-                            <span className="text-xs italic text-muted-foreground">Unassigned</span>
-                          )}
                         </TableCell>
                         <TableCell>
                           {resolvedSession ? (
@@ -674,10 +617,10 @@ export default function BatchesPage() {
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel>
-                      Name (e.g. 10th Standard) <span className="text-destructive">*</span>
+                      Name (e.g., Class 10, NEET, JEE, Class 7) <span className="text-destructive">*</span>
                     </FormLabel>
                     <FormControl>
-                      <Input placeholder="10th" {...field} />
+                      <Input placeholder="e.g., Class 10, NEET, JEE, Class 7" {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -710,67 +653,39 @@ export default function BatchesPage() {
                   </FormItem>
                 )}
               />
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <FormField
-                  control={createForm.control}
-                  name="courseId"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Course <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <Select onValueChange={field.onChange} value={field.value}>
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select course" />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          {courses.map((c) => (
-                            <SelectItem key={c.id} value={c.id}>
-                              {c.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="sessionId"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Academic Session <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <Select
-                        onValueChange={(val) => {
-                          field.onChange(val);
-                          applySessionDates(createForm, val);
-                        }}
-                        value={field.value}
-                      >
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select session" />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          {sessions.map((s) => (
-                            <SelectItem key={s.id} value={s.id}>
-                              <span className="numeric">{s.name}</span>
-                              {s.isCurrent ? ' (Current)' : ''}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
+              <FormField
+                control={createForm.control}
+                name="sessionId"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>
+                      Academic Session <span className="text-destructive">*</span>
+                    </FormLabel>
+                    <Select
+                      onValueChange={(val) => {
+                        field.onChange(val);
+                        applySessionDates(createForm, val);
+                      }}
+                      value={field.value}
+                    >
+                      <FormControl>
+                        <SelectTrigger>
+                          <SelectValue placeholder="Select session" />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent>
+                        {sessions.map((s) => (
+                          <SelectItem key={s.id} value={s.id}>
+                            <span className="numeric">{s.name}</span>
+                            {s.isCurrent ? ' (Current)' : ''}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
               {selectedCreateSession && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/20 bg-primary-subtle/50 px-3 py-2 text-xs text-foreground">
                   <span className="numeric">
@@ -889,67 +804,39 @@ export default function BatchesPage() {
                   </FormItem>
                 )}
               />
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <FormField
-                  control={editForm.control}
-                  name="courseId"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Course <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <Select onValueChange={field.onChange} value={field.value}>
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select course" />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          {courses.map((c) => (
-                            <SelectItem key={c.id} value={c.id}>
-                              {c.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="sessionId"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Academic Session <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <Select
-                        onValueChange={(val) => {
-                          field.onChange(val);
-                          applySessionDates(editForm, val);
-                        }}
-                        value={field.value}
-                      >
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select session" />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          {sessions.map((s) => (
-                            <SelectItem key={s.id} value={s.id}>
-                              <span className="numeric">{s.name}</span>
-                              {s.isCurrent ? ' (Current)' : ''}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
+              <FormField
+                control={editForm.control}
+                name="sessionId"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>
+                      Academic Session <span className="text-destructive">*</span>
+                    </FormLabel>
+                    <Select
+                      onValueChange={(val) => {
+                        field.onChange(val);
+                        applySessionDates(editForm, val);
+                      }}
+                      value={field.value}
+                    >
+                      <FormControl>
+                        <SelectTrigger>
+                          <SelectValue placeholder="Select session" />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent>
+                        {sessions.map((s) => (
+                          <SelectItem key={s.id} value={s.id}>
+                            <span className="numeric">{s.name}</span>
+                            {s.isCurrent ? ' (Current)' : ''}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
               {selectedEditSession && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/20 bg-primary-subtle/50 px-3 py-2 text-xs text-foreground">
                   <span className="numeric">

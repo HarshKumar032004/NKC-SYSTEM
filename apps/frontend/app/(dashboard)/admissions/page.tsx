@@ -23,14 +23,13 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from 'zod';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
-import { useCourses } from '@/lib/hooks/use-courses';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge, StatusBadge } from '@/components/ui/badge';
@@ -92,14 +91,20 @@ interface LeadRecord {
   email?: string | null;
   source?: string | null;
   status: string;
-  courseId?: string | null;
+  batchId?: string | null;
   sessionId?: string | null;
-  course?: { id: string; name: string } | null;
+  batch?: { id: string; name: string } | null;
   session?: { id: string; name: string; isCurrent?: boolean } | null;
   createdAt: string;
   updatedAt?: string;
   assignedCounselor?: { id: string; email?: string | null } | null;
   followUps?: LeadFollowUp[];
+}
+
+interface BatchOptionRecord {
+  id: string;
+  name: string;
+  sessionId?: string | null;
 }
 
 const LEAD_STATUS_LABEL_MAP = new Map<string, string>([
@@ -148,8 +153,8 @@ const leadFormSchema = z.object({
     .min(2, 'Full name must be at least 2 non-whitespace characters')
     .max(100, 'Full name cannot exceed 100 characters'),
   phone: PHONE_VALIDATION,
-  courseId: z.string().uuid('Please select a course'),
   sessionId: z.string().uuid('Please select an academic session'),
+  batchId: z.string().optional(),
   source: z
     .string()
     .trim()
@@ -200,7 +205,16 @@ export default function AdmissionsPage() {
   const effectiveBranchId = activeBranchId || user?.branchId || '';
 
   const { activeSessions, sessions: allSessions, currentSession } = useAcademicSessions();
-  const { courses } = useCourses();
+
+  const { data: batches = [] } = useQuery<BatchOptionRecord[]>({
+    queryKey: ['batches', effectiveBranchId],
+    queryFn: async () => {
+      const { data } = await apiClient.get<BatchOptionRecord[]>('/operations/batches');
+      return Array.isArray(data) ? data : [];
+    },
+    enabled: Boolean(effectiveBranchId),
+    staleTime: 5 * 60 * 1000,
+  });
 
   const [followUpLead, setFollowUpLead] = useState<LeadRecord | null>(null);
   const [followUpNotes, setFollowUpNotes] = useState('');
@@ -213,7 +227,7 @@ export default function AdmissionsPage() {
   const [searchInput, setSearchInput] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [sessionFilter, setSessionFilter] = useState<string>('ALL');
-  const [courseFilter, setCourseFilter] = useState<string>('ALL');
+  const [batchFilter, setBatchFilter] = useState<string>('ALL');
   const [sourceFilter, setSourceFilter] = useState<string>('ALL');
   const [pendingLeadIds, setPendingLeadIds] = useState<Record<string, boolean>>({});
 
@@ -223,8 +237,8 @@ export default function AdmissionsPage() {
     defaultValues: {
       name: '',
       phone: '',
-      courseId: '',
       sessionId: currentSession?.id ?? '',
+      batchId: '',
       source: 'Walk-in',
       email: '',
       notes: '',
@@ -237,13 +251,31 @@ export default function AdmissionsPage() {
     defaultValues: {
       name: '',
       phone: '',
-      courseId: '',
       sessionId: '',
+      batchId: '',
       source: 'Walk-in',
       email: '',
       notes: '',
     },
   });
+
+  const watchedCreateSessionId = useWatch({ control: createForm.control, name: 'sessionId' });
+  const watchedEditSessionId = useWatch({ control: editForm.control, name: 'sessionId' });
+
+  const filterBatches = useMemo(() => {
+    if (sessionFilter === 'ALL') return batches;
+    return batches.filter((b) => !b.sessionId || b.sessionId === sessionFilter);
+  }, [batches, sessionFilter]);
+
+  const createModalBatches = useMemo(() => {
+    if (!watchedCreateSessionId) return batches;
+    return batches.filter((b) => !b.sessionId || b.sessionId === watchedCreateSessionId);
+  }, [batches, watchedCreateSessionId]);
+
+  const editModalBatches = useMemo(() => {
+    if (!watchedEditSessionId) return batches;
+    return batches.filter((b) => !b.sessionId || b.sessionId === watchedEditSessionId);
+  }, [batches, watchedEditSessionId]);
 
   useEffect(() => {
     if (currentSession?.id && !createForm.getValues('sessionId')) {
@@ -256,9 +288,9 @@ export default function AdmissionsPage() {
     if (searchInput.trim()) next.search = searchInput.trim();
     if (statusFilter !== 'ALL' && statusFilter !== 'FOLLOW_UP') next.status = statusFilter;
     if (sessionFilter !== 'ALL') next.sessionId = sessionFilter;
-    if (courseFilter !== 'ALL') next.courseId = courseFilter;
+    if (batchFilter !== 'ALL') next.batchId = batchFilter;
     return next;
-  }, [searchInput, statusFilter, sessionFilter, courseFilter]);
+  }, [searchInput, statusFilter, sessionFilter, batchFilter]);
 
   const {
     data: leads = [],
@@ -380,11 +412,13 @@ export default function AdmissionsPage() {
 
   const createLeadMutation = useMutation({
     mutationFn: async (values: LeadFormValues) => {
+      const cleanBatchId =
+        values.batchId && values.batchId !== '__NONE__' ? values.batchId : undefined;
       const { data: created } = await apiClient.post<LeadRecord>('/admissions/leads', {
         name: values.name.trim(),
         phone: values.phone.trim(),
-        courseId: values.courseId,
         sessionId: values.sessionId,
+        ...(cleanBatchId ? { batchId: cleanBatchId } : {}),
         source: values.source.trim(),
         email: values.email?.trim() ? values.email.trim() : undefined,
       });
@@ -403,8 +437,8 @@ export default function AdmissionsPage() {
       createForm.reset({
         name: '',
         phone: '',
-        courseId: courses[0]?.id ?? '',
         sessionId: currentSession?.id ?? '',
+        batchId: '',
         source: 'Walk-in',
         email: '',
         notes: '',
@@ -418,11 +452,13 @@ export default function AdmissionsPage() {
 
   const updateLeadMutation = useMutation({
     mutationFn: async ({ id, values }: { id: string; values: LeadFormValues }) => {
+      const cleanBatchId =
+        values.batchId && values.batchId !== '__NONE__' ? values.batchId : undefined;
       const { data } = await apiClient.patch<LeadRecord>(`/admissions/leads/${id}`, {
         name: values.name.trim(),
         phone: values.phone.trim(),
-        courseId: values.courseId,
         sessionId: values.sessionId,
+        ...(cleanBatchId ? { batchId: cleanBatchId } : {}),
         source: values.source.trim(),
         email: values.email?.trim() ? values.email.trim() : undefined,
       });
@@ -466,11 +502,12 @@ export default function AdmissionsPage() {
   });
 
   const handleOpenCreateModal = () => {
+    const defaultSessionId = currentSession?.id ?? activeSessions[0]?.id ?? '';
     createForm.reset({
       name: '',
       phone: '',
-      courseId: courses.length === 1 ? courses[0].id : '',
-      sessionId: currentSession?.id ?? activeSessions[0]?.id ?? '',
+      sessionId: defaultSessionId,
+      batchId: '',
       source: 'Walk-in',
       email: '',
       notes: '',
@@ -483,8 +520,8 @@ export default function AdmissionsPage() {
     editForm.reset({
       name: lead.name,
       phone: lead.phone,
-      courseId: lead.courseId || lead.course?.id || '',
       sessionId: lead.sessionId || lead.session?.id || currentSession?.id || '',
+      batchId: lead.batchId || lead.batch?.id || '',
       source: lead.source || 'Walk-in',
       email: lead.email || '',
       notes: '',
@@ -498,9 +535,9 @@ export default function AdmissionsPage() {
       phone: lead.phone,
       email: lead.email || '',
     });
-    const resolvedCourseId = lead.courseId || lead.course?.id;
+    const resolvedBatchId = lead.batchId || lead.batch?.id;
     const resolvedSessionId = lead.sessionId || lead.session?.id;
-    if (resolvedCourseId) params.set('courseId', resolvedCourseId);
+    if (resolvedBatchId) params.set('batchId', resolvedBatchId);
     if (resolvedSessionId) params.set('sessionId', resolvedSessionId);
     startRouteProgress();
     router.push(`/students/new?${params.toString()}`);
@@ -510,14 +547,14 @@ export default function AdmissionsPage() {
     Boolean(searchInput.trim()) ||
     statusFilter !== 'ALL' ||
     sessionFilter !== 'ALL' ||
-    courseFilter !== 'ALL' ||
+    batchFilter !== 'ALL' ||
     sourceFilter !== 'ALL';
 
   const clearFilters = () => {
     setSearchInput('');
     setStatusFilter('ALL');
     setSessionFilter('ALL');
-    setCourseFilter('ALL');
+    setBatchFilter('ALL');
     setSourceFilter('ALL');
   };
 
@@ -550,7 +587,7 @@ export default function AdmissionsPage() {
       {/* Header */}
       <PageHeader
         title="Admissions Lead Manager"
-        description="Track prospective inquiries across courses and academic sessions from first call to enrollment."
+        description="Track prospective inquiries across academic sessions and batches from first call to enrollment."
       >
         <div className="flex flex-wrap items-center gap-2">
           {isFetching && !isLoading && (
@@ -712,15 +749,15 @@ export default function AdmissionsPage() {
                 </SelectContent>
               </Select>
 
-              <Select value={courseFilter} onValueChange={setCourseFilter}>
-                <SelectTrigger className="w-full lg:w-[175px]" aria-label="Filter by course">
-                  <SelectValue placeholder="All Courses" />
+              <Select value={batchFilter} onValueChange={setBatchFilter}>
+                <SelectTrigger className="w-full lg:w-[175px]" aria-label="Filter by batch">
+                  <SelectValue placeholder="All Batches" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="ALL">All Courses</SelectItem>
-                  {courses.map((course) => (
-                    <SelectItem key={course.id} value={course.id}>
-                      {course.name}
+                  <SelectItem value="ALL">All Batches</SelectItem>
+                  {filterBatches.map((batch) => (
+                    <SelectItem key={batch.id} value={batch.id}>
+                      {batch.name}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -765,7 +802,7 @@ export default function AdmissionsPage() {
           title={hasActiveFilters ? 'No matching leads found' : 'No inquiries recorded yet'}
           description={
             hasActiveFilters
-              ? 'Try clearing your active stage, course, session, or search filters.'
+              ? 'Try clearing your active stage, batch, session, or search filters.'
               : 'Add your first prospective student inquiry to start tracking counseling progress.'
           }
           actionLabel={hasActiveFilters ? 'Reset Filters' : 'New Lead'}
@@ -811,7 +848,7 @@ export default function AdmissionsPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {lead.course?.name && <Badge variant="info">{lead.course.name}</Badge>}
+                      {lead.batch?.name && <Badge variant="info">{lead.batch.name}</Badge>}
                       {lead.session?.name && (
                         <Badge variant="outline" className="numeric">
                           {lead.session.name}
@@ -902,7 +939,7 @@ export default function AdmissionsPage() {
                 <TableRow className="bg-muted/40 hover:bg-muted/40">
                   <TableHead>Lead &amp; Notes</TableHead>
                   <TableHead>Contact</TableHead>
-                  <TableHead>Course &amp; Session</TableHead>
+                  <TableHead>Session &amp; Batch</TableHead>
                   <TableHead>Source</TableHead>
                   <TableHead>Stage</TableHead>
                   <TableHead>Follow-Ups</TableHead>
@@ -952,15 +989,15 @@ export default function AdmissionsPage() {
 
                       <TableCell>
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {lead.course?.name ? (
-                            <Badge variant="info">{lead.course.name}</Badge>
-                          ) : (
-                            <Badge variant="outline">Unassigned</Badge>
-                          )}
                           {lead.session?.name && (
                             <Badge variant="outline" className="numeric">
                               {lead.session.name}
                             </Badge>
+                          )}
+                          {lead.batch?.name ? (
+                            <Badge variant="info">{lead.batch.name}</Badge>
+                          ) : (
+                            <Badge variant="outline">Unassigned</Badge>
                           )}
                         </div>
                       </TableCell>
@@ -1075,7 +1112,7 @@ export default function AdmissionsPage() {
           <DialogHeader>
             <DialogTitle>Create New Lead</DialogTitle>
             <DialogDescription>
-              Capture an inquiry with its target course and academic session.
+              Capture an inquiry with its academic session and target batch.
             </DialogDescription>
           </DialogHeader>
           <Form {...createForm}>
@@ -1120,22 +1157,28 @@ export default function AdmissionsPage() {
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <FormField
                   control={createForm.control}
-                  name="courseId"
+                  name="sessionId"
                   render={({ field }) => (
                     <FormItem>
                       <FormLabel>
-                        Course <span className="text-destructive">*</span>
+                        Academic Session <span className="text-destructive">*</span>
                       </FormLabel>
-                      <Select value={field.value} onValueChange={field.onChange}>
+                      <Select
+                        value={field.value}
+                        onValueChange={(val) => {
+                          field.onChange(val);
+                          createForm.setValue('batchId', '');
+                        }}
+                      >
                         <FormControl>
                           <SelectTrigger>
-                            <SelectValue placeholder="Select course" />
+                            <SelectValue placeholder="Select session" />
                           </SelectTrigger>
                         </FormControl>
                         <SelectContent>
-                          {courses.map((course) => (
-                            <SelectItem key={course.id} value={course.id}>
-                              {course.name}
+                          {activeSessions.map((session) => (
+                            <SelectItem key={session.id} value={session.id}>
+                              {session.name} {session.isCurrent ? '(Current)' : ''}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -1147,22 +1190,24 @@ export default function AdmissionsPage() {
 
                 <FormField
                   control={createForm.control}
-                  name="sessionId"
+                  name="batchId"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>
-                        Academic Session <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <Select value={field.value} onValueChange={field.onChange}>
+                      <FormLabel>Target Batch (Optional)</FormLabel>
+                      <Select
+                        value={field.value || '__NONE__'}
+                        onValueChange={(val) => field.onChange(val === '__NONE__' ? '' : val)}
+                      >
                         <FormControl>
                           <SelectTrigger>
-                            <SelectValue placeholder="Select session" />
+                            <SelectValue placeholder="Select target batch" />
                           </SelectTrigger>
                         </FormControl>
                         <SelectContent>
-                          {activeSessions.map((session) => (
-                            <SelectItem key={session.id} value={session.id}>
-                              {session.name} {session.isCurrent ? '(Current)' : ''}
+                          <SelectItem value="__NONE__">Undecided / Any Batch</SelectItem>
+                          {createModalBatches.map((batch) => (
+                            <SelectItem key={batch.id} value={batch.id}>
+                              {batch.name}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -1263,7 +1308,7 @@ export default function AdmissionsPage() {
           <DialogHeader>
             <DialogTitle>Edit Lead Details</DialogTitle>
             <DialogDescription>
-              Update contact details, target course, or academic session for{' '}
+              Update contact details, academic session, or target batch for{' '}
               <span className="font-medium text-foreground">{editingLead?.name}</span>.
             </DialogDescription>
           </DialogHeader>
@@ -1312,22 +1357,28 @@ export default function AdmissionsPage() {
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <FormField
                   control={editForm.control}
-                  name="courseId"
+                  name="sessionId"
                   render={({ field }) => (
                     <FormItem>
                       <FormLabel>
-                        Course <span className="text-destructive">*</span>
+                        Academic Session <span className="text-destructive">*</span>
                       </FormLabel>
-                      <Select value={field.value} onValueChange={field.onChange}>
+                      <Select
+                        value={field.value}
+                        onValueChange={(val) => {
+                          field.onChange(val);
+                          editForm.setValue('batchId', '');
+                        }}
+                      >
                         <FormControl>
                           <SelectTrigger>
-                            <SelectValue placeholder="Select course" />
+                            <SelectValue placeholder="Select session" />
                           </SelectTrigger>
                         </FormControl>
                         <SelectContent>
-                          {courses.map((course) => (
-                            <SelectItem key={course.id} value={course.id}>
-                              {course.name}
+                          {allSessions.map((session) => (
+                            <SelectItem key={session.id} value={session.id}>
+                              {session.name} {session.isCurrent ? '(Current)' : ''}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -1339,22 +1390,24 @@ export default function AdmissionsPage() {
 
                 <FormField
                   control={editForm.control}
-                  name="sessionId"
+                  name="batchId"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>
-                        Academic Session <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <Select value={field.value} onValueChange={field.onChange}>
+                      <FormLabel>Target Batch (Optional)</FormLabel>
+                      <Select
+                        value={field.value || '__NONE__'}
+                        onValueChange={(val) => field.onChange(val === '__NONE__' ? '' : val)}
+                      >
                         <FormControl>
                           <SelectTrigger>
-                            <SelectValue placeholder="Select session" />
+                            <SelectValue placeholder="Select target batch" />
                           </SelectTrigger>
                         </FormControl>
                         <SelectContent>
-                          {allSessions.map((session) => (
-                            <SelectItem key={session.id} value={session.id}>
-                              {session.name} {session.isCurrent ? '(Current)' : ''}
+                          <SelectItem value="__NONE__">Undecided / Any Batch</SelectItem>
+                          {editModalBatches.map((batch) => (
+                            <SelectItem key={batch.id} value={batch.id}>
+                              {batch.name}
                             </SelectItem>
                           ))}
                         </SelectContent>

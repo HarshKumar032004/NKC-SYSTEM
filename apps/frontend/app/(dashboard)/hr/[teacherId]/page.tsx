@@ -103,7 +103,7 @@ interface TimetableSession {
   dayOfWeek: string;
   startTime: string;
   endTime: string;
-  batch?: { name: string; course?: { name: string } | null } | null;
+  batch?: { name: string; session?: { name: string } | null } | null;
   room?: { name: string } | null;
 }
 
@@ -624,8 +624,8 @@ export default function TeacherProfilePage({
                             <div className="min-w-0 space-y-1">
                               <p className="truncate font-medium text-foreground">
                                 {session.batch?.name || 'Batch'}
-                                {session.batch?.course?.name
-                                  ? ` · ${session.batch.course.name}`
+                                {session.batch?.session?.name
+                                  ? ` · ${session.batch.session.name}`
                                   : ''}
                               </p>
                               <p className="flex items-center gap-1.5 text-xs text-muted-foreground">

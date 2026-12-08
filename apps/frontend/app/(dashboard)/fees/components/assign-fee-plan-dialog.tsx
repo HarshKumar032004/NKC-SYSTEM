@@ -42,7 +42,7 @@ export interface FeeStructureOption {
   defaultInstallments?: number;
   installmentIntervalDays?: number;
   sessionId?: string | null;
-  courseId?: string | null;
+  batchId?: string | null;
   session?: { id: string; name: string } | null;
 }
 
@@ -54,7 +54,10 @@ export interface StudentOptionForPlan {
   isHosteler?: boolean;
   discountPercent?: number | string | null;
   sessionId?: string | null;
-  courseId?: string | null;
+  enrollments?: Array<{
+    batchId?: string | null;
+    batch?: { id: string; name: string } | null;
+  }>;
 }
 
 interface AssignFeePlanDialogProps {
@@ -111,12 +114,21 @@ export function AssignFeePlanDialog({
     const discNum = Number(targetStudent?.discountPercent ?? 0);
     setDiscountStr(Number.isFinite(discNum) ? String(discNum) : '0');
 
+    const targetBatchId =
+      targetStudent?.enrollments?.[0]?.batchId ??
+      targetStudent?.enrollments?.[0]?.batch?.id ??
+      null;
     const firstStruct =
       selectableStructures.find(
         (fs) =>
-          (!targetStudent?.sessionId || fs.sessionId === targetStudent.sessionId) &&
-          (!targetStudent?.courseId || !fs.courseId || fs.courseId === targetStudent.courseId),
-      ) ?? selectableStructures[0] ?? null;
+          (!targetStudent?.sessionId || !fs.sessionId || fs.sessionId === targetStudent.sessionId) &&
+          (!targetBatchId || !fs.batchId || fs.batchId === targetBatchId),
+      ) ??
+      selectableStructures.find(
+        (fs) => !targetStudent?.sessionId || !fs.sessionId || fs.sessionId === targetStudent.sessionId,
+      ) ??
+      selectableStructures[0] ??
+      null;
     setSelectedStructureId(firstStruct?.id ?? '');
     setInstallmentsStr(String(firstStruct?.defaultInstallments ?? 1));
     setIntervalDaysStr(String(firstStruct?.installmentIntervalDays ?? 30));

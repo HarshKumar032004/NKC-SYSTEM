@@ -29,7 +29,6 @@ import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
-import { useCourses } from '@/lib/hooks/use-courses';
 import { formatRupeeInputFromPaise, previewFeePlanClient } from '@/lib/formatters/fee-calculator';
 import { AssignFeePlanDialog } from './components/assign-fee-plan-dialog';
 import { useAuthStore } from '@/store/auth-store';
@@ -93,10 +92,13 @@ interface FeeLedgerStudent {
   phone?: string | null;
   isHosteler?: boolean;
   discountPercent?: number | string | null;
-  courseId?: string | null;
   sessionId?: string | null;
-  course?: { id: string; name: string } | null;
   session?: { id: string; name: string; isCurrent?: boolean } | null;
+  enrollments?: Array<{
+    id?: string;
+    batchId?: string | null;
+    batch?: { id: string; name: string } | null;
+  }>;
   feeInstallments: FeeInstallmentItem[];
 }
 
@@ -110,19 +112,16 @@ interface FeeStructureItem {
   otherAmount?: number;
   defaultInstallments?: number;
   installmentIntervalDays?: number;
-  courseId?: string | null;
   batchId?: string | null;
   isArchived: boolean;
   sessionId?: string | null;
   session?: { id: string; name: string; isCurrent?: boolean } | null;
-  course?: { id: string; name: string; code?: string } | null;
   batch?: { id: string; name: string } | null;
 }
 
 interface BatchOption {
   id: string;
   name: string;
-  courseId: string;
   sessionId?: string | null;
 }
 
@@ -136,7 +135,6 @@ const parseOptionalRupeesToPaise = (value?: string): number => {
 
 const feeStructureSchema = z
   .object({
-    courseId: z.string().optional(),
     batchId: z.string().optional(),
     sessionId: z.string().uuid('Academic session is required'),
     name: z.string().trim().min(2, 'Template name must be at least 2 characters'),
@@ -244,7 +242,6 @@ export default function FeesGlobalLedgerPage() {
   const [nameAutoSuggested, setNameAutoSuggested] = useState(true);
 
   const { sessions, currentSession } = useAcademicSessions();
-  const { courses } = useCourses();
 
   const { data: batches = [] } = useQuery<BatchOption[]>({
     queryKey: ['operations-batches', activeBranchId],
@@ -261,7 +258,6 @@ export default function FeesGlobalLedgerPage() {
   const structureForm = useForm<FeeStructureFormValues>({
     resolver: zodResolver(feeStructureSchema),
     defaultValues: {
-      courseId: '',
       batchId: '',
       sessionId: '',
       name: '',
@@ -274,7 +270,7 @@ export default function FeesGlobalLedgerPage() {
     },
   });
 
-  const watchedCourseId = structureForm.watch('courseId');
+  const watchedSessionId = structureForm.watch('sessionId');
   const watchedTuition = structureForm.watch('tuitionAmount');
   const watchedHostel = structureForm.watch('hostelAmount');
   const watchedMess = structureForm.watch('messAmount');
@@ -284,9 +280,9 @@ export default function FeesGlobalLedgerPage() {
   const filteredBatchesForModal = useMemo(
     () =>
       batches.filter(
-        (b) => !watchedCourseId || watchedCourseId === '__NONE__' || b.courseId === watchedCourseId,
+        (b) => !watchedSessionId || !b.sessionId || b.sessionId === watchedSessionId,
       ),
-    [batches, watchedCourseId],
+    [batches, watchedSessionId],
   );
 
   const {
@@ -339,7 +335,6 @@ export default function FeesGlobalLedgerPage() {
       otherAmount: number;
       defaultInstallments: number;
       installmentIntervalDays: number;
-      courseId?: string | null;
       batchId?: string | null;
       sessionId: string;
     }) => {
@@ -355,7 +350,6 @@ export default function FeesGlobalLedgerPage() {
       setIsNewStructureOpen(false);
       setEditingStructure(null);
       structureForm.reset({
-        courseId: '',
         batchId: '',
         sessionId: currentSession?.id ?? sessions[0]?.id ?? '',
         name: '',
@@ -387,7 +381,6 @@ export default function FeesGlobalLedgerPage() {
           ? structureToEdit.tuitionAmount ?? 0
           : structureToEdit.totalAmount;
       structureForm.reset({
-        courseId: structureToEdit.courseId || '',
         batchId: structureToEdit.batchId || '',
         sessionId: structureToEdit.sessionId || currentSession?.id || sessions[0]?.id || '',
         name: structureToEdit.name,
@@ -401,7 +394,6 @@ export default function FeesGlobalLedgerPage() {
     } else if (open) {
       setEditingStructure(null);
       structureForm.reset({
-        courseId: '',
         batchId: '',
         sessionId:
           sessionFilter !== 'ALL'
@@ -455,8 +447,6 @@ export default function FeesGlobalLedgerPage() {
     const hostelAmount = parseOptionalRupeesToPaise(values.hostelAmount);
     const messAmount = parseOptionalRupeesToPaise(values.messAmount);
     const otherAmount = parseOptionalRupeesToPaise(values.otherAmount);
-    const cleanCourseId =
-      values.courseId && values.courseId !== '__NONE__' ? values.courseId : null;
     const cleanBatchId =
       values.batchId && values.batchId !== '__NONE__' ? values.batchId : null;
 
@@ -470,7 +460,6 @@ export default function FeesGlobalLedgerPage() {
       defaultInstallments: Number.parseInt(values.defaultInstallments || '1', 10) || 1,
       installmentIntervalDays:
         Number.parseInt(values.installmentIntervalDays || '30', 10) || 30,
-      courseId: cleanCourseId,
       batchId: cleanBatchId,
       sessionId: values.sessionId,
     });
@@ -808,11 +797,11 @@ export default function FeesGlobalLedgerPage() {
                                   <div className="numeric text-xs text-muted-foreground">
                                     {student.enrollmentNumber || 'No Enrol ID'}
                                   </div>
-                                  {(student.course?.name || student.session?.name) && (
+                                  {(student.enrollments?.[0]?.batch?.name || student.session?.name) && (
                                     <div className="mt-1 flex flex-wrap items-center gap-1">
-                                      {student.course?.name && (
+                                      {student.enrollments?.[0]?.batch?.name && (
                                         <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
-                                          {student.course.name}
+                                          {student.enrollments[0].batch.name}
                                         </Badge>
                                       )}
                                       {student.session?.name && (
@@ -1016,7 +1005,7 @@ export default function FeesGlobalLedgerPage() {
                         Fee Structures Configuration
                       </CardTitle>
                       <CardDescription>
-                        Standardized course fee templates assigned at student admission.
+                        Standardized Session &amp; Batch fee templates assigned at student admission.
                       </CardDescription>
                     </div>
 
@@ -1036,7 +1025,7 @@ export default function FeesGlobalLedgerPage() {
                             {editingStructure ? 'Edit Fee Structure' : 'Create Fee Structure'}
                           </DialogTitle>
                           <DialogDescription>
-                            Configure tuition, hostel, mess, and default installment plans scoped to a course and session.
+                            Configure tuition, hostel, mess, and default installment plans scoped to an academic session and batch.
                           </DialogDescription>
                         </DialogHeader>
                         <Form {...structureForm}>
@@ -1044,39 +1033,32 @@ export default function FeesGlobalLedgerPage() {
                             onSubmit={structureForm.handleSubmit(handleCreateStructure)}
                             className="space-y-4 pt-2"
                           >
-                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                               <FormField
                                 control={structureForm.control}
-                                name="courseId"
+                                name="sessionId"
                                 render={({ field }) => (
                                   <FormItem>
-                                    <FormLabel>Course (Optional)</FormLabel>
+                                    <FormLabel>
+                                      Academic Session <span className="text-destructive">*</span>
+                                    </FormLabel>
                                     <Select
-                                      value={field.value || '__NONE__'}
+                                      value={field.value}
                                       onValueChange={(value) => {
-                                        const normalized = value === '__NONE__' ? '' : value;
-                                        field.onChange(normalized);
+                                        field.onChange(value);
                                         structureForm.setValue('batchId', '');
-                                        const selectedCourse = courses.find((c) => c.id === normalized);
-                                        if (selectedCourse && nameAutoSuggested) {
-                                          structureForm.setValue(
-                                            'name',
-                                            `${selectedCourse.name} Fee Plan`,
-                                            { shouldValidate: true },
-                                          );
-                                        }
                                       }}
                                     >
                                       <FormControl>
                                         <SelectTrigger>
-                                          <SelectValue placeholder="All / Optional" />
+                                          <SelectValue placeholder="Select session" />
                                         </SelectTrigger>
                                       </FormControl>
                                       <SelectContent>
-                                        <SelectItem value="__NONE__">General / All Courses</SelectItem>
-                                        {courses.map((course) => (
-                                          <SelectItem key={course.id} value={course.id}>
-                                            {course.name}
+                                        {sessions.map((s) => (
+                                          <SelectItem key={s.id} value={s.id}>
+                                            <span className="numeric">{s.name}</span>
+                                            {s.isCurrent ? ' (Current)' : ''}
                                           </SelectItem>
                                         ))}
                                       </SelectContent>
@@ -1094,9 +1076,18 @@ export default function FeesGlobalLedgerPage() {
                                     <FormLabel>Batch (Optional)</FormLabel>
                                     <Select
                                       value={field.value || '__NONE__'}
-                                      onValueChange={(value) =>
-                                        field.onChange(value === '__NONE__' ? '' : value)
-                                      }
+                                      onValueChange={(value) => {
+                                        const normalized = value === '__NONE__' ? '' : value;
+                                        field.onChange(normalized);
+                                        const selectedBatch = batches.find((b) => b.id === normalized);
+                                        if (selectedBatch && nameAutoSuggested) {
+                                          structureForm.setValue(
+                                            'name',
+                                            `${selectedBatch.name} Fee Plan`,
+                                            { shouldValidate: true },
+                                          );
+                                        }
+                                      }}
                                     >
                                       <FormControl>
                                         <SelectTrigger>
@@ -1104,38 +1095,10 @@ export default function FeesGlobalLedgerPage() {
                                         </SelectTrigger>
                                       </FormControl>
                                       <SelectContent>
-                                        <SelectItem value="__NONE__">All Batches</SelectItem>
+                                        <SelectItem value="__NONE__">All / General Batches</SelectItem>
                                         {filteredBatchesForModal.map((batch) => (
                                           <SelectItem key={batch.id} value={batch.id}>
                                             {batch.name}
-                                          </SelectItem>
-                                        ))}
-                                      </SelectContent>
-                                    </Select>
-                                    <FormMessage />
-                                  </FormItem>
-                                )}
-                              />
-
-                              <FormField
-                                control={structureForm.control}
-                                name="sessionId"
-                                render={({ field }) => (
-                                  <FormItem>
-                                    <FormLabel>
-                                      Academic Session <span className="text-destructive">*</span>
-                                    </FormLabel>
-                                    <Select value={field.value} onValueChange={field.onChange}>
-                                      <FormControl>
-                                        <SelectTrigger>
-                                          <SelectValue placeholder="Select session" />
-                                        </SelectTrigger>
-                                      </FormControl>
-                                      <SelectContent>
-                                        {sessions.map((s) => (
-                                          <SelectItem key={s.id} value={s.id}>
-                                            <span className="numeric">{s.name}</span>
-                                            {s.isCurrent ? ' (Current)' : ''}
                                           </SelectItem>
                                         ))}
                                       </SelectContent>
@@ -1386,7 +1349,7 @@ export default function FeesGlobalLedgerPage() {
                         <TableHeader>
                           <TableRow>
                             <TableHead>Template Name</TableHead>
-                            <TableHead>Session &amp; Track</TableHead>
+                            <TableHead>Session &amp; Batch</TableHead>
                             <TableHead className="text-right">Tuition + Other</TableHead>
                             <TableHead className="text-right">Hostel &amp; Mess</TableHead>
                             <TableHead className="text-right">Full Plan Total</TableHead>
@@ -1421,11 +1384,8 @@ export default function FeesGlobalLedgerPage() {
                                         Unscoped
                                       </span>
                                     )}
-                                    {struct.course?.name && (
-                                      <Badge variant="outline">{struct.course.name}</Badge>
-                                    )}
                                     {struct.batch?.name && (
-                                      <Badge variant="secondary">{struct.batch.name}</Badge>
+                                      <Badge variant="outline">{struct.batch.name}</Badge>
                                     )}
                                   </div>
                                 </TableCell>

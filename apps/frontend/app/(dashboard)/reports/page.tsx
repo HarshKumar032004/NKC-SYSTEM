@@ -121,7 +121,6 @@ interface AcademicPerformanceResponse {
     totalMarks: number;
     session?: { id: string; name: string; isCurrent?: boolean } | null;
     batch?: { id: string; name: string } | null;
-    course?: { id: string; name: string; code?: string | null } | null;
     enrolledCount: number;
     studentsEvaluated: number;
     passCount: number;
@@ -162,8 +161,8 @@ const EXPORT_STUDIO_ITEMS: Array<{
   {
     type: 'leads',
     title: 'Admissions Leads',
-    description: 'Full CRM pipeline export grouped by lead source, stage, and follow-up state.',
-    columns: 'Lead Name · Phone · Source · Course · Funnel Stage',
+    description: 'Full CRM pipeline export grouped by lead source, target batch, and follow-up state.',
+    columns: 'Lead Name · Phone · Source · Session · Batch · Stage',
     icon: UserPlus,
   },
   {
@@ -1009,11 +1008,6 @@ export default function ReportsDashboard() {
                             <TableRow key={exam.examId}>
                               <TableCell className="font-medium text-foreground">
                                 {exam.name}
-                                {exam.course?.name && (
-                                  <span className="block text-xs font-normal text-muted-foreground">
-                                    {exam.course.name}
-                                  </span>
-                                )}
                               </TableCell>
                               <TableCell>
                                 <div className="flex flex-wrap items-center gap-1.5">

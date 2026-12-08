@@ -23,7 +23,6 @@ import { toast } from 'sonner';
 import { apiClient } from '@/lib/api/client';
 import { formatDecimal } from '@/lib/formatters/decimal';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
-import { useCourses } from '@/lib/hooks/use-courses';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import {
   Breadcrumb,
@@ -157,7 +156,6 @@ const EditStudentFormSchema = CreateStudentSchema.omit({
     },
     z.coerce.number().min(0, 'Discount cannot be negative').max(100, 'Discount cannot exceed 100%'),
   ),
-  courseId: z.string().uuid('Please select a course'),
   sessionId: z.string().uuid('Please select an academic session'),
   guardians: z
     .array(
@@ -208,7 +206,6 @@ export default function EditStudentPage() {
   const queryClient = useQueryClient();
 
   const { allSessions } = useAcademicSessions();
-  const { courses } = useCourses();
 
   const [isLoading, setIsLoading] = useState(true);
   const [studentDisplayName, setStudentDisplayName] = useState('Student');
@@ -256,7 +253,6 @@ export default function EditStudentPage() {
             ? (new Date(student.admissionDate).toISOString().split('T')[0] as unknown as Date)
             : undefined,
           previousSchool: student.previousSchool || '',
-          courseId: student.courseId || student.course?.id || '',
           sessionId: student.sessionId || student.session?.id || '',
           isHosteler: Boolean(student.isHosteler),
           discountPercent: Number.isFinite(parsedDiscount) ? parsedDiscount : 0,
@@ -320,7 +316,6 @@ export default function EditStudentPage() {
         bloodGroup: data.bloodGroup || undefined,
         category: trimToUndefined(data.category),
         nationality: trimToUndefined(data.nationality),
-        courseId: data.courseId,
         sessionId: data.sessionId,
         email: trimToUndefined(data.email),
         phone: trimToUndefined(data.phone),
@@ -600,41 +595,12 @@ export default function EditStudentPage() {
                   <span className="numeric text-xs font-semibold text-primary">02</span>
                   <span>Academic Placement &amp; Photo</span>
                 </CardTitle>
-                <CardDescription>Course, academic session, admission date, address, and photo.</CardDescription>
+                <CardDescription>Academic session, admission date, previous school, address, and photo.</CardDescription>
               </div>
             </div>
           </CardHeader>
           <CardContent className="space-y-5 p-6">
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-              <div className="space-y-2">
-                <Label htmlFor="edit-courseId">
-                  Course <span className="text-destructive">*</span>
-                </Label>
-                <Controller
-                  control={form.control}
-                  name="courseId"
-                  render={({ field }) => (
-                    <Select onValueChange={field.onChange} value={field.value || ''}>
-                      <SelectTrigger id="edit-courseId">
-                        <SelectValue placeholder="Select course" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {courses.map((course) => (
-                          <SelectItem key={course.id} value={course.id}>
-                            {course.name} ({course.code})
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  )}
-                />
-                {form.formState.errors.courseId && (
-                  <p role="alert" className="text-xs font-medium text-destructive">
-                    {form.formState.errors.courseId.message}
-                  </p>
-                )}
-              </div>
-
               <div className="space-y-2">
                 <Label htmlFor="edit-sessionId">
                   Academic Session <span className="text-destructive">*</span>
@@ -663,8 +629,7 @@ export default function EditStudentPage() {
                   </p>
                 )}
               </div>
-            </div>
-            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+
               <div className="space-y-2">
                 <Label htmlFor="admissionDate">Admission Date</Label>
                 <Input type="date" id="admissionDate" {...form.register('admissionDate')} />
@@ -674,6 +639,8 @@ export default function EditStudentPage() {
                   </p>
                 )}
               </div>
+            </div>
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="previousSchool">Previous School (if any)</Label>
                 <Input id="previousSchool" {...form.register('previousSchool')} />
