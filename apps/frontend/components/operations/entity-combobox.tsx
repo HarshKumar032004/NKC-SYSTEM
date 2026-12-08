@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Check, ChevronsUpDown, Loader2 } from 'lucide-react';
 import { apiClient } from '@/lib/api/client';
+import { useBatches } from '@/lib/hooks/use-batches';
 import { useAuthStore } from '@/store/auth-store';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -188,17 +189,7 @@ export function BatchSearchCombobox({
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const [open, setOpen] = useState(false);
 
-  const { data: batches = [], isFetching } = useQuery<BatchOption[]>({
-    queryKey: ['batch-selector', activeBranchId],
-    queryFn: async () =>
-      (
-        await apiClient.get<BatchOption[]>('/operations/batches', {
-          params: { branchId: activeBranchId },
-        })
-      ).data,
-    enabled: !!activeBranchId,
-    staleTime: 5 * 60 * 1000,
-  });
+  const { batches, isFetching } = useBatches<BatchOption>();
 
   const selectedBatch = batches.find((b) => b.id === value);
 

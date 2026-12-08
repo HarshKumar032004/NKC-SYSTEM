@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Controller, useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -29,6 +29,7 @@ import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { previewFeePlanClient } from '@/lib/formatters/fee-calculator';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
+import { useBatches } from '@/lib/hooks/use-batches';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import {
@@ -221,9 +222,20 @@ function NewStudentPageContent() {
   const effectiveBranchId = activeBranchId || user?.branchId || '';
 
   const { activeSessions, currentSession } = useAcademicSessions({ activeOnly: true });
+  const { batches } = useBatches<BatchItem>();
 
-  const [batches, setBatches] = useState<BatchItem[]>([]);
-  const [feeStructures, setFeeStructures] = useState<FeeStructureItem[]>([]);
+  const { data: feeStructures = [] } = useQuery<FeeStructureItem[]>({
+    queryKey: ['fees-structures', effectiveBranchId, 'ALL'],
+    queryFn: async () => {
+      const res = await apiClient.get<FeeStructureItem[]>('/fees/structures', {
+        params: { branchId: effectiveBranchId },
+      });
+      return Array.isArray(res.data) ? res.data : [];
+    },
+    enabled: Boolean(effectiveBranchId),
+    staleTime: 2 * 60 * 1000,
+  });
+
   const [documents, setDocuments] = useState<{ file: File; name: string }[]>([]);
   const [currentDocType, setCurrentDocType] = useState('Aadhar Card');
   const [photoFile, setPhotoFile] = useState<File | null>(null);
@@ -279,14 +291,6 @@ function NewStudentPageContent() {
   useEffect(() => {
     if (effectiveBranchId) {
       form.setValue('branchId', effectiveBranchId);
-      apiClient
-        .get<BatchItem[]>('/operations/batches', { params: { branchId: effectiveBranchId } })
-        .then((res) => setBatches(Array.isArray(res.data) ? res.data : []))
-        .catch(console.error);
-      apiClient
-        .get<FeeStructureItem[]>('/fees/structures', { params: { branchId: effectiveBranchId } })
-        .then((res) => setFeeStructures(Array.isArray(res.data) ? res.data : []))
-        .catch(console.error);
     }
   }, [effectiveBranchId, form]);
 

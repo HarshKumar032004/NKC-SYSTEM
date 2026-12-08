@@ -1,7 +1,6 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -14,44 +13,33 @@ import {
   Plus,
   Receipt,
   Search,
-  Wrench,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   EXPENSE_CATEGORIES,
   EXPENSE_CATEGORY_LABELS,
-  EXPENSE_PAYMENT_MODES,
   EXPENSE_PAYMENT_MODE_LABELS,
   EXPENSE_PAYMENT_STATUSES,
-  MAINTENANCE_PRIORITIES,
   MAINTENANCE_WORK_STATUSES,
-  type ExpenseCategory,
-  type ExpensePaymentMode,
   type ExpensePaymentStatus,
   type MaintenancePriority,
-  type MaintenanceWorkStatus,
 } from '@nkc/shared-types';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+import {
+  MaintenanceExpenseDialog,
+  type MaintenanceExpenseRecord,
+} from './components/maintenance-expense-dialog';
+import { MaintenancePaymentDialog } from './components/maintenance-payment-dialog';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
 import {
   Select,
@@ -69,41 +57,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Textarea } from '@/components/ui/textarea';
 
-interface MaintenanceRoomSummary {
-  id: string;
-  name: string;
-  roomType?: string;
-  floor?: string | null;
-  building?: string | null;
-  capacity?: number;
-}
-
-interface MaintenanceExpense {
-  id: string;
-  title: string;
-  category: ExpenseCategory;
-  priority: MaintenancePriority;
-  workStatus: MaintenanceWorkStatus;
-  paymentStatus: ExpensePaymentStatus;
-  amount: number;
-  paidAmount: number;
-  paymentMode: ExpensePaymentMode | null;
-  paymentReference?: string | null;
-  expenseDate: string;
-  paidDate?: string | null;
-  vendorName?: string | null;
-  vendorPhone?: string | null;
-  invoiceNumber?: string | null;
-  explanation?: string | null;
-  notes?: string | null;
-  roomId?: string | null;
-  room?: MaintenanceRoomSummary | null;
-  status: 'PENDING' | 'RESOLVED' | string;
-  createdAt: string;
-  resolvedAt?: string | null;
-}
+type MaintenanceExpense = MaintenanceExpenseRecord;
 
 interface MaintenanceSummaryResponse {
   totalThisMonth: number;
@@ -112,26 +67,6 @@ interface MaintenanceSummaryResponse {
   pendingBillsCount: number;
   openRepairsCount: number;
   totalCount: number;
-}
-
-interface ExpenseFormState {
-  title: string;
-  category: ExpenseCategory;
-  priority: MaintenancePriority;
-  workStatus: MaintenanceWorkStatus;
-  paymentStatus: ExpensePaymentStatus;
-  amountRupees: string;
-  paidAmountRupees: string;
-  paymentMode: ExpensePaymentMode;
-  paymentReference: string;
-  expenseDate: string;
-  paidDate: string;
-  vendorName: string;
-  vendorPhone: string;
-  invoiceNumber: string;
-  roomId: string;
-  explanation: string;
-  notes: string;
 }
 
 const CATEGORY_LABELS = new Map<string, string>(Object.entries(EXPENSE_CATEGORY_LABELS));
@@ -156,51 +91,6 @@ const PAY_STATUS_LABELS = new Map<string, string>([
   ['PARTIAL', 'Partial'],
   ['PAID', 'Paid'],
 ]);
-
-function makeDefaultExpenseForm(): ExpenseFormState {
-  const today = new Date().toISOString().slice(0, 10);
-  return {
-    title: '',
-    category: 'ELECTRICAL',
-    priority: 'MEDIUM',
-    workStatus: 'COMPLETED',
-    paymentStatus: 'PAID',
-    amountRupees: '',
-    paidAmountRupees: '',
-    paymentMode: 'CASH',
-    paymentReference: '',
-    expenseDate: today,
-    paidDate: today,
-    vendorName: '',
-    vendorPhone: '',
-    invoiceNumber: '',
-    roomId: 'NONE',
-    explanation: '',
-    notes: '',
-  };
-}
-
-function expenseToForm(exp: MaintenanceExpense): ExpenseFormState {
-  return {
-    title: exp.title,
-    category: exp.category,
-    priority: exp.priority ?? 'MEDIUM',
-    workStatus: exp.workStatus ?? 'COMPLETED',
-    paymentStatus: exp.paymentStatus ?? 'PAID',
-    amountRupees: (exp.amount / 100).toString(),
-    paidAmountRupees: exp.paidAmount > 0 ? (exp.paidAmount / 100).toString() : '',
-    paymentMode: exp.paymentMode ?? 'CASH',
-    paymentReference: exp.paymentReference ?? '',
-    expenseDate: (exp.expenseDate || exp.createdAt).slice(0, 10),
-    paidDate: exp.paidDate ? exp.paidDate.slice(0, 10) : new Date().toISOString().slice(0, 10),
-    vendorName: exp.vendorName ?? '',
-    vendorPhone: exp.vendorPhone ?? '',
-    invoiceNumber: exp.invoiceNumber ?? '',
-    roomId: exp.roomId ?? 'NONE',
-    explanation: exp.explanation ?? '',
-    notes: exp.notes ?? '',
-  };
-}
 
 function getPriorityVariant(priority: MaintenancePriority): 'secondary' | 'info' | 'warning' | 'destructive' {
   switch (priority) {
@@ -227,7 +117,6 @@ function getPaymentVariant(status: ExpensePaymentStatus): 'success' | 'warning' 
 }
 
 export default function MaintenanceExpensesPage() {
-  const router = useRouter();
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const queryClient = useQueryClient();
 
@@ -237,17 +126,8 @@ export default function MaintenanceExpensesPage() {
   const [categoryFilter, setCategoryFilter] = useState('ALL');
 
   const [formDialogOpen, setFormDialogOpen] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [formState, setFormState] = useState<ExpenseFormState>(() => makeDefaultExpenseForm());
-
+  const [editingExpense, setEditingExpense] = useState<MaintenanceExpense | null>(null);
   const [payingExpense, setPayingExpense] = useState<MaintenanceExpense | null>(null);
-  const [payStatusInput, setPayStatusInput] = useState<ExpensePaymentStatus>('PAID');
-  const [payAmountInput, setPayAmountInput] = useState('');
-  const [payModeInput, setPayModeInput] = useState<ExpensePaymentMode>('UPI');
-  const [payRefInput, setPayRefInput] = useState('');
-  const [payDateInput, setPayDateInput] = useState(new Date().toISOString().slice(0, 10));
-  const [payNotesInput, setPayNotesInput] = useState('');
-
   const [resolvingId, setResolvingId] = useState<string | null>(null);
 
   const {
@@ -279,101 +159,13 @@ export default function MaintenanceExpensesPage() {
     enabled: Boolean(activeBranchId),
   });
 
-  const { data: rooms = [] } = useQuery<MaintenanceRoomSummary[]>({
-    queryKey: ['rooms', activeBranchId],
-    queryFn: async () => (await apiClient.get<MaintenanceRoomSummary[]>('/operations/rooms')).data,
-    enabled: Boolean(activeBranchId),
-    staleTime: 5 * 60 * 1000,
-  });
-
   const invalidateAllMaintenanceAndDashboard = () => {
     queryClient.invalidateQueries({ queryKey: ['maintenance-expenses'] });
     queryClient.invalidateQueries({ queryKey: ['maintenance-summary'] });
     queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+    queryClient.invalidateQueries({ queryKey: ['dashboard-kpis'] });
     queryClient.invalidateQueries({ queryKey: ['reports'] });
-    router.refresh();
   };
-
-  const saveExpenseMutation = useMutation({
-    mutationFn: async () => {
-      const totalRupees = Number.parseFloat(formState.amountRupees);
-      const totalPaise = Math.round(totalRupees * 100);
-      const paidPaise =
-        formState.paymentStatus === 'PARTIAL'
-          ? Math.round((Number.parseFloat(formState.paidAmountRupees) || 0) * 100)
-          : formState.paymentStatus === 'PAID'
-            ? totalPaise
-            : 0;
-
-      const payload = {
-        title: formState.title.trim(),
-        category: formState.category,
-        priority: formState.priority,
-        workStatus: formState.workStatus,
-        paymentStatus: formState.paymentStatus,
-        amount: totalPaise,
-        ...(formState.paymentStatus === 'PARTIAL' ? { paidAmount: paidPaise } : {}),
-        ...(formState.paymentStatus !== 'UNPAID' ? { paymentMode: formState.paymentMode } : {}),
-        paymentReference: formState.paymentReference.trim() || undefined,
-        expenseDate: formState.expenseDate || undefined,
-        paidDate:
-          formState.paymentStatus !== 'UNPAID' && formState.paidDate ? formState.paidDate : undefined,
-        vendorName: formState.vendorName.trim() || undefined,
-        vendorPhone: formState.vendorPhone.trim() || undefined,
-        invoiceNumber: formState.invoiceNumber.trim() || undefined,
-        roomId: formState.roomId !== 'NONE' ? formState.roomId : undefined,
-        explanation: formState.explanation.trim() || undefined,
-        notes: formState.notes.trim() || undefined,
-      };
-
-      if (editingId) {
-        await apiClient.patch(`/maintenance/${editingId}`, payload);
-      } else {
-        await apiClient.post('/maintenance', payload);
-      }
-    },
-    onSuccess: () => {
-      invalidateAllMaintenanceAndDashboard();
-      setFormDialogOpen(false);
-      setEditingId(null);
-      setFormState(makeDefaultExpenseForm());
-      toast.success(
-        editingId
-          ? 'Maintenance expense updated & synced to dashboard.'
-          : 'Maintenance expense logged & synced to dashboard.',
-      );
-    },
-    onError: (err: unknown) => {
-      toast.error(getApiErrorMessage(err, 'Failed to save maintenance expense.'));
-    },
-  });
-
-  const recordPaymentMutation = useMutation({
-    mutationFn: async () => {
-      if (!payingExpense) return;
-      const paidPaise =
-        payStatusInput === 'PARTIAL'
-          ? Math.round((Number.parseFloat(payAmountInput) || 0) * 100)
-          : payingExpense.amount;
-
-      await apiClient.post(`/maintenance/${payingExpense.id}/mark-paid`, {
-        paymentStatus: payStatusInput,
-        paidAmount: paidPaise,
-        paymentMode: payModeInput,
-        paymentReference: payRefInput.trim() || undefined,
-        paidDate: payDateInput || undefined,
-        notes: payNotesInput.trim() || undefined,
-      });
-    },
-    onSuccess: () => {
-      invalidateAllMaintenanceAndDashboard();
-      setPayingExpense(null);
-      toast.success('Expense payment recorded and dashboard cashflow updated.');
-    },
-    onError: (err: unknown) => {
-      toast.error(getApiErrorMessage(err, 'Failed to record payment.'));
-    },
-  });
 
   const resolveExpenseMutation = useMutation({
     mutationFn: async (id: string) => {
@@ -392,59 +184,17 @@ export default function MaintenanceExpensesPage() {
   });
 
   const openCreateModal = () => {
-    setEditingId(null);
-    setFormState(makeDefaultExpenseForm());
+    setEditingExpense(null);
     setFormDialogOpen(true);
   };
 
   const openEditModal = (exp: MaintenanceExpense) => {
-    setEditingId(exp.id);
-    setFormState(expenseToForm(exp));
+    setEditingExpense(exp);
     setFormDialogOpen(true);
   };
 
   const openPaymentModal = (exp: MaintenanceExpense) => {
     setPayingExpense(exp);
-    setPayStatusInput('PAID');
-    setPayAmountInput((Math.max(0, exp.amount - exp.paidAmount) / 100).toString());
-    setPayModeInput(exp.paymentMode ?? 'UPI');
-    setPayRefInput(exp.paymentReference ?? '');
-    setPayDateInput(new Date().toISOString().slice(0, 10));
-    setPayNotesInput(exp.notes ?? '');
-  };
-
-  const handleSaveExpenseSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (formState.title.trim().length < 2) {
-      toast.error('Please enter a descriptive expense or repair title.');
-      return;
-    }
-    const totalRupees = Number.parseFloat(formState.amountRupees);
-    if (!Number.isFinite(totalRupees) || totalRupees <= 0) {
-      toast.error('Total bill amount must be greater than ₹0.');
-      return;
-    }
-    if (formState.paymentStatus === 'PARTIAL') {
-      const paidRupees = Number.parseFloat(formState.paidAmountRupees);
-      if (!Number.isFinite(paidRupees) || paidRupees <= 0 || paidRupees >= totalRupees) {
-        toast.error('Partial paid amount must be greater than ₹0 and less than total bill.');
-        return;
-      }
-    }
-    saveExpenseMutation.mutate();
-  };
-
-  const handlePaymentSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!payingExpense) return;
-    if (payStatusInput === 'PARTIAL') {
-      const paidPaise = Math.round((Number.parseFloat(payAmountInput) || 0) * 100);
-      if (paidPaise <= 0 || paidPaise >= payingExpense.amount) {
-        toast.error('Partial amount paid must be greater than ₹0 and less than total bill.');
-        return;
-      }
-    }
-    recordPaymentMutation.mutate();
   };
 
   const kpis = useMemo(
@@ -823,400 +573,21 @@ export default function MaintenanceExpensesPage() {
         </>
       )}
 
-      {/* Create / Edit Expense Dialog */}
-      <Dialog open={formDialogOpen} onOpenChange={setFormDialogOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Wrench className="h-4 w-4 text-primary" aria-hidden="true" />
-              {editingId ? 'Edit Maintenance Expense' : 'Log Maintenance / Operating Expense'}
-            </DialogTitle>
-            <DialogDescription>
-              Track vendor invoices, repair tickets, room location, and paid vs pending settlement status.
-            </DialogDescription>
-          </DialogHeader>
-
-          <form onSubmit={handleSaveExpenseSubmit} className="space-y-4 pt-1">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label htmlFor="exp-title">
-                  Title / Description <span className="text-destructive">*</span>
-                </Label>
-                <Input
-                  id="exp-title"
-                  required
-                  value={formState.title}
-                  onChange={(e) => setFormState({ ...formState, title: e.target.value })}
-                  placeholder="e.g. Room 204 Split AC Gas Refill or Electricity Bill"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="exp-category">Category *</Label>
-                <Select
-                  value={formState.category}
-                  onValueChange={(v) => setFormState({ ...formState, category: v as ExpenseCategory })}
-                >
-                  <SelectTrigger id="exp-category">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {EXPENSE_CATEGORIES.map((cat) => (
-                      <SelectItem key={cat} value={cat}>
-                        {CATEGORY_LABELS.get(cat) ?? cat}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="exp-date">Expense / Bill Date *</Label>
-                <Input
-                  id="exp-date"
-                  type="date"
-                  value={formState.expenseDate}
-                  onChange={(e) => setFormState({ ...formState, expenseDate: e.target.value })}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="exp-priority">Priority</Label>
-                <Select
-                  value={formState.priority}
-                  onValueChange={(v) =>
-                    setFormState({ ...formState, priority: v as MaintenancePriority })
-                  }
-                >
-                  <SelectTrigger id="exp-priority">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {MAINTENANCE_PRIORITIES.map((p) => (
-                      <SelectItem key={p} value={p}>
-                        {PRIORITY_LABELS.get(p) ?? p}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="exp-work-status">Work Status</Label>
-                <Select
-                  value={formState.workStatus}
-                  onValueChange={(v) =>
-                    setFormState({ ...formState, workStatus: v as MaintenanceWorkStatus })
-                  }
-                >
-                  <SelectTrigger id="exp-work-status">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {MAINTENANCE_WORK_STATUSES.map((ws) => (
-                      <SelectItem key={ws} value={ws}>
-                        {WORK_STATUS_LABELS.get(ws) ?? ws}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className="grid gap-4 rounded-xl border border-border bg-muted/30 p-3.5 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="exp-amount">Total Bill Amount (₹) *</Label>
-                <NumericInput
-                  id="exp-amount"
-                  allowDecimal
-                  maxDecimals={2}
-                  value={formState.amountRupees}
-                  onValueChange={(val) => setFormState({ ...formState, amountRupees: val })}
-                  placeholder="e.g. 4500"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="exp-pay-status">Payment Status *</Label>
-                <Select
-                  value={formState.paymentStatus}
-                  onValueChange={(v) =>
-                    setFormState({ ...formState, paymentStatus: v as ExpensePaymentStatus })
-                  }
-                >
-                  <SelectTrigger id="exp-pay-status">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {EXPENSE_PAYMENT_STATUSES.map((ps) => (
-                      <SelectItem key={ps} value={ps}>
-                        {PAY_STATUS_LABELS.get(ps) ?? ps}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              {formState.paymentStatus === 'PARTIAL' ? (
-                <div className="space-y-1.5">
-                  <Label htmlFor="exp-paid-amount">Paid Advance Amount (₹) *</Label>
-                  <NumericInput
-                    id="exp-paid-amount"
-                    allowDecimal
-                    maxDecimals={2}
-                    value={formState.paidAmountRupees}
-                    onValueChange={(val) => setFormState({ ...formState, paidAmountRupees: val })}
-                    placeholder="e.g. 2000"
-                  />
-                </div>
-              ) : null}
-
-              {formState.paymentStatus !== 'UNPAID' ? (
-                <>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="exp-pay-mode">Payment Mode *</Label>
-                    <Select
-                      value={formState.paymentMode}
-                      onValueChange={(v) =>
-                        setFormState({ ...formState, paymentMode: v as ExpensePaymentMode })
-                      }
-                    >
-                      <SelectTrigger id="exp-pay-mode">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {EXPENSE_PAYMENT_MODES.map((m) => (
-                          <SelectItem key={m} value={m}>
-                            {MODE_LABELS.get(m) ?? m}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="exp-paid-date">Payment Date</Label>
-                    <Input
-                      id="exp-paid-date"
-                      type="date"
-                      value={formState.paidDate}
-                      onChange={(e) => setFormState({ ...formState, paidDate: e.target.value })}
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="exp-pay-ref">UTR / Cheque / Ref No.</Label>
-                    <Input
-                      id="exp-pay-ref"
-                      value={formState.paymentReference}
-                      onChange={(e) =>
-                        setFormState({ ...formState, paymentReference: e.target.value })
-                      }
-                      placeholder="Optional reference number"
-                    />
-                  </div>
-                </>
-              ) : null}
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="exp-vendor">Vendor / Technician</Label>
-                <Input
-                  id="exp-vendor"
-                  value={formState.vendorName}
-                  onChange={(e) => setFormState({ ...formState, vendorName: e.target.value })}
-                  placeholder="Vendor or shop name"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="exp-vendor-phone">Vendor Phone</Label>
-                <Input
-                  id="exp-vendor-phone"
-                  value={formState.vendorPhone}
-                  onChange={(e) => setFormState({ ...formState, vendorPhone: e.target.value })}
-                  placeholder="Contact number"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="exp-invoice">Bill / Invoice No.</Label>
-                <Input
-                  id="exp-invoice"
-                  value={formState.invoiceNumber}
-                  onChange={(e) => setFormState({ ...formState, invoiceNumber: e.target.value })}
-                  placeholder="INV-2026-01"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="exp-room">Room / Campus Location (Optional)</Label>
-              <Select
-                value={formState.roomId}
-                onValueChange={(v) => setFormState({ ...formState, roomId: v })}
-              >
-                <SelectTrigger id="exp-room">
-                  <SelectValue placeholder="Branch-wide / General" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="NONE">Branch-wide / No specific room</SelectItem>
-                  {rooms.map((r) => (
-                    <SelectItem key={r.id} value={r.id}>
-                      {r.name}
-                      {r.floor ? ` · ${r.floor}` : ''}
-                      {r.building ? `, ${r.building}` : ''}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="exp-notes">Scope &amp; Remarks</Label>
-              <Textarea
-                id="exp-notes"
-                rows={2}
-                value={formState.explanation}
-                onChange={(e) => setFormState({ ...formState, explanation: e.target.value })}
-                placeholder="Work details, warranty remarks, or bill notes..."
-              />
-            </div>
-
-            <DialogFooter className="border-t border-border pt-4">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setFormDialogOpen(false)}
-                disabled={saveExpenseMutation.isPending}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" isLoading={saveExpenseMutation.isPending}>
-                {editingId ? 'Save Changes' : 'Log Expense'}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Record Payment Modal */}
-      <Dialog
-        open={!!payingExpense}
-        onOpenChange={(open) => {
-          if (!open && !recordPaymentMutation.isPending) setPayingExpense(null);
+      <MaintenanceExpenseDialog
+        isOpen={formDialogOpen}
+        onClose={() => {
+          setFormDialogOpen(false);
+          setEditingExpense(null);
         }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Banknote className="h-4 w-4 text-primary" />
-              Record Expense Payment
-            </DialogTitle>
-            <DialogDescription>
-              {payingExpense?.title} · Total Bill:{' '}
-              {payingExpense ? formatCurrencyFromPaise(payingExpense.amount) : '₹0'}
-            </DialogDescription>
-          </DialogHeader>
+        editingExpense={editingExpense}
+        onSuccessInvalidate={invalidateAllMaintenanceAndDashboard}
+      />
 
-          {payingExpense ? (
-            <form onSubmit={handlePaymentSubmit} className="space-y-4 pt-1">
-              <div className="space-y-1.5">
-                <Label htmlFor="modal-pay-status">Settlement Type</Label>
-                <Select
-                  value={payStatusInput}
-                  onValueChange={(v) => setPayStatusInput(v as ExpensePaymentStatus)}
-                >
-                  <SelectTrigger id="modal-pay-status">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="PAID">Mark Fully Paid</SelectItem>
-                    <SelectItem value="PARTIAL">Record Partial Payment</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              {payStatusInput === 'PARTIAL' ? (
-                <div className="space-y-1.5">
-                  <Label htmlFor="modal-pay-amt">Cumulative Paid Amount (₹) *</Label>
-                  <NumericInput
-                    id="modal-pay-amt"
-                    allowDecimal
-                    maxDecimals={2}
-                    value={payAmountInput}
-                    onValueChange={setPayAmountInput}
-                  />
-                </div>
-              ) : null}
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="modal-pay-mode">Payment Mode *</Label>
-                  <Select
-                    value={payModeInput}
-                    onValueChange={(v) => setPayModeInput(v as ExpensePaymentMode)}
-                  >
-                    <SelectTrigger id="modal-pay-mode">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {EXPENSE_PAYMENT_MODES.map((m) => (
-                        <SelectItem key={m} value={m}>
-                          {MODE_LABELS.get(m) ?? m}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="modal-pay-date">Payment Date</Label>
-                  <Input
-                    id="modal-pay-date"
-                    type="date"
-                    value={payDateInput}
-                    onChange={(e) => setPayDateInput(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="modal-pay-ref">UTR / Transaction Reference</Label>
-                <Input
-                  id="modal-pay-ref"
-                  value={payRefInput}
-                  onChange={(e) => setPayRefInput(e.target.value)}
-                  placeholder="Optional reference number"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="modal-pay-notes">Payment Notes</Label>
-                <Input
-                  id="modal-pay-notes"
-                  value={payNotesInput}
-                  onChange={(e) => setPayNotesInput(e.target.value)}
-                  placeholder="Optional payment note"
-                />
-              </div>
-
-              <DialogFooter className="border-t border-border pt-4">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setPayingExpense(null)}
-                  disabled={recordPaymentMutation.isPending}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" isLoading={recordPaymentMutation.isPending}>
-                  Confirm Payment
-                </Button>
-              </DialogFooter>
-            </form>
-          ) : null}
-        </DialogContent>
-      </Dialog>
+      <MaintenancePaymentDialog
+        expense={payingExpense}
+        onClose={() => setPayingExpense(null)}
+        onSuccessInvalidate={invalidateAllMaintenanceAndDashboard}
+      />
     </div>
   );
 }

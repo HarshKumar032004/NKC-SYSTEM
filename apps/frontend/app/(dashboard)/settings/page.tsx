@@ -89,6 +89,7 @@ export default function SettingsPage() {
   const isBranchAdmin = user?.role === 'BRANCH_ADMIN';
   const canEditInstitute = isSuperAdmin || isBranchAdmin;
   const canViewAuditLogs = isSuperAdmin || isBranchAdmin;
+  const [activeTab, setActiveTab] = useState(() => (canEditInstitute ? 'institute' : 'account'));
 
   // SuperAdmin MFA State
   const [mfaSetupData, setMfaSetupData] = useState<MfaSetupResponse | null>(null);
@@ -126,7 +127,7 @@ export default function SettingsPage() {
   } = useQuery<MfaStatusResponse>({
     queryKey: ['auth-mfa-status', user?.id],
     queryFn: async () => (await apiClient.get<MfaStatusResponse>('/auth/mfa/status')).data,
-    enabled: isSuperAdmin,
+    enabled: isSuperAdmin && activeTab === 'account',
   });
 
   const setupMfaMutation = useMutation({
@@ -323,7 +324,7 @@ export default function SettingsPage() {
         )}
       </PageHeader>
 
-      <Tabs defaultValue={canEditInstitute ? 'institute' : 'account'} className="space-y-6">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
         <TabsList className="flex h-auto flex-wrap justify-start gap-1">
           <TabsTrigger value="institute">Institute Profile &amp; Operations</TabsTrigger>
           <TabsTrigger value="account">Account &amp; Security</TabsTrigger>

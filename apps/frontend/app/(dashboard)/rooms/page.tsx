@@ -1,9 +1,8 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { ROOM_FACILITY_PRESETS, ROOM_TYPES } from '@nkc/shared-types';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { ROOM_TYPES } from '@nkc/shared-types';
 import {
   Archive,
   Building2,
@@ -18,13 +17,13 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
-import { z } from 'zod';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
-import { useAuthStore } from '@/store/auth-store';
+import { useRooms } from '@/lib/hooks/use-rooms';
+import { cn } from '@/lib/utils';
+import { RoomFormDialog, type RoomTypeValue } from './components/room-form-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
@@ -44,16 +43,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { EmptyState } from '@/components/ui/empty-state';
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
-import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
 import {
   Select,
@@ -63,11 +53,6 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { KpiCardSkeleton, Skeleton } from '@/components/ui/skeleton';
-import { Switch } from '@/components/ui/switch';
-import { Textarea } from '@/components/ui/textarea';
-import { cn } from '@/lib/utils';
-
-type RoomTypeValue = (typeof ROOM_TYPES)[number];
 
 interface RoomRecord {
   id: string;
@@ -85,26 +70,6 @@ interface RoomRecord {
     maintenanceExpenses?: number;
   };
 }
-
-const roomSchema = z.object({
-  name: z.string().trim().min(1, 'Room name is required').max(100),
-  capacity: z.preprocess(
-    (v) => (v === '' || v === null || v === undefined ? undefined : v),
-    z.coerce
-      .number({ message: 'Seating capacity is required' })
-      .int('Seating capacity must be a whole number')
-      .min(1, 'Capacity must be greater than 0'),
-  ),
-  roomType: z.enum(ROOM_TYPES),
-  floor: z.string().trim().max(50).optional(),
-  building: z.string().trim().max(100).optional(),
-  facilities: z.array(z.string().trim()).default([]),
-  description: z.string().trim().max(1000).optional(),
-  isActive: z.boolean().default(true),
-});
-
-type RoomFormInput = z.input<typeof roomSchema>;
-type RoomFormValues = z.infer<typeof roomSchema>;
 
 function getRoomTypeMeta(roomType?: string): {
   label: string;
@@ -131,164 +96,22 @@ function getRoomTypeMeta(roomType?: string): {
   }
 }
 
-function FacilitiesField({
-  value,
-  onChange,
-}: {
-  value: string[];
-  onChange: (next: string[]) => void;
-}) {
-  const [customTag, setCustomTag] = useState('');
-
-  const togglePreset = (preset: string) => {
-    const exists = value.some((item) => item.toLowerCase() === preset.toLowerCase());
-    if (exists) {
-      onChange(value.filter((item) => item.toLowerCase() !== preset.toLowerCase()));
-    } else {
-      onChange([...value, preset]);
-    }
-  };
-
-  const addCustomTag = () => {
-    const cleaned = customTag.trim();
-    if (!cleaned) return;
-    if (!value.some((item) => item.toLowerCase() === cleaned.toLowerCase())) {
-      onChange([...value, cleaned]);
-    }
-    setCustomTag('');
-  };
-
-  return (
-    <div className="space-y-2.5">
-      <div className="flex flex-wrap gap-1.5">
-        {ROOM_FACILITY_PRESETS.map((preset) => {
-          const active = value.some((item) => item.toLowerCase() === preset.toLowerCase());
-          return (
-            <button
-              key={preset}
-              type="button"
-              onClick={() => togglePreset(preset)}
-              className={cn(
-                'rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
-                active
-                  ? 'border-primary bg-primary text-primary-foreground'
-                  : 'border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground',
-              )}
-            >
-              {preset}
-            </button>
-          );
-        })}
-        {value
-          .filter(
-            (item) =>
-              !ROOM_FACILITY_PRESETS.some(
-                (preset) => preset.toLowerCase() === item.toLowerCase(),
-              ),
-          )
-          .map((custom) => (
-            <Badge key={custom} variant="secondary" className="gap-1">
-              {custom}
-              <button
-                type="button"
-                aria-label={`Remove facility ${custom}`}
-                onClick={() => onChange(value.filter((v) => v !== custom))}
-                className="ml-0.5 rounded hover:text-destructive"
-              >
-                <X className="h-3 w-3" aria-hidden="true" />
-              </button>
-            </Badge>
-          ))}
-      </div>
-      <div className="flex items-center gap-2">
-        <Input
-          placeholder="Add custom amenity (e.g. Podium, UPS)..."
-          value={customTag}
-          onChange={(e) => setCustomTag(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              addCustomTag();
-            }
-          }}
-        />
-        <Button type="button" variant="outline" size="sm" onClick={addCustomTag}>
-          Add
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 export default function RoomsPage() {
-  const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const queryClient = useQueryClient();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [isEditOpen, setIsEditOpen] = useState(false);
+  const [isFormOpen, setIsFormOpen] = useState(false);
+  const [editingRoom, setEditingRoom] = useState<RoomRecord | null>(null);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [selectedRoom, setSelectedRoom] = useState<RoomRecord | null>(null);
 
-  const {
-    data: rooms = [],
-    isLoading,
-    isError,
-    refetch,
-  } = useQuery<RoomRecord[]>({
-    queryKey: ['rooms', activeBranchId],
-    queryFn: async () => {
-      const res = await apiClient.get<RoomRecord[]>('/operations/rooms');
-      return res.data;
-    },
-    enabled: !!activeBranchId,
-    staleTime: 5 * 60 * 1000,
-    placeholderData: keepPreviousData,
-  });
+  const { rooms, isLoading, isError, refetch } = useRooms<RoomRecord>();
 
   const invalidateRoomConsumers = () => {
     queryClient.invalidateQueries({ queryKey: ['rooms'] });
-    queryClient.invalidateQueries({ queryKey: ['timetable-filter-rooms'] });
     queryClient.invalidateQueries({ queryKey: ['timetable-sessions'] });
   };
-
-  const createMutation = useMutation({
-    mutationFn: (data: RoomFormValues) =>
-      apiClient.post('/operations/rooms', {
-        ...data,
-        floor: data.floor?.trim() || undefined,
-        building: data.building?.trim() || undefined,
-        description: data.description?.trim() || undefined,
-      }),
-    onSuccess: () => {
-      invalidateRoomConsumers();
-      setIsCreateOpen(false);
-      createForm.reset();
-      toast.success('Room registered.');
-    },
-    onError: (error: unknown) => {
-      toast.error(getApiErrorMessage(error, 'Failed to create room.'));
-    },
-  });
-
-  const updateMutation = useMutation({
-    mutationFn: (data: { id: string; payload: RoomFormValues }) =>
-      apiClient.put(`/operations/rooms/${data.id}`, {
-        ...data.payload,
-        floor: data.payload.floor?.trim() ?? '',
-        building: data.payload.building?.trim() ?? '',
-        description: data.payload.description?.trim() ?? '',
-      }),
-    onSuccess: () => {
-      invalidateRoomConsumers();
-      setIsEditOpen(false);
-      toast.success('Room updated.');
-    },
-    onError: (error: unknown) => {
-      toast.error(getApiErrorMessage(error, 'Failed to update room.'));
-    },
-  });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => apiClient.delete(`/operations/rooms/${id}`),
@@ -299,34 +122,6 @@ export default function RoomsPage() {
     },
     onError: (error: unknown) => {
       toast.error(getApiErrorMessage(error, 'Failed to archive room.'));
-    },
-  });
-
-  const createForm = useForm<RoomFormInput, unknown, RoomFormValues>({
-    resolver: zodResolver(roomSchema),
-    defaultValues: {
-      name: '',
-      capacity: 30,
-      roomType: 'CLASSROOM',
-      floor: '',
-      building: '',
-      facilities: [],
-      description: '',
-      isActive: true,
-    },
-  });
-
-  const editForm = useForm<RoomFormInput, unknown, RoomFormValues>({
-    resolver: zodResolver(roomSchema),
-    defaultValues: {
-      name: '',
-      capacity: 30,
-      roomType: 'CLASSROOM',
-      floor: '',
-      building: '',
-      facilities: [],
-      description: '',
-      isActive: true,
     },
   });
 
@@ -364,19 +159,14 @@ export default function RoomsPage() {
     });
   }, [rooms, searchQuery, typeFilter]);
 
+  const openCreateModal = () => {
+    setEditingRoom(null);
+    setIsFormOpen(true);
+  };
+
   const handleEditClick = (room: RoomRecord) => {
-    setSelectedRoom(room);
-    editForm.reset({
-      name: room.name,
-      capacity: room.capacity,
-      roomType: room.roomType ?? 'CLASSROOM',
-      floor: room.floor ?? '',
-      building: room.building ?? '',
-      facilities: room.facilities ?? [],
-      description: room.description ?? '',
-      isActive: room.isActive !== false,
-    });
-    setIsEditOpen(true);
+    setEditingRoom(room);
+    setIsFormOpen(true);
   };
 
   const handleDeleteClick = (room: RoomRecord) => {
@@ -394,7 +184,7 @@ export default function RoomsPage() {
         actions={[
           {
             label: 'Add Room',
-            onClick: () => setIsCreateOpen(true),
+            onClick: openCreateModal,
             icon: <Plus className="h-4 w-4" aria-hidden="true" />,
           },
         ]}
@@ -543,7 +333,7 @@ export default function RoomsPage() {
                             setTypeFilter('ALL');
                           },
                         }
-                      : { label: 'Add Room', onClick: () => setIsCreateOpen(true) }
+                      : { label: 'Add Room', onClick: openCreateModal }
                   }
                 />
               </CardContent>
@@ -679,356 +469,14 @@ export default function RoomsPage() {
         </>
       )}
 
-      {/* CREATE MODAL */}
-      <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Add New Room</DialogTitle>
-            <DialogDescription>
-              Configure venue type, capacity, building location, and installed facilities.
-            </DialogDescription>
-          </DialogHeader>
-          <Form {...createForm}>
-            <form
-              onSubmit={createForm.handleSubmit((data) => createMutation.mutate(data))}
-              className="space-y-4"
-            >
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <FormField
-                  control={createForm.control}
-                  name="name"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Room Name / Code <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input placeholder="Room 101, Physics Lab" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="roomType"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Room Type</FormLabel>
-                      <Select onValueChange={field.onChange} value={field.value}>
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          {ROOM_TYPES.map((rt) => (
-                            <SelectItem key={rt} value={rt}>
-                              {getRoomTypeMeta(rt).label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <FormField
-                  control={createForm.control}
-                  name="capacity"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Capacity <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <NumericInput
-                          allowDecimal={false}
-                          placeholder="30"
-                          name={field.name}
-                          ref={field.ref}
-                          onBlur={field.onBlur}
-                          value={
-                            field.value === undefined || field.value === null
-                              ? ''
-                              : (field.value as string | number)
-                          }
-                          onValueChange={(value) => field.onChange(value)}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="building"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Building / Wing</FormLabel>
-                      <FormControl>
-                        <Input placeholder="Main Block" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="floor"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Floor</FormLabel>
-                      <FormControl>
-                        <Input placeholder="2nd Floor" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-
-              <FormField
-                control={createForm.control}
-                name="facilities"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Facilities &amp; Equipment</FormLabel>
-                    <FormControl>
-                      <FacilitiesField
-                        value={field.value ?? []}
-                        onChange={field.onChange}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={createForm.control}
-                name="description"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Notes / Accessibility (optional)</FormLabel>
-                    <FormControl>
-                      <Textarea rows={2} placeholder="AV setup details, seating layout..." {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={createForm.control}
-                name="isActive"
-                render={({ field }) => (
-                  <FormItem className="flex items-center justify-between rounded-lg border border-border bg-muted/30 p-3">
-                    <div>
-                      <FormLabel className="text-sm font-medium">Active for Scheduling</FormLabel>
-                      <p className="text-xs text-muted-foreground">
-                        Inactive rooms cannot be assigned to new timetable classes or exams.
-                      </p>
-                    </div>
-                    <FormControl>
-                      <Switch checked={field.value} onCheckedChange={field.onChange} />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-
-              <DialogFooter className="border-t border-border pt-4">
-                <Button type="button" variant="outline" onClick={() => setIsCreateOpen(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" isLoading={createMutation.isPending}>
-                  {createMutation.isPending ? 'Saving…' : 'Save Room'}
-                </Button>
-              </DialogFooter>
-            </form>
-          </Form>
-        </DialogContent>
-      </Dialog>
-
-      {/* EDIT MODAL */}
-      <Dialog open={isEditOpen} onOpenChange={setIsEditOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Edit Room</DialogTitle>
-            <DialogDescription>
-              Update venue classification, capacity, location, amenities, or scheduling status.
-            </DialogDescription>
-          </DialogHeader>
-          <Form {...editForm}>
-            <form
-              onSubmit={editForm.handleSubmit((data) => {
-                if (!selectedRoom) return;
-                updateMutation.mutate({ id: selectedRoom.id, payload: data });
-              })}
-              className="space-y-4"
-            >
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <FormField
-                  control={editForm.control}
-                  name="name"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Room Name / Code <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="roomType"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Room Type</FormLabel>
-                      <Select onValueChange={field.onChange} value={field.value}>
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          {ROOM_TYPES.map((rt) => (
-                            <SelectItem key={rt} value={rt}>
-                              {getRoomTypeMeta(rt).label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <FormField
-                  control={editForm.control}
-                  name="capacity"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Capacity <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <NumericInput
-                          allowDecimal={false}
-                          placeholder="30"
-                          name={field.name}
-                          ref={field.ref}
-                          onBlur={field.onBlur}
-                          value={
-                            field.value === undefined || field.value === null
-                              ? ''
-                              : (field.value as string | number)
-                          }
-                          onValueChange={(value) => field.onChange(value)}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="building"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Building / Wing</FormLabel>
-                      <FormControl>
-                        <Input placeholder="Main Block" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="floor"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Floor</FormLabel>
-                      <FormControl>
-                        <Input placeholder="2nd Floor" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-
-              <FormField
-                control={editForm.control}
-                name="facilities"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Facilities &amp; Equipment</FormLabel>
-                    <FormControl>
-                      <FacilitiesField
-                        value={field.value ?? []}
-                        onChange={field.onChange}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={editForm.control}
-                name="description"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Notes / Accessibility (optional)</FormLabel>
-                    <FormControl>
-                      <Textarea rows={2} {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={editForm.control}
-                name="isActive"
-                render={({ field }) => (
-                  <FormItem className="flex items-center justify-between rounded-lg border border-border bg-muted/30 p-3">
-                    <div>
-                      <FormLabel className="text-sm font-medium">Active for Scheduling</FormLabel>
-                      <p className="text-xs text-muted-foreground">
-                        Inactive rooms are hidden from active timetable &amp; exam selection.
-                      </p>
-                    </div>
-                    <FormControl>
-                      <Switch checked={field.value} onCheckedChange={field.onChange} />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-
-              <DialogFooter className="border-t border-border pt-4">
-                <Button type="button" variant="outline" onClick={() => setIsEditOpen(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" isLoading={updateMutation.isPending}>
-                  {updateMutation.isPending ? 'Saving…' : 'Save Changes'}
-                </Button>
-              </DialogFooter>
-            </form>
-          </Form>
-        </DialogContent>
-      </Dialog>
+      <RoomFormDialog
+        isOpen={isFormOpen}
+        onClose={() => {
+          setIsFormOpen(false);
+          setEditingRoom(null);
+        }}
+        editingRoom={editingRoom}
+      />
 
       {/* ARCHIVE CONFIRMATION */}
       <Dialog open={isDeleteOpen} onOpenChange={setIsDeleteOpen}>

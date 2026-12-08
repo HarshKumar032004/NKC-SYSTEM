@@ -1,10 +1,9 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { zodResolver } from '@hookform/resolvers/zod';
 import { format } from 'date-fns';
 import {
   BarChart3,
@@ -23,34 +22,19 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useForm, useWatch } from 'react-hook-form';
 import { toast } from 'sonner';
-import { z } from 'zod';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
+import { useBatches } from '@/lib/hooks/use-batches';
+import { LeadFollowUpDialog } from './components/lead-follow-up-dialog';
+import { LeadFormDialog } from './components/lead-form-dialog';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PageHeader } from '@/components/ui/page-header';
@@ -72,7 +56,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 
 interface LeadFollowUp {
@@ -99,12 +82,6 @@ interface LeadRecord {
   updatedAt?: string;
   assignedCounselor?: { id: string; email?: string | null } | null;
   followUps?: LeadFollowUp[];
-}
-
-interface BatchOptionRecord {
-  id: string;
-  name: string;
-  sessionId?: string | null;
 }
 
 const LEAD_STATUS_LABEL_MAP = new Map<string, string>([
@@ -138,42 +115,6 @@ const FILTER_STAGE_PILLS = [
 
 const COMMON_SOURCES = ['Walk-in', 'Referral', 'Website', 'Phone Call', 'Social Media', 'Event'] as const;
 
-const PHONE_VALIDATION = z
-  .string()
-  .trim()
-  .refine(
-    (v) => /^[0-9+\-()\s]{7,20}$/.test(v) && v.replace(/\D/g, '').length >= 10,
-    'Enter a valid phone number with at least 10 digits',
-  );
-
-const leadFormSchema = z.object({
-  name: z
-    .string()
-    .trim()
-    .min(2, 'Full name must be at least 2 non-whitespace characters')
-    .max(100, 'Full name cannot exceed 100 characters'),
-  phone: PHONE_VALIDATION,
-  sessionId: z.string().uuid('Please select an academic session'),
-  batchId: z.string().optional(),
-  source: z
-    .string()
-    .trim()
-    .min(2, 'Lead source is required (e.g. Walk-in, Referral)')
-    .max(50, 'Source cannot exceed 50 characters'),
-  email: z
-    .string()
-    .trim()
-    .refine((v) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Please enter a valid email address')
-    .optional(),
-  notes: z
-    .string()
-    .trim()
-    .max(500, 'Initial note must be under 500 characters')
-    .optional(),
-});
-
-type LeadFormValues = z.infer<typeof leadFormSchema>;
-
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return 'L';
@@ -205,22 +146,9 @@ export default function AdmissionsPage() {
   const effectiveBranchId = activeBranchId || user?.branchId || '';
 
   const { activeSessions, sessions: allSessions, currentSession } = useAcademicSessions();
-
-  const { data: batches = [] } = useQuery<BatchOptionRecord[]>({
-    queryKey: ['batches', effectiveBranchId],
-    queryFn: async () => {
-      const { data } = await apiClient.get<BatchOptionRecord[]>('/operations/batches');
-      return Array.isArray(data) ? data : [];
-    },
-    enabled: Boolean(effectiveBranchId),
-    staleTime: 5 * 60 * 1000,
-  });
+  const { batches } = useBatches();
 
   const [followUpLead, setFollowUpLead] = useState<LeadRecord | null>(null);
-  const [followUpNotes, setFollowUpNotes] = useState('');
-  const [followUpNotesError, setFollowUpNotesError] = useState('');
-  const [contactMethod, setContactMethod] = useState('PHONE');
-
   const [isNewLeadOpen, setIsNewLeadOpen] = useState(false);
   const [editingLead, setEditingLead] = useState<LeadRecord | null>(null);
 
@@ -231,57 +159,10 @@ export default function AdmissionsPage() {
   const [sourceFilter, setSourceFilter] = useState<string>('ALL');
   const [pendingLeadIds, setPendingLeadIds] = useState<Record<string, boolean>>({});
 
-  const createForm = useForm<LeadFormValues>({
-    resolver: zodResolver(leadFormSchema),
-    mode: 'onBlur',
-    defaultValues: {
-      name: '',
-      phone: '',
-      sessionId: currentSession?.id ?? '',
-      batchId: '',
-      source: 'Walk-in',
-      email: '',
-      notes: '',
-    },
-  });
-
-  const editForm = useForm<LeadFormValues>({
-    resolver: zodResolver(leadFormSchema),
-    mode: 'onBlur',
-    defaultValues: {
-      name: '',
-      phone: '',
-      sessionId: '',
-      batchId: '',
-      source: 'Walk-in',
-      email: '',
-      notes: '',
-    },
-  });
-
-  const watchedCreateSessionId = useWatch({ control: createForm.control, name: 'sessionId' });
-  const watchedEditSessionId = useWatch({ control: editForm.control, name: 'sessionId' });
-
   const filterBatches = useMemo(() => {
     if (sessionFilter === 'ALL') return batches;
     return batches.filter((b) => !b.sessionId || b.sessionId === sessionFilter);
   }, [batches, sessionFilter]);
-
-  const createModalBatches = useMemo(() => {
-    if (!watchedCreateSessionId) return batches;
-    return batches.filter((b) => !b.sessionId || b.sessionId === watchedCreateSessionId);
-  }, [batches, watchedCreateSessionId]);
-
-  const editModalBatches = useMemo(() => {
-    if (!watchedEditSessionId) return batches;
-    return batches.filter((b) => !b.sessionId || b.sessionId === watchedEditSessionId);
-  }, [batches, watchedEditSessionId]);
-
-  useEffect(() => {
-    if (currentSession?.id && !createForm.getValues('sessionId')) {
-      createForm.setValue('sessionId', currentSession.id);
-    }
-  }, [currentSession?.id, createForm]);
 
   const queryParams = useMemo(() => {
     const next: Record<string, string> = {};
@@ -410,122 +291,14 @@ export default function AdmissionsPage() {
     },
   });
 
-  const createLeadMutation = useMutation({
-    mutationFn: async (values: LeadFormValues) => {
-      const cleanBatchId =
-        values.batchId && values.batchId !== '__NONE__' ? values.batchId : undefined;
-      const { data: created } = await apiClient.post<LeadRecord>('/admissions/leads', {
-        name: values.name.trim(),
-        phone: values.phone.trim(),
-        sessionId: values.sessionId,
-        ...(cleanBatchId ? { batchId: cleanBatchId } : {}),
-        source: values.source.trim(),
-        email: values.email?.trim() ? values.email.trim() : undefined,
-      });
-
-      if (values.notes?.trim() && created?.id) {
-        await apiClient.post(`/admissions/leads/${created.id}/follow-up`, {
-          contactMethod: 'IN_PERSON',
-          notes: values.notes.trim(),
-        });
-      }
-      return created;
-    },
-    onSuccess: (created) => {
-      invalidateLeadsAndDashboard();
-      setIsNewLeadOpen(false);
-      createForm.reset({
-        name: '',
-        phone: '',
-        sessionId: currentSession?.id ?? '',
-        batchId: '',
-        source: 'Walk-in',
-        email: '',
-        notes: '',
-      });
-      toast.success(`Lead "${created?.name || 'New Lead'}" created`);
-    },
-    onError: (err: unknown) => {
-      toast.error(getApiErrorMessage(err, 'Failed to create lead. Please check the form fields.'));
-    },
-  });
-
-  const updateLeadMutation = useMutation({
-    mutationFn: async ({ id, values }: { id: string; values: LeadFormValues }) => {
-      const cleanBatchId =
-        values.batchId && values.batchId !== '__NONE__' ? values.batchId : undefined;
-      const { data } = await apiClient.patch<LeadRecord>(`/admissions/leads/${id}`, {
-        name: values.name.trim(),
-        phone: values.phone.trim(),
-        sessionId: values.sessionId,
-        ...(cleanBatchId ? { batchId: cleanBatchId } : {}),
-        source: values.source.trim(),
-        email: values.email?.trim() ? values.email.trim() : undefined,
-      });
-      return data;
-    },
-    onSuccess: (updated) => {
-      invalidateLeadsAndDashboard();
-      setEditingLead(null);
-      toast.success(`Updated lead "${updated?.name || 'Lead'}"`);
-    },
-    onError: (err: unknown) => {
-      toast.error(getApiErrorMessage(err, 'Failed to update lead details.'));
-    },
-  });
-
-  const logFollowUpMutation = useMutation({
-    mutationFn: async ({
-      id,
-      notes,
-      method,
-    }: {
-      id: string;
-      notes: string;
-      method: string;
-    }) => {
-      await apiClient.post(`/admissions/leads/${id}/follow-up`, {
-        notes,
-        contactMethod: method,
-      });
-    },
-    onSuccess: () => {
-      invalidateLeadsAndDashboard();
-      setFollowUpLead(null);
-      setFollowUpNotes('');
-      setFollowUpNotesError('');
-      toast.success('Follow-up logged');
-    },
-    onError: (err: unknown) => {
-      toast.error(getApiErrorMessage(err, 'Failed to log follow-up note.'));
-    },
-  });
-
   const handleOpenCreateModal = () => {
-    const defaultSessionId = currentSession?.id ?? activeSessions[0]?.id ?? '';
-    createForm.reset({
-      name: '',
-      phone: '',
-      sessionId: defaultSessionId,
-      batchId: '',
-      source: 'Walk-in',
-      email: '',
-      notes: '',
-    });
+    setEditingLead(null);
     setIsNewLeadOpen(true);
   };
 
   const handleOpenEditModal = (lead: LeadRecord) => {
+    setIsNewLeadOpen(false);
     setEditingLead(lead);
-    editForm.reset({
-      name: lead.name,
-      phone: lead.phone,
-      sessionId: lead.sessionId || lead.session?.id || currentSession?.id || '',
-      batchId: lead.batchId || lead.batch?.id || '',
-      source: lead.source || 'Walk-in',
-      email: lead.email || '',
-      notes: '',
-    });
   };
 
   const handleOpenEnrollment = (lead: LeadRecord) => {
@@ -557,14 +330,6 @@ export default function AdmissionsPage() {
     setBatchFilter('ALL');
     setSourceFilter('ALL');
   };
-
-  const followUpHistory = followUpLead?.followUps
-    ? [...followUpLead.followUps].sort((a, b) => {
-        const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-        const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-        return tB - tA;
-      })
-    : [];
 
   if (!effectiveBranchId && user?.role === 'SUPER_ADMIN') {
     return (
@@ -906,11 +671,7 @@ export default function AdmissionsPage() {
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => {
-                          setFollowUpLead(lead);
-                          setFollowUpNotes('');
-                          setFollowUpNotesError('');
-                        }}
+                        onClick={() => setFollowUpLead(lead)}
                       >
                         <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
                         Follow-Up ({lead.followUps?.length ?? 0})
@@ -1072,11 +833,7 @@ export default function AdmissionsPage() {
                           <Button
                             size="sm"
                             variant="outline"
-                            onClick={() => {
-                              setFollowUpLead(lead);
-                              setFollowUpNotes('');
-                              setFollowUpNotesError('');
-                            }}
+                            onClick={() => setFollowUpLead(lead)}
                           >
                             <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
                             Follow-Up
@@ -1106,529 +863,29 @@ export default function AdmissionsPage() {
         </>
       )}
 
-      {/* Create New Lead Modal */}
-      <Dialog open={isNewLeadOpen} onOpenChange={setIsNewLeadOpen}>
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Create New Lead</DialogTitle>
-            <DialogDescription>
-              Capture an inquiry with its academic session and target batch.
-            </DialogDescription>
-          </DialogHeader>
-          <Form {...createForm}>
-            <form
-              onSubmit={createForm.handleSubmit((values) => createLeadMutation.mutate(values))}
-              className="space-y-4"
-            >
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <FormField
-                  control={createForm.control}
-                  name="name"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Full Name <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input placeholder="e.g. Aarav Verma" autoFocus {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={createForm.control}
-                  name="phone"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Phone Number <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input placeholder="+91 9876543210" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <FormField
-                  control={createForm.control}
-                  name="sessionId"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Academic Session <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <Select
-                        value={field.value}
-                        onValueChange={(val) => {
-                          field.onChange(val);
-                          createForm.setValue('batchId', '');
-                        }}
-                      >
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select session" />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          {activeSessions.map((session) => (
-                            <SelectItem key={session.id} value={session.id}>
-                              {session.name} {session.isCurrent ? '(Current)' : ''}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={createForm.control}
-                  name="batchId"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Target Batch (Optional)</FormLabel>
-                      <Select
-                        value={field.value || '__NONE__'}
-                        onValueChange={(val) => field.onChange(val === '__NONE__' ? '' : val)}
-                      >
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select target batch" />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          <SelectItem value="__NONE__">Undecided / Any Batch</SelectItem>
-                          {createModalBatches.map((batch) => (
-                            <SelectItem key={batch.id} value={batch.id}>
-                              {batch.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <FormField
-                  control={createForm.control}
-                  name="source"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Lead Source <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <Select value={field.value} onValueChange={field.onChange}>
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select source" />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          {sourceOptions.map((src) => (
-                            <SelectItem key={src} value={src}>
-                              {src}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={createForm.control}
-                  name="email"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Email (optional)</FormLabel>
-                      <FormControl>
-                        <Input type="email" placeholder="student@example.com" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-
-              <FormField
-                control={createForm.control}
-                name="notes"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Initial Notes (optional)</FormLabel>
-                    <FormControl>
-                      <Textarea
-                        placeholder="Counselor notes from inquiry call or walk-in visit…"
-                        rows={2}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <DialogFooter>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setIsNewLeadOpen(false)}
-                  disabled={createLeadMutation.isPending}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" isLoading={createLeadMutation.isPending}>
-                  {createLeadMutation.isPending ? 'Creating Lead…' : 'Create Lead'}
-                </Button>
-              </DialogFooter>
-            </form>
-          </Form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Edit Lead Modal */}
-      <Dialog
-        open={Boolean(editingLead)}
-        onOpenChange={(open) => {
-          if (!open) setEditingLead(null);
+      <LeadFormDialog
+        isOpen={isNewLeadOpen || Boolean(editingLead)}
+        onClose={() => {
+          setIsNewLeadOpen(false);
+          setEditingLead(null);
         }}
-      >
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Edit Lead Details</DialogTitle>
-            <DialogDescription>
-              Update contact details, academic session, or target batch for{' '}
-              <span className="font-medium text-foreground">{editingLead?.name}</span>.
-            </DialogDescription>
-          </DialogHeader>
-          <Form {...editForm}>
-            <form
-              onSubmit={editForm.handleSubmit((values) => {
-                if (!editingLead) return;
-                updateLeadMutation.mutate({ id: editingLead.id, values });
-              })}
-              className="space-y-4"
-            >
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <FormField
-                  control={editForm.control}
-                  name="name"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Full Name <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
+        leadToEdit={editingLead}
+        activeSessions={activeSessions}
+        allSessions={allSessions}
+        currentSessionId={currentSession?.id}
+        batches={batches}
+        sourceOptions={sourceOptions}
+      />
 
-                <FormField
-                  control={editForm.control}
-                  name="phone"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Phone Number <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <FormField
-                  control={editForm.control}
-                  name="sessionId"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Academic Session <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <Select
-                        value={field.value}
-                        onValueChange={(val) => {
-                          field.onChange(val);
-                          editForm.setValue('batchId', '');
-                        }}
-                      >
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select session" />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          {allSessions.map((session) => (
-                            <SelectItem key={session.id} value={session.id}>
-                              {session.name} {session.isCurrent ? '(Current)' : ''}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={editForm.control}
-                  name="batchId"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Target Batch (Optional)</FormLabel>
-                      <Select
-                        value={field.value || '__NONE__'}
-                        onValueChange={(val) => field.onChange(val === '__NONE__' ? '' : val)}
-                      >
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select target batch" />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          <SelectItem value="__NONE__">Undecided / Any Batch</SelectItem>
-                          {editModalBatches.map((batch) => (
-                            <SelectItem key={batch.id} value={batch.id}>
-                              {batch.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <FormField
-                  control={editForm.control}
-                  name="source"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Lead Source <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <Select value={field.value} onValueChange={field.onChange}>
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select source" />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          {sourceOptions.map((src) => (
-                            <SelectItem key={src} value={src}>
-                              {src}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={editForm.control}
-                  name="email"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Email (optional)</FormLabel>
-                      <FormControl>
-                        <Input type="email" placeholder="student@example.com" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-
-              <DialogFooter>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setEditingLead(null)}
-                  disabled={updateLeadMutation.isPending}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" isLoading={updateLeadMutation.isPending}>
-                  {updateLeadMutation.isPending ? 'Saving Changes…' : 'Save Changes'}
-                </Button>
-              </DialogFooter>
-            </form>
-          </Form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Follow-Up Dialog */}
-      <Dialog
-        open={Boolean(followUpLead)}
-        onOpenChange={(open) => {
-          if (!open) {
-            setFollowUpLead(null);
-            setFollowUpNotes('');
-            setFollowUpNotesError('');
+      <LeadFollowUpDialog
+        lead={followUpLead}
+        onClose={() => setFollowUpLead(null)}
+        onConvertToStudent={() => {
+          if (followUpLead) {
+            handleOpenEnrollment(followUpLead);
           }
         }}
-      >
-        {followUpLead && (
-          <DialogContent className="sm:max-w-lg">
-            <DialogHeader>
-              <div className="flex items-center gap-3">
-                <Avatar className="h-10 w-10 rounded-xl border border-border">
-                  <AvatarFallback className="rounded-xl bg-primary-subtle text-sm font-semibold text-primary">
-                    {getInitials(followUpLead.name)}
-                  </AvatarFallback>
-                </Avatar>
-                <div className="min-w-0 text-left">
-                  <DialogTitle className="truncate">Follow-up: {followUpLead.name}</DialogTitle>
-                  <DialogDescription className="flex flex-wrap items-center gap-2 pt-0.5">
-                    <span className="numeric inline-flex items-center gap-1">
-                      <Phone className="h-3 w-3" aria-hidden="true" />
-                      {followUpLead.phone}
-                    </span>
-                    <span>·</span>
-                    <span>{LEAD_STATUS_LABEL_MAP.get(followUpLead.status) ?? followUpLead.status}</span>
-                  </DialogDescription>
-                </div>
-              </div>
-            </DialogHeader>
-
-            <div className="space-y-4 pt-1">
-              {followUpHistory.length > 0 && (
-                <div className="space-y-2 rounded-xl border border-border bg-muted/40 p-3">
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    Recent follow-up history
-                  </p>
-                  <ul className="max-h-36 space-y-2 overflow-y-auto pr-1">
-                    {followUpHistory.map((item) => (
-                      <li
-                        key={item.id}
-                        className="rounded-lg border border-border/70 bg-card px-3 py-2 text-xs"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <Badge variant="outline" className="text-[10px]">
-                            {item.contactMethod}
-                          </Badge>
-                          {item.createdAt && (
-                            <time
-                              className="numeric text-[10px] text-muted-foreground"
-                              dateTime={item.createdAt}
-                            >
-                              {format(new Date(item.createdAt), 'dd MMM yyyy, HH:mm')}
-                            </time>
-                          )}
-                        </div>
-                        <p className="mt-1.5 leading-relaxed text-foreground">{item.notes}</p>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              <div className="space-y-2">
-                <Label htmlFor="followup-method">
-                  Contact Method <span className="text-destructive">*</span>
-                </Label>
-                <Select value={contactMethod} onValueChange={setContactMethod}>
-                  <SelectTrigger id="followup-method">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="PHONE">Phone Call</SelectItem>
-                    <SelectItem value="EMAIL">Email</SelectItem>
-                    <SelectItem value="IN_PERSON">In Person</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="followup-notes">
-                  Notes <span className="text-destructive">*</span>
-                </Label>
-                <Textarea
-                  id="followup-notes"
-                  placeholder="Summarize counseling conversation, fee discussion, or next steps…"
-                  value={followUpNotes}
-                  onChange={(e) => {
-                    setFollowUpNotes(e.target.value);
-                    if (followUpNotesError && e.target.value.trim()) {
-                      setFollowUpNotesError('');
-                    }
-                  }}
-                  aria-invalid={Boolean(followUpNotesError)}
-                  rows={4}
-                />
-                {followUpNotesError && (
-                  <p className="text-[12px] font-medium text-destructive">{followUpNotesError}</p>
-                )}
-              </div>
-            </div>
-
-            <DialogFooter className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                {followUpLead.status !== 'CONVERTED' && followUpLead.status !== 'LOST' && (
-                  <Button
-                    type="button"
-                    variant="success"
-                    onClick={() => handleOpenEnrollment(followUpLead)}
-                    className="w-full sm:w-auto"
-                  >
-                    <Sparkles className="h-4 w-4" aria-hidden="true" />
-                    Convert to Student
-                  </Button>
-                )}
-              </div>
-              <div className="flex flex-col-reverse gap-2 sm:flex-row">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setFollowUpLead(null)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  isLoading={logFollowUpMutation.isPending}
-                  onClick={() => {
-                    if (!followUpNotes.trim()) {
-                      setFollowUpNotesError('Please enter non-empty follow-up notes.');
-                      return;
-                    }
-                    logFollowUpMutation.mutate({
-                      id: followUpLead.id,
-                      notes: followUpNotes.trim(),
-                      method: contactMethod,
-                    });
-                  }}
-                >
-                  <MessageSquarePlus className="h-4 w-4" aria-hidden="true" />
-                  {logFollowUpMutation.isPending ? 'Saving Follow-up…' : 'Save Follow-up'}
-                </Button>
-              </div>
-            </DialogFooter>
-          </DialogContent>
-        )}
-      </Dialog>
+      />
     </div>
   );
 }

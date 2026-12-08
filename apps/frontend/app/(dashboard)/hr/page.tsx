@@ -2,14 +2,12 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   ArrowUpRight,
   BookOpen,
   Calculator,
   Clock,
-  Eye,
-  EyeOff,
   IndianRupee,
   Plus,
   Search,
@@ -18,38 +16,22 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { toast } from 'sonner';
 import {
   EMPLOYEE_CATEGORY_LABELS,
   type EmployeeCategory,
 } from '@nkc/shared-types';
 
 import { apiClient } from '@/lib/api/client';
-import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+import { AddTeacherModal } from './components/add-teacher-modal';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
-import {
-  isStrongPassword,
-  PasswordStrengthChecklist,
-} from '@/components/auth/password-strength';
 import {
   Select,
   SelectContent,
@@ -58,7 +40,6 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { KpiCardSkeleton, TableSkeleton } from '@/components/ui/skeleton';
-import { Switch } from '@/components/ui/switch';
 import {
   Table,
   TableBody,
@@ -67,7 +48,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Textarea } from '@/components/ui/textarea';
 
 interface Teacher {
   id: string;
@@ -125,18 +105,6 @@ interface HrOverviewResponse {
 
 const EMP_CATEGORY_LABELS = new Map<string, string>(Object.entries(EMPLOYEE_CATEGORY_LABELS));
 
-const DEFAULT_FORM_DATA = {
-  name: '',
-  phone: '',
-  address: '',
-  createAccount: false,
-  email: '',
-  password: '',
-  specialization: '',
-  baseSalary: '',
-  hourlyRate: '',
-};
-
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return 'T';
@@ -153,19 +121,10 @@ export default function TeacherDirectoryPage() {
     userRole === 'HR_ADMIN' ||
     userRole === 'BRANCH_MANAGER';
 
-  const queryClient = useQueryClient();
   const [staffView, setStaffView] = useState<'TEACHING' | 'NON_TEACHING'>('TEACHING');
   const [isOpen, setIsOpen] = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [payFilter, setPayFilter] = useState<'ALL' | 'FIXED' | 'HOURLY'>('ALL');
-  const [formData, setFormData] = useState(DEFAULT_FORM_DATA);
-  const [formErrors, setFormErrors] = useState<{
-    name?: string;
-    phone?: string;
-    email?: string;
-    password?: string;
-  }>({});
 
   const {
     data: teachers = [],
@@ -178,17 +137,21 @@ export default function TeacherDirectoryPage() {
       const { data } = await apiClient.get<Teacher[]>('/hr/teachers');
       return data;
     },
-    enabled: !!activeBranchId,
+    enabled: Boolean(activeBranchId) && staffView === 'TEACHING',
     placeholderData: keepPreviousData,
+    staleTime: 5 * 60 * 1000,
   });
 
-  const { data: overviewData } = useQuery<HrOverviewResponse>({
+  const {
+    data: overviewData,
+    isLoading: isOverviewLoading,
+  } = useQuery<HrOverviewResponse>({
     queryKey: ['hr-overview', activeBranchId],
     queryFn: async () => {
       const { data } = await apiClient.get<HrOverviewResponse>('/hr/overview');
       return data;
     },
-    enabled: !!activeBranchId,
+    enabled: Boolean(activeBranchId) && staffView === 'NON_TEACHING',
     placeholderData: keepPreviousData,
   });
 
@@ -211,84 +174,6 @@ export default function TeacherDirectoryPage() {
       );
     });
   }, [nonTeachingStaff, searchQuery]);
-
-  const createMutation = useMutation({
-    mutationFn: async (data: {
-      name: string;
-      phone: string;
-      address: string;
-      createAccount: boolean;
-      email: string;
-      password: string;
-      specialization: string;
-      baseSalary: number;
-      hourlyRate: number;
-    }) => {
-      return apiClient.post('/hr/teachers', data);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['teachers'] });
-      queryClient.invalidateQueries({ queryKey: ['hr-overview'] });
-      queryClient.invalidateQueries({ queryKey: ['employees'] });
-      queryClient.invalidateQueries({ queryKey: ['payroll-ledger'] });
-      setIsOpen(false);
-      setShowPassword(false);
-      setFormData(DEFAULT_FORM_DATA);
-      setFormErrors({});
-      toast.success('Teacher created and synced to Employees directory.');
-    },
-    onError: (error: unknown) => {
-      toast.error(getApiErrorMessage(error, 'Failed to create teacher. Please check inputs.'));
-    },
-  });
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const errors: {
-      name?: string;
-      phone?: string;
-      email?: string;
-      password?: string;
-    } = {};
-
-    const trimmedName = formData.name.trim();
-    const trimmedPhone = formData.phone.trim();
-    const trimmedEmail = formData.email.trim();
-
-    if (trimmedName.length < 2) {
-      errors.name = 'Full name must be at least 2 characters.';
-    }
-    if (trimmedPhone && !/^[+\d\s()-]{7,20}$/.test(trimmedPhone)) {
-      errors.phone = 'Enter a valid phone number (7–20 digits/symbols).';
-    }
-    if (formData.createAccount) {
-      if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
-        errors.email = 'Enter a valid faculty email address.';
-      }
-      if (!isStrongPassword(formData.password)) {
-        errors.password =
-          'Password must be at least 12 characters with uppercase, lowercase, number, and special character.';
-      }
-    }
-
-    if (Object.keys(errors).length > 0) {
-      setFormErrors(errors);
-      toast.error(Object.values(errors)[0] ?? 'Please fix the highlighted fields.');
-      return;
-    }
-
-    setFormErrors({});
-    createMutation.mutate({
-      ...formData,
-      name: trimmedName,
-      phone: trimmedPhone,
-      address: formData.address.trim(),
-      specialization: formData.specialization.trim(),
-      email: trimmedEmail,
-      baseSalary: Math.max(0, Math.round((Number(formData.baseSalary) || 0) * 100)),
-      hourlyRate: Math.max(0, Math.round((Number(formData.hourlyRate) || 0) * 100)),
-    });
-  };
 
   const summary = useMemo(() => {
     let activeAccounts = 0;
@@ -358,247 +243,10 @@ export default function TeacherDirectoryPage() {
               </Link>
             </Button>
 
-            <Dialog
-              open={isOpen}
-              onOpenChange={(open) => {
-                setIsOpen(open);
-                if (!open) {
-                  setShowPassword(false);
-                  setFormErrors({});
-                }
-              }}
-            >
-              <DialogTrigger asChild>
-                <Button size="sm">
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  Add Teacher
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
-                <DialogHeader>
-                  <DialogTitle>Add New Teacher</DialogTitle>
-                  <DialogDescription>
-                    Register faculty profile details, monthly/hourly compensation, and optional login access.
-                  </DialogDescription>
-                </DialogHeader>
-
-                <form onSubmit={handleSubmit} className="space-y-5 pt-1">
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <Label htmlFor="teacher-name">
-                        Full Name <span className="text-destructive">*</span>
-                      </Label>
-                      <Input
-                        id="teacher-name"
-                        type="text"
-                        required
-                        aria-invalid={!!formErrors.name}
-                        value={formData.name}
-                        onChange={(e) => {
-                          setFormErrors((prev) => ({ ...prev, name: undefined }));
-                          setFormData({ ...formData, name: e.target.value });
-                        }}
-                        placeholder="Jane Doe"
-                      />
-                      {formErrors.name && (
-                        <p className="text-xs font-medium text-destructive">{formErrors.name}</p>
-                      )}
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="teacher-phone">Phone</Label>
-                      <Input
-                        id="teacher-phone"
-                        type="tel"
-                        className="numeric"
-                        aria-invalid={!!formErrors.phone}
-                        value={formData.phone}
-                        onChange={(e) => {
-                          setFormErrors((prev) => ({ ...prev, phone: undefined }));
-                          setFormData({ ...formData, phone: e.target.value });
-                        }}
-                        placeholder="+91 98765 43210"
-                      />
-                      {formErrors.phone && (
-                        <p className="text-xs font-medium text-destructive">{formErrors.phone}</p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <Label htmlFor="teacher-spec">Specialization</Label>
-                      <Input
-                        id="teacher-spec"
-                        type="text"
-                        value={formData.specialization}
-                        onChange={(e) =>
-                          setFormData({ ...formData, specialization: e.target.value })
-                        }
-                        placeholder="e.g. Organic Chemistry, Physics"
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="teacher-address">Residential Address</Label>
-                      <Textarea
-                        id="teacher-address"
-                        rows={1}
-                        value={formData.address}
-                        onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-                        placeholder="City, Street address"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-3 rounded-xl border border-border bg-muted/35 p-4">
-                    <div>
-                      <h4 className="text-sm font-semibold text-foreground">Compensation Model</h4>
-                      <p className="text-xs text-muted-foreground">
-                        Configure either a fixed monthly salary OR an hourly session rate. Leave 0 if unused.
-                      </p>
-                    </div>
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                      <div className="space-y-1.5">
-                        <Label htmlFor="teacher-salary">Base Salary (₹/month)</Label>
-                        <div className="relative">
-                          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
-                            ₹
-                          </span>
-                          <NumericInput
-                            id="teacher-salary"
-                            allowDecimal
-                            maxDecimals={2}
-                            placeholder="0"
-                            className="bg-card pl-7"
-                            value={formData.baseSalary}
-                            onValueChange={(value) => setFormData({ ...formData, baseSalary: value })}
-                          />
-                        </div>
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label htmlFor="teacher-hourly">Hourly Rate (₹/hr)</Label>
-                        <div className="relative">
-                          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-muted-foreground">
-                            ₹
-                          </span>
-                          <NumericInput
-                            id="teacher-hourly"
-                            allowDecimal
-                            maxDecimals={2}
-                            placeholder="0"
-                            className="bg-card pl-7"
-                            value={formData.hourlyRate}
-                            onValueChange={(value) => setFormData({ ...formData, hourlyRate: value })}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="space-y-4 rounded-xl border border-border bg-muted/35 p-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="space-y-0.5">
-                        <Label htmlFor="create-account" className="cursor-pointer font-semibold">
-                          Create Login Account
-                        </Label>
-                        <p className="text-xs text-muted-foreground">
-                          Provision a Faculty portal login with 12-character strong password rules.
-                        </p>
-                      </div>
-                      <Switch
-                        id="create-account"
-                        checked={formData.createAccount}
-                        onCheckedChange={(checked) =>
-                          setFormData({ ...formData, createAccount: checked })
-                        }
-                      />
-                    </div>
-
-                    {formData.createAccount && (
-                      <div className="space-y-3 border-t border-border/80 pt-3">
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                          <div className="space-y-1.5">
-                            <Label htmlFor="teacher-email">
-                              Email Address <span className="text-destructive">*</span>
-                            </Label>
-                            <Input
-                              id="teacher-email"
-                              type="email"
-                              required={formData.createAccount}
-                              aria-invalid={!!formErrors.email}
-                              className="bg-card"
-                              value={formData.email}
-                              onChange={(e) => {
-                                setFormErrors((prev) => ({ ...prev, email: undefined }));
-                                setFormData({ ...formData, email: e.target.value });
-                              }}
-                              placeholder="faculty@nkcinstitute.in"
-                            />
-                            {formErrors.email && (
-                              <p className="text-xs font-medium text-destructive">
-                                {formErrors.email}
-                              </p>
-                            )}
-                          </div>
-                          <div className="space-y-1.5">
-                            <Label htmlFor="teacher-password">
-                              Temporary Password <span className="text-destructive">*</span>
-                            </Label>
-                            <div className="relative">
-                              <Input
-                                id="teacher-password"
-                                type={showPassword ? 'text' : 'password'}
-                                required={formData.createAccount}
-                                aria-invalid={!!formErrors.password}
-                                className="bg-card pr-10"
-                                placeholder="Minimum 12 characters"
-                                value={formData.password}
-                                onChange={(e) => {
-                                  setFormErrors((prev) => ({ ...prev, password: undefined }));
-                                  setFormData({ ...formData, password: e.target.value });
-                                }}
-                              />
-                              <button
-                                type="button"
-                                onClick={() => setShowPassword((prev) => !prev)}
-                                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                                aria-pressed={showPassword}
-                                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                              >
-                                {showPassword ? (
-                                  <EyeOff className="h-4 w-4" aria-hidden="true" />
-                                ) : (
-                                  <Eye className="h-4 w-4" aria-hidden="true" />
-                                )}
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                        <PasswordStrengthChecklist password={formData.password} />
-                        {formErrors.password && (
-                          <p className="text-xs font-medium text-destructive">
-                            {formErrors.password}
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <DialogFooter className="border-t border-border pt-4">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => setIsOpen(false)}
-                      disabled={createMutation.isPending}
-                    >
-                      Cancel
-                    </Button>
-                    <Button type="submit" isLoading={createMutation.isPending}>
-                      {createMutation.isPending ? 'Creating…' : 'Create Teacher'}
-                    </Button>
-                  </DialogFooter>
-                </form>
-              </DialogContent>
-            </Dialog>
+            <Button size="sm" onClick={() => setIsOpen(true)}>
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Add Teacher
+            </Button>
           </>
         )}
       </PageHeader>
@@ -706,7 +354,7 @@ export default function TeacherDirectoryPage() {
                 className="h-7 text-xs"
                 onClick={() => setStaffView('NON_TEACHING')}
               >
-                Office &amp; Support ({nonTeachingStaff.length})
+                Office &amp; Support{overviewData ? ` (${nonTeachingStaff.length})` : ''}
               </Button>
             </div>
 
@@ -769,7 +417,9 @@ export default function TeacherDirectoryPage() {
           {/* Directory Table */}
           <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
             {staffView === 'NON_TEACHING' ? (
-              filteredNonTeaching.length === 0 ? (
+              isOverviewLoading ? (
+                <TableSkeleton rows={5} columns={6} />
+              ) : filteredNonTeaching.length === 0 ? (
                 <EmptyState
                   type={searchQuery ? 'search' : 'staff'}
                   title={
@@ -982,6 +632,8 @@ export default function TeacherDirectoryPage() {
           </div>
         </>
       )}
+
+      <AddTeacherModal isOpen={isOpen} onClose={() => setIsOpen(false)} />
     </div>
   );
 }

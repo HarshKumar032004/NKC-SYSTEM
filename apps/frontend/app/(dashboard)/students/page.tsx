@@ -3,11 +3,12 @@
 import { Suspense, useCallback, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query';
 import { Filter, GraduationCap, Layers, Loader2, Plus, UserCheck, Users, X } from 'lucide-react';
 
 import { apiClient } from '@/lib/api/client';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
+import { useBatches } from '@/lib/hooks/use-batches';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -116,21 +117,11 @@ function StudentsPageContent() {
   const { allSessions } = useAcademicSessions();
 
   const {
-    data: batches = [],
-    isSuccess: batchesLoaded,
+    batches,
+    isLoading: batchesLoading,
     isError: batchesError,
-  } = useQuery<BatchOption[]>({
-    queryKey: ['batches', activeBranchId],
-    queryFn: async ({ signal }) =>
-      (
-        await apiClient.get('/operations/batches', {
-          params: { branchId: activeBranchId },
-          signal,
-        })
-      ).data,
-    enabled: !!activeBranchId,
-    staleTime: 5 * 60 * 1000,
-  });
+  } = useBatches<BatchOption>();
+  const batchesLoaded = !batchesLoading && !batchesError;
 
   const { filters, invalidKeys } = useMemo(
     () => readStudentFilters(searchParamsString, batches, batchesLoaded),

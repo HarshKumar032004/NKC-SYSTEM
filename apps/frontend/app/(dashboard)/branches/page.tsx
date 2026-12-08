@@ -2,8 +2,6 @@
 
 import { useMemo, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { CreateBranchSchema, UpdateBranchSchema } from '@nkc/shared-types';
 import {
   Archive,
   Building2,
@@ -21,9 +19,7 @@ import {
   Utensils,
   X,
 } from 'lucide-react';
-import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
-import type { z } from 'zod';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
@@ -47,41 +43,10 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { EmptyState } from '@/components/ui/empty-state';
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
-import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
 import { KpiCardSkeleton, Skeleton } from '@/components/ui/skeleton';
-import { Switch } from '@/components/ui/switch';
-import { Textarea } from '@/components/ui/textarea';
-
-interface BranchRecord {
-  id: string;
-  name: string;
-  code: string;
-  address: string;
-  contactPhone: string;
-  email?: string | null;
-  city?: string | null;
-  state?: string | null;
-  zipCode?: string | null;
-  managerName?: string | null;
-  hostelFee?: number | null;
-  messFee?: number | null;
-  isActive: boolean;
-}
-
-type CreateBranchInput = z.input<typeof CreateBranchSchema>;
-type CreateBranchOutput = z.infer<typeof CreateBranchSchema>;
-type UpdateBranchInput = z.input<typeof UpdateBranchSchema>;
-type UpdateBranchOutput = z.infer<typeof UpdateBranchSchema>;
+import { BranchFormDialog, type BranchRecord } from './components/branch-form-dialog';
 
 export default function BranchesPage() {
   const user = useAuthStore((s) => s.user);
@@ -112,65 +77,15 @@ export default function BranchesPage() {
     placeholderData: keepPreviousData,
   });
 
-  const createForm = useForm<CreateBranchInput, unknown, CreateBranchOutput>({
-    resolver: zodResolver(CreateBranchSchema),
-    defaultValues: {
-      name: '',
-      code: '',
-      address: '',
-      contactPhone: '',
-      email: '',
-      city: '',
-      state: '',
-      zipCode: '',
-      managerName: '',
-      hostelFee: 0,
-      messFee: 0,
-      isActive: true,
-    },
-  });
-
-  const editForm = useForm<UpdateBranchInput, unknown, UpdateBranchOutput>({
-    resolver: zodResolver(UpdateBranchSchema),
-    defaultValues: {
-      name: '',
-      code: '',
-      address: '',
-      contactPhone: '',
-      email: '',
-      city: '',
-      state: '',
-      zipCode: '',
-      managerName: '',
-      hostelFee: 0,
-      messFee: 0,
-      isActive: true,
-    },
-  });
-
-  const createMutation = useMutation({
-    mutationFn: (data: CreateBranchOutput) => apiClient.post('/branches', data),
+  const toggleStatusMutation = useMutation({
+    mutationFn: (data: { id: string; isActive: boolean }) =>
+      apiClient.patch(`/branches/${data.id}`, { isActive: data.isActive }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['branches'] });
-      setIsCreateOpen(false);
-      createForm.reset();
-      toast.success('Branch created.');
+      toast.success('Branch status updated.');
     },
     onError: (error: unknown) => {
-      toast.error(getApiErrorMessage(error, 'Failed to create branch.'));
-    },
-  });
-
-  const updateMutation = useMutation({
-    mutationFn: (data: { id: string; payload: UpdateBranchOutput }) =>
-      apiClient.patch(`/branches/${data.id}`, data.payload),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['branches'] });
-      setIsEditOpen(false);
-      toast.success('Branch updated.');
-    },
-    onError: (error: unknown) => {
-      toast.error(getApiErrorMessage(error, 'Failed to update branch.'));
+      toast.error(getApiErrorMessage(error, 'Failed to update branch status.'));
     },
   });
 
@@ -188,20 +103,6 @@ export default function BranchesPage() {
 
   const handleEditClick = (branch: BranchRecord) => {
     setSelectedBranch(branch);
-    editForm.reset({
-      name: branch.name,
-      code: branch.code,
-      address: branch.address,
-      contactPhone: branch.contactPhone,
-      email: branch.email || '',
-      city: branch.city || '',
-      state: branch.state || '',
-      zipCode: branch.zipCode || '',
-      managerName: branch.managerName || '',
-      hostelFee: branch.hostelFee || 0,
-      messFee: branch.messFee || 0,
-      isActive: branch.isActive,
-    });
     setIsEditOpen(true);
   };
 
@@ -527,12 +428,14 @@ export default function BranchesPage() {
                           type="button"
                           variant="outline"
                           size="sm"
-                          isLoading={updateMutation.isPending && selectedBranch?.id === branch.id}
+                          isLoading={
+                            toggleStatusMutation.isPending && selectedBranch?.id === branch.id
+                          }
                           onClick={() => {
                             setSelectedBranch(branch);
-                            updateMutation.mutate({
+                            toggleStatusMutation.mutate({
                               id: branch.id,
-                              payload: { isActive: !branch.isActive },
+                              isActive: !branch.isActive,
                             });
                           }}
                         >
@@ -549,471 +452,15 @@ export default function BranchesPage() {
       )}
 
       {/* CREATE MODAL */}
-      <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
-          <DialogHeader>
-            <DialogTitle>Add New Branch</DialogTitle>
-            <DialogDescription>
-              Create a new branch or campus. Hostel and mess fees are configured in annual ₹.
-            </DialogDescription>
-          </DialogHeader>
-          <Form {...createForm}>
-            <form
-              onSubmit={createForm.handleSubmit((data) => createMutation.mutate(data))}
-              className="space-y-4"
-            >
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <FormField
-                  control={createForm.control}
-                  name="name"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Name <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input placeholder="Main Campus" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="code"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Branch Code <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input placeholder="BR-01" className="numeric uppercase" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="contactPhone"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Contact Phone <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input placeholder="+91 98765 43210" className="numeric" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="email"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Email (Optional)</FormLabel>
-                      <FormControl>
-                        <Input
-                          type="email"
-                          placeholder="contact@branch.com"
-                          {...field}
-                          value={field.value || ''}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="city"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>City</FormLabel>
-                      <FormControl>
-                        <Input placeholder="Mumbai" {...field} value={field.value || ''} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="state"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>State</FormLabel>
-                      <FormControl>
-                        <Input placeholder="Maharashtra" {...field} value={field.value || ''} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="zipCode"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Zip/Postal Code</FormLabel>
-                      <FormControl>
-                        <Input
-                          placeholder="400001"
-                          className="numeric"
-                          {...field}
-                          value={field.value || ''}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="managerName"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Branch Manager / Principal</FormLabel>
-                      <FormControl>
-                        <Input placeholder="Dr. Rajesh Sharma" {...field} value={field.value || ''} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="hostelFee"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Hostel Fee (₹/year)</FormLabel>
-                      <FormControl>
-                        <NumericInput
-                          allowDecimal
-                          maxDecimals={2}
-                          placeholder="50000"
-                          name={field.name}
-                          ref={field.ref}
-                          onBlur={field.onBlur}
-                          value={
-                            field.value === undefined || field.value === null
-                              ? ''
-                              : (field.value as string | number)
-                          }
-                          onValueChange={(value) => field.onChange(value)}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="messFee"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Mess Fee (₹/year)</FormLabel>
-                      <FormControl>
-                        <NumericInput
-                          allowDecimal
-                          maxDecimals={2}
-                          placeholder="30000"
-                          name={field.name}
-                          ref={field.ref}
-                          onBlur={field.onBlur}
-                          value={
-                            field.value === undefined || field.value === null
-                              ? ''
-                              : (field.value as string | number)
-                          }
-                          onValueChange={(value) => field.onChange(value)}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="address"
-                  render={({ field }) => (
-                    <FormItem className="md:col-span-2">
-                      <FormLabel>
-                        Full Address <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Textarea placeholder="123 Education St." {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="isActive"
-                  render={({ field }) => (
-                    <FormItem className="flex flex-row items-center justify-between rounded-xl border border-border bg-muted/35 p-4 md:col-span-2">
-                      <div className="space-y-0.5">
-                        <FormLabel>Active Branch</FormLabel>
-                        <DialogDescription>
-                          Operational branches accept new enrollments and staff assignments.
-                        </DialogDescription>
-                      </div>
-                      <FormControl>
-                        <Switch checked={Boolean(field.value)} onCheckedChange={field.onChange} />
-                      </FormControl>
-                    </FormItem>
-                  )}
-                />
-              </div>
-              <DialogFooter className="border-t border-border pt-4">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setIsCreateOpen(false)}
-                  disabled={createMutation.isPending}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" isLoading={createMutation.isPending}>
-                  {createMutation.isPending ? 'Saving…' : 'Save Branch'}
-                </Button>
-              </DialogFooter>
-            </form>
-          </Form>
-        </DialogContent>
-      </Dialog>
+      <BranchFormDialog mode="create" isOpen={isCreateOpen} onOpenChange={setIsCreateOpen} />
 
       {/* EDIT MODAL */}
-      <Dialog open={isEditOpen} onOpenChange={setIsEditOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
-          <DialogHeader>
-            <DialogTitle>Edit Branch</DialogTitle>
-            <DialogDescription>Update campus details, boarding rates, and status.</DialogDescription>
-          </DialogHeader>
-          <Form {...editForm}>
-            <form
-              onSubmit={editForm.handleSubmit((data) => {
-                if (!selectedBranch) return;
-                updateMutation.mutate({ id: selectedBranch.id, payload: data });
-              })}
-              className="space-y-4"
-            >
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <FormField
-                  control={editForm.control}
-                  name="name"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Name <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="code"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Branch Code <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input className="numeric uppercase" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="contactPhone"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Contact Phone <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input className="numeric" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="email"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Email (Optional)</FormLabel>
-                      <FormControl>
-                        <Input type="email" {...field} value={field.value || ''} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="city"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>City</FormLabel>
-                      <FormControl>
-                        <Input {...field} value={field.value || ''} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="state"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>State</FormLabel>
-                      <FormControl>
-                        <Input {...field} value={field.value || ''} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="zipCode"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Zip/Postal Code</FormLabel>
-                      <FormControl>
-                        <Input className="numeric" {...field} value={field.value || ''} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="managerName"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Branch Manager / Principal</FormLabel>
-                      <FormControl>
-                        <Input {...field} value={field.value || ''} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="hostelFee"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Hostel Fee (₹/year)</FormLabel>
-                      <FormControl>
-                        <NumericInput
-                          allowDecimal
-                          maxDecimals={2}
-                          placeholder="50000"
-                          name={field.name}
-                          ref={field.ref}
-                          onBlur={field.onBlur}
-                          value={
-                            field.value === undefined || field.value === null
-                              ? ''
-                              : (field.value as string | number)
-                          }
-                          onValueChange={(value) => field.onChange(value)}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="messFee"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Mess Fee (₹/year)</FormLabel>
-                      <FormControl>
-                        <NumericInput
-                          allowDecimal
-                          maxDecimals={2}
-                          placeholder="30000"
-                          name={field.name}
-                          ref={field.ref}
-                          onBlur={field.onBlur}
-                          value={
-                            field.value === undefined || field.value === null
-                              ? ''
-                              : (field.value as string | number)
-                          }
-                          onValueChange={(value) => field.onChange(value)}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="address"
-                  render={({ field }) => (
-                    <FormItem className="md:col-span-2">
-                      <FormLabel>
-                        Full Address <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Textarea {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="isActive"
-                  render={({ field }) => (
-                    <FormItem className="flex flex-row items-center justify-between rounded-xl border border-border bg-muted/35 p-4 md:col-span-2">
-                      <div className="space-y-0.5">
-                        <FormLabel>Active Branch</FormLabel>
-                        <DialogDescription>
-                          Operational branches accept new enrollments and staff assignments.
-                        </DialogDescription>
-                      </div>
-                      <FormControl>
-                        <Switch checked={Boolean(field.value)} onCheckedChange={field.onChange} />
-                      </FormControl>
-                    </FormItem>
-                  )}
-                />
-              </div>
-              <DialogFooter className="border-t border-border pt-4">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setIsEditOpen(false)}
-                  disabled={updateMutation.isPending}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" isLoading={updateMutation.isPending}>
-                  {updateMutation.isPending ? 'Saving…' : 'Save Changes'}
-                </Button>
-              </DialogFooter>
-            </form>
-          </Form>
-        </DialogContent>
-      </Dialog>
+      <BranchFormDialog
+        mode="edit"
+        isOpen={isEditOpen}
+        onOpenChange={setIsEditOpen}
+        branch={selectedBranch}
+      />
 
       {/* DEACTIVATE CONFIRMATION */}
       <Dialog open={isDeleteOpen} onOpenChange={setIsDeleteOpen}>

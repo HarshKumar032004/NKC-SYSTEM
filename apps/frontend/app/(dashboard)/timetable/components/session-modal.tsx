@@ -11,6 +11,8 @@ import * as z from 'zod';
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
+import { useBatches } from '@/lib/hooks/use-batches';
+import { useRooms } from '@/lib/hooks/use-rooms';
 import { useAuthStore } from '@/store/auth-store';
 import { Button } from '@/components/ui/button';
 import {
@@ -147,31 +149,18 @@ export function SessionModal({ isOpen, onClose, session, defaultSessionId }: Ses
   const [conflictError, setConflictError] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
-  const { data: batches = [] } = useQuery<BatchOption[]>({
-    queryKey: ['batches', activeBranchId],
-    queryFn: async () =>
-      (await apiClient.get<BatchOption[]>('/operations/batches', { params: { branchId: activeBranchId } }))
-        .data,
-    enabled: !!activeBranchId,
-    staleTime: 5 * 60 * 1000,
-  });
+  const { batches } = useBatches<BatchOption>({ enabled: isOpen });
 
   const { data: teachers = [] } = useQuery<TeacherOption[]>({
     queryKey: ['teachers', activeBranchId],
     queryFn: async () =>
       (await apiClient.get<TeacherOption[]>('/hr/teachers', { params: { branchId: activeBranchId } }))
         .data,
-    enabled: !!activeBranchId,
+    enabled: !!activeBranchId && isOpen,
     staleTime: 5 * 60 * 1000,
   });
 
-  const { data: rooms = [] } = useQuery<RoomOption[]>({
-    queryKey: ['rooms', activeBranchId, 'active'],
-    queryFn: async () =>
-      (await apiClient.get<RoomOption[]>('/operations/rooms', { params: { activeOnly: 'true' } })).data,
-    enabled: !!activeBranchId,
-    staleTime: 5 * 60 * 1000,
-  });
+  const { rooms } = useRooms<RoomOption>({ activeOnly: true, enabled: isOpen });
 
   const resolvedDefaultSessionId = defaultSessionId ?? currentSession?.id ?? academicSessions[0]?.id ?? '';
 

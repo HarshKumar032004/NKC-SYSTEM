@@ -39,6 +39,7 @@ import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
+import { useBatches } from '@/lib/hooks/use-batches';
 import { useAuthStore } from '@/store/auth-store';
 import { useTheme } from '@/components/theme/theme-provider';
 import { Badge } from '@/components/ui/badge';
@@ -275,14 +276,7 @@ export default function ReportsDashboard() {
   const [perfBatchId, setPerfBatchId] = useState<string>('ALL');
 
   const { sessions } = useAcademicSessions();
-
-  const { data: batches = [] } = useQuery<FilterBatchOption[]>({
-    queryKey: ['batches', activeBranchId],
-    queryFn: async () =>
-      (await apiClient.get<FilterBatchOption[]>('/operations/batches', { params: { branchId: activeBranchId } })).data,
-    enabled: !!activeBranchId,
-    staleTime: 5 * 60 * 1000,
-  });
+  const { batches } = useBatches<FilterBatchOption>();
 
   const filteredBatches = useMemo(
     () =>

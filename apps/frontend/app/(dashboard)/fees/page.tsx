@@ -2,8 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -21,42 +20,21 @@ import {
   Plus,
   Sparkles,
 } from 'lucide-react';
-import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
-import { z } from 'zod';
 
 import { apiClient } from '@/lib/api/client';
-import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
-import { formatRupeeInputFromPaise, previewFeePlanClient } from '@/lib/formatters/fee-calculator';
+import { useBatches } from '@/lib/hooks/use-batches';
 import { AssignFeePlanDialog } from './components/assign-fee-plan-dialog';
+import { FeeStructureModal } from './components/fee-structure-modal';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTableFilter } from '@/components/ui/data-table-filter';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from '@/components/ui/form';
-import { Input } from '@/components/ui/input';
-import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
 import {
   Select,
@@ -119,59 +97,6 @@ interface FeeStructureItem {
   batch?: { id: string; name: string } | null;
 }
 
-interface BatchOption {
-  id: string;
-  name: string;
-  sessionId?: string | null;
-}
-
-const parseOptionalRupeesToPaise = (value?: string): number => {
-  const trimmed = (value ?? '').trim();
-  if (!trimmed) return 0;
-  const parsed = Number.parseFloat(trimmed);
-  if (!Number.isFinite(parsed) || parsed < 0) return 0;
-  return Math.round(parsed * 100);
-};
-
-const feeStructureSchema = z
-  .object({
-    batchId: z.string().optional(),
-    sessionId: z.string().uuid('Academic session is required'),
-    name: z.string().trim().min(2, 'Template name must be at least 2 characters'),
-    tuitionAmount: z.string().trim().optional(),
-    hostelAmount: z.string().trim().optional(),
-    messAmount: z.string().trim().optional(),
-    otherAmount: z.string().trim().optional(),
-    defaultInstallments: z
-      .string()
-      .trim()
-      .refine((v) => {
-        const n = Number.parseInt(v || '1', 10);
-        return Number.isFinite(n) && n >= 1 && n <= 12;
-      }, 'Installments must be between 1 and 12'),
-    installmentIntervalDays: z
-      .string()
-      .trim()
-      .refine((v) => {
-        const n = Number.parseInt(v || '30', 10);
-        return Number.isFinite(n) && n >= 1 && n <= 365;
-      }, 'Interval must be between 1 and 365 days'),
-  })
-  .refine(
-    (vals) =>
-      parseOptionalRupeesToPaise(vals.tuitionAmount) +
-        parseOptionalRupeesToPaise(vals.hostelAmount) +
-        parseOptionalRupeesToPaise(vals.messAmount) +
-        parseOptionalRupeesToPaise(vals.otherAmount) >
-      0,
-    {
-      message: 'Total fee across components must be greater than ₹0',
-      path: ['tuitionAmount'],
-    },
-  );
-
-type FeeStructureFormValues = z.infer<typeof feeStructureSchema>;
-
 function summarizeStudentFees(student: FeeLedgerStudent) {
   let totalDue = 0;
   let totalPaid = 0;
@@ -231,59 +156,17 @@ function summarizeStudentFees(student: FeeLedgerStudent) {
 export default function FeesGlobalLedgerPage() {
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const userRole = useAuthStore((s) => s.user?.role);
-  const queryClient = useQueryClient();
 
+  const [activeTab, setActiveTab] = useState<'ledger' | 'defaulters' | 'structures'>('ledger');
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [sessionFilter, setSessionFilter] = useState<string>('ALL');
   const [isNewStructureOpen, setIsNewStructureOpen] = useState(false);
   const [editingStructure, setEditingStructure] = useState<FeeStructureItem | null>(null);
   const [isAssignPlanOpen, setIsAssignPlanOpen] = useState(false);
   const [copiedStudentId, setCopiedStudentId] = useState<string | null>(null);
-  const [nameAutoSuggested, setNameAutoSuggested] = useState(true);
 
   const { sessions, currentSession } = useAcademicSessions();
-
-  const { data: batches = [] } = useQuery<BatchOption[]>({
-    queryKey: ['operations-batches', activeBranchId],
-    queryFn: async () => {
-      const res = await apiClient.get<BatchOption[]>('/operations/batches', {
-        params: { branchId: activeBranchId },
-      });
-      return Array.isArray(res.data) ? res.data : [];
-    },
-    enabled: !!activeBranchId,
-    staleTime: 5 * 60 * 1000,
-  });
-
-  const structureForm = useForm<FeeStructureFormValues>({
-    resolver: zodResolver(feeStructureSchema),
-    defaultValues: {
-      batchId: '',
-      sessionId: '',
-      name: '',
-      tuitionAmount: '',
-      hostelAmount: '0',
-      messAmount: '0',
-      otherAmount: '0',
-      defaultInstallments: '1',
-      installmentIntervalDays: '30',
-    },
-  });
-
-  const watchedSessionId = structureForm.watch('sessionId');
-  const watchedTuition = structureForm.watch('tuitionAmount');
-  const watchedHostel = structureForm.watch('hostelAmount');
-  const watchedMess = structureForm.watch('messAmount');
-  const watchedOther = structureForm.watch('otherAmount');
-  const watchedInstallments = structureForm.watch('defaultInstallments');
-
-  const filteredBatchesForModal = useMemo(
-    () =>
-      batches.filter(
-        (b) => !watchedSessionId || !b.sessionId || b.sessionId === watchedSessionId,
-      ),
-    [batches, watchedSessionId],
-  );
+  const { batches } = useBatches();
 
   const {
     data: students = [],
@@ -309,6 +192,7 @@ export default function FeesGlobalLedgerPage() {
   const {
     data: feeStructures = [],
     isLoading: loadingStructures,
+    isSuccess: structuresLoaded,
     isError: structuresError,
     refetch: refetchStructures,
   } = useQuery<FeeStructureItem[]>({
@@ -322,93 +206,17 @@ export default function FeesGlobalLedgerPage() {
       });
       return res.data;
     },
-    enabled: !!activeBranchId,
-  });
-
-  const saveStructureMutation = useMutation({
-    mutationFn: async (payload: {
-      id?: string;
-      name: string;
-      tuitionAmount: number;
-      hostelAmount: number;
-      messAmount: number;
-      otherAmount: number;
-      defaultInstallments: number;
-      installmentIntervalDays: number;
-      batchId?: string | null;
-      sessionId: string;
-    }) => {
-      const { id, ...body } = payload;
-      if (id) {
-        await apiClient.patch(`/fees/structures/${id}`, body);
-      } else {
-        await apiClient.post('/fees/structures', body);
-      }
-    },
-    onSuccess: (_data, vars) => {
-      queryClient.invalidateQueries({ queryKey: ['fees-structures'] });
-      setIsNewStructureOpen(false);
-      setEditingStructure(null);
-      structureForm.reset({
-        batchId: '',
-        sessionId: currentSession?.id ?? sessions[0]?.id ?? '',
-        name: '',
-        tuitionAmount: '',
-        hostelAmount: '0',
-        messAmount: '0',
-        otherAmount: '0',
-        defaultInstallments: '1',
-        installmentIntervalDays: '30',
-      });
-      setNameAutoSuggested(true);
-      toast.success(vars.id ? 'Fee structure updated.' : 'Fee structure created.');
-    },
-    onError: (err: unknown) => {
-      toast.error(getApiErrorMessage(err, 'Failed to save fee structure.'));
-    },
+    enabled: Boolean(
+      activeBranchId && (activeTab === 'structures' || isAssignPlanOpen || isNewStructureOpen),
+    ),
+    staleTime: 2 * 60 * 1000,
   });
 
   const handleOpenNewStructure = (open: boolean, structureToEdit?: FeeStructureItem | null) => {
     setIsNewStructureOpen(open);
     if (open && structureToEdit) {
       setEditingStructure(structureToEdit);
-      setNameAutoSuggested(false);
-      const tuitionVal =
-        (structureToEdit.tuitionAmount ?? 0) > 0 ||
-        (structureToEdit.hostelAmount ?? 0) > 0 ||
-        (structureToEdit.messAmount ?? 0) > 0 ||
-        (structureToEdit.otherAmount ?? 0) > 0
-          ? structureToEdit.tuitionAmount ?? 0
-          : structureToEdit.totalAmount;
-      structureForm.reset({
-        batchId: structureToEdit.batchId || '',
-        sessionId: structureToEdit.sessionId || currentSession?.id || sessions[0]?.id || '',
-        name: structureToEdit.name,
-        tuitionAmount: formatRupeeInputFromPaise(tuitionVal),
-        hostelAmount: formatRupeeInputFromPaise(structureToEdit.hostelAmount ?? 0),
-        messAmount: formatRupeeInputFromPaise(structureToEdit.messAmount ?? 0),
-        otherAmount: formatRupeeInputFromPaise(structureToEdit.otherAmount ?? 0),
-        defaultInstallments: String(structureToEdit.defaultInstallments ?? 1),
-        installmentIntervalDays: String(structureToEdit.installmentIntervalDays ?? 30),
-      });
-    } else if (open) {
-      setEditingStructure(null);
-      structureForm.reset({
-        batchId: '',
-        sessionId:
-          sessionFilter !== 'ALL'
-            ? sessionFilter
-            : currentSession?.id ?? sessions[0]?.id ?? '',
-        name: '',
-        tuitionAmount: '',
-        hostelAmount: '0',
-        messAmount: '0',
-        otherAmount: '0',
-        defaultInstallments: '1',
-        installmentIntervalDays: '30',
-      });
-      setNameAutoSuggested(true);
-    } else {
+    } else if (!open) {
       setEditingStructure(null);
     }
   };
@@ -441,55 +249,6 @@ export default function FeesGlobalLedgerPage() {
       toast.error('Unable to access clipboard. Please copy details from the student ledger.');
     }
   };
-
-  const handleCreateStructure = (values: FeeStructureFormValues) => {
-    const tuitionAmount = parseOptionalRupeesToPaise(values.tuitionAmount);
-    const hostelAmount = parseOptionalRupeesToPaise(values.hostelAmount);
-    const messAmount = parseOptionalRupeesToPaise(values.messAmount);
-    const otherAmount = parseOptionalRupeesToPaise(values.otherAmount);
-    const cleanBatchId =
-      values.batchId && values.batchId !== '__NONE__' ? values.batchId : null;
-
-    saveStructureMutation.mutate({
-      ...(editingStructure ? { id: editingStructure.id } : {}),
-      name: values.name.trim(),
-      tuitionAmount,
-      hostelAmount,
-      messAmount,
-      otherAmount,
-      defaultInstallments: Number.parseInt(values.defaultInstallments || '1', 10) || 1,
-      installmentIntervalDays:
-        Number.parseInt(values.installmentIntervalDays || '30', 10) || 30,
-      batchId: cleanBatchId,
-      sessionId: values.sessionId,
-    });
-  };
-
-  const structurePlanPreview = useMemo(() => {
-    const tuitionPaise = parseOptionalRupeesToPaise(watchedTuition);
-    const hostelPaise = parseOptionalRupeesToPaise(watchedHostel);
-    const messPaise = parseOptionalRupeesToPaise(watchedMess);
-    const otherPaise = parseOptionalRupeesToPaise(watchedOther);
-    const count = Math.min(12, Math.max(1, Number.parseInt(watchedInstallments || '1', 10) || 1));
-
-    const dayScholar = previewFeePlanClient({
-      tuitionAmount: tuitionPaise,
-      hostelAmount: hostelPaise,
-      messAmount: messPaise,
-      otherAmount: otherPaise,
-      isHosteler: false,
-      installmentsCount: count,
-    });
-    const hosteler = previewFeePlanClient({
-      tuitionAmount: tuitionPaise,
-      hostelAmount: hostelPaise,
-      messAmount: messPaise,
-      otherAmount: otherPaise,
-      isHosteler: true,
-      installmentsCount: count,
-    });
-    return { dayScholar, hosteler };
-  }, [watchedTuition, watchedHostel, watchedMess, watchedOther, watchedInstallments]);
 
   const metrics = useMemo(() => {
     let totalBilled = 0;
@@ -594,7 +353,7 @@ export default function FeesGlobalLedgerPage() {
             </Badge>
           )}
 
-          {students.length > 0 && feeStructures.length > 0 && (
+          {students.length > 0 && (
             <Button
               size="sm"
               variant="outline"
@@ -719,7 +478,11 @@ export default function FeesGlobalLedgerPage() {
             </Card>
           </div>
 
-          <Tabs defaultValue="ledger" className="w-full space-y-4">
+          <Tabs
+            value={activeTab}
+            onValueChange={(value) => setActiveTab(value as 'ledger' | 'defaulters' | 'structures')}
+            className="w-full space-y-4"
+          >
             <TabsList className="grid w-full max-w-md grid-cols-3 sm:inline-grid sm:w-auto">
               <TabsTrigger value="ledger" className="gap-1.5">
                 Fee Ledgers
@@ -736,9 +499,11 @@ export default function FeesGlobalLedgerPage() {
               {userRole === 'SUPER_ADMIN' && (
                 <TabsTrigger value="structures" className="gap-1.5">
                   Fee Structures
-                  <span className="numeric rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
-                    {feeStructures.length}
-                  </span>
+                  {structuresLoaded && (
+                    <span className="numeric rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                      {feeStructures.length}
+                    </span>
+                  )}
                 </TabsTrigger>
               )}
             </TabsList>
@@ -1009,325 +774,10 @@ export default function FeesGlobalLedgerPage() {
                       </CardDescription>
                     </div>
 
-                    <Dialog
-                      open={isNewStructureOpen}
-                      onOpenChange={(open) => handleOpenNewStructure(open)}
-                    >
-                      <DialogTrigger asChild>
-                        <Button size="sm">
-                          <Plus className="h-4 w-4" aria-hidden="true" />
-                          New Structure
-                        </Button>
-                      </DialogTrigger>
-                      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-xl">
-                        <DialogHeader>
-                          <DialogTitle>
-                            {editingStructure ? 'Edit Fee Structure' : 'Create Fee Structure'}
-                          </DialogTitle>
-                          <DialogDescription>
-                            Configure tuition, hostel, mess, and default installment plans scoped to an academic session and batch.
-                          </DialogDescription>
-                        </DialogHeader>
-                        <Form {...structureForm}>
-                          <form
-                            onSubmit={structureForm.handleSubmit(handleCreateStructure)}
-                            className="space-y-4 pt-2"
-                          >
-                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                              <FormField
-                                control={structureForm.control}
-                                name="sessionId"
-                                render={({ field }) => (
-                                  <FormItem>
-                                    <FormLabel>
-                                      Academic Session <span className="text-destructive">*</span>
-                                    </FormLabel>
-                                    <Select
-                                      value={field.value}
-                                      onValueChange={(value) => {
-                                        field.onChange(value);
-                                        structureForm.setValue('batchId', '');
-                                      }}
-                                    >
-                                      <FormControl>
-                                        <SelectTrigger>
-                                          <SelectValue placeholder="Select session" />
-                                        </SelectTrigger>
-                                      </FormControl>
-                                      <SelectContent>
-                                        {sessions.map((s) => (
-                                          <SelectItem key={s.id} value={s.id}>
-                                            <span className="numeric">{s.name}</span>
-                                            {s.isCurrent ? ' (Current)' : ''}
-                                          </SelectItem>
-                                        ))}
-                                      </SelectContent>
-                                    </Select>
-                                    <FormMessage />
-                                  </FormItem>
-                                )}
-                              />
-
-                              <FormField
-                                control={structureForm.control}
-                                name="batchId"
-                                render={({ field }) => (
-                                  <FormItem>
-                                    <FormLabel>Batch (Optional)</FormLabel>
-                                    <Select
-                                      value={field.value || '__NONE__'}
-                                      onValueChange={(value) => {
-                                        const normalized = value === '__NONE__' ? '' : value;
-                                        field.onChange(normalized);
-                                        const selectedBatch = batches.find((b) => b.id === normalized);
-                                        if (selectedBatch && nameAutoSuggested) {
-                                          structureForm.setValue(
-                                            'name',
-                                            `${selectedBatch.name} Fee Plan`,
-                                            { shouldValidate: true },
-                                          );
-                                        }
-                                      }}
-                                    >
-                                      <FormControl>
-                                        <SelectTrigger>
-                                          <SelectValue placeholder="All Batches" />
-                                        </SelectTrigger>
-                                      </FormControl>
-                                      <SelectContent>
-                                        <SelectItem value="__NONE__">All / General Batches</SelectItem>
-                                        {filteredBatchesForModal.map((batch) => (
-                                          <SelectItem key={batch.id} value={batch.id}>
-                                            {batch.name}
-                                          </SelectItem>
-                                        ))}
-                                      </SelectContent>
-                                    </Select>
-                                    <FormMessage />
-                                  </FormItem>
-                                )}
-                              />
-                            </div>
-
-                            <FormField
-                              control={structureForm.control}
-                              name="name"
-                              render={({ field }) => (
-                                <FormItem>
-                                  <FormLabel>
-                                    Template Name <span className="text-destructive">*</span>
-                                  </FormLabel>
-                                  <FormControl>
-                                    <Input
-                                      placeholder="e.g. Class 12 JEE Annual Plan"
-                                      {...field}
-                                      onChange={(e) => {
-                                        setNameAutoSuggested(e.target.value.trim() === '');
-                                        field.onChange(e);
-                                      }}
-                                    />
-                                  </FormControl>
-                                  <FormMessage />
-                                </FormItem>
-                              )}
-                            />
-
-                            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                              <FormField
-                                control={structureForm.control}
-                                name="tuitionAmount"
-                                render={({ field }) => (
-                                  <FormItem>
-                                    <FormLabel>Tuition Fee (₹)</FormLabel>
-                                    <FormControl>
-                                      <NumericInput
-                                        allowDecimal
-                                        maxDecimals={2}
-                                        placeholder="45000"
-                                        name={field.name}
-                                        ref={field.ref}
-                                        onBlur={field.onBlur}
-                                        value={field.value}
-                                        onValueChange={field.onChange}
-                                      />
-                                    </FormControl>
-                                    <FormMessage />
-                                  </FormItem>
-                                )}
-                              />
-
-                              <FormField
-                                control={structureForm.control}
-                                name="hostelAmount"
-                                render={({ field }) => (
-                                  <FormItem>
-                                    <FormLabel>Hostel Fee (₹)</FormLabel>
-                                    <FormControl>
-                                      <NumericInput
-                                        allowDecimal
-                                        maxDecimals={2}
-                                        placeholder="0"
-                                        name={field.name}
-                                        ref={field.ref}
-                                        onBlur={field.onBlur}
-                                        value={field.value}
-                                        onValueChange={field.onChange}
-                                      />
-                                    </FormControl>
-                                    <FormMessage />
-                                  </FormItem>
-                                )}
-                              />
-
-                              <FormField
-                                control={structureForm.control}
-                                name="messAmount"
-                                render={({ field }) => (
-                                  <FormItem>
-                                    <FormLabel>Mess Fee (₹)</FormLabel>
-                                    <FormControl>
-                                      <NumericInput
-                                        allowDecimal
-                                        maxDecimals={2}
-                                        placeholder="0"
-                                        name={field.name}
-                                        ref={field.ref}
-                                        onBlur={field.onBlur}
-                                        value={field.value}
-                                        onValueChange={field.onChange}
-                                      />
-                                    </FormControl>
-                                    <FormMessage />
-                                  </FormItem>
-                                )}
-                              />
-
-                              <FormField
-                                control={structureForm.control}
-                                name="otherAmount"
-                                render={({ field }) => (
-                                  <FormItem>
-                                    <FormLabel>Other / Lab (₹)</FormLabel>
-                                    <FormControl>
-                                      <NumericInput
-                                        allowDecimal
-                                        maxDecimals={2}
-                                        placeholder="0"
-                                        name={field.name}
-                                        ref={field.ref}
-                                        onBlur={field.onBlur}
-                                        value={field.value}
-                                        onValueChange={field.onChange}
-                                      />
-                                    </FormControl>
-                                    <FormMessage />
-                                  </FormItem>
-                                )}
-                              />
-                            </div>
-
-                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                              <FormField
-                                control={structureForm.control}
-                                name="defaultInstallments"
-                                render={({ field }) => (
-                                  <FormItem>
-                                    <FormLabel>Default Installments (1–12)</FormLabel>
-                                    <FormControl>
-                                      <NumericInput
-                                        placeholder="1"
-                                        name={field.name}
-                                        ref={field.ref}
-                                        onBlur={field.onBlur}
-                                        value={field.value}
-                                        onValueChange={field.onChange}
-                                      />
-                                    </FormControl>
-                                    <FormMessage />
-                                  </FormItem>
-                                )}
-                              />
-
-                              <FormField
-                                control={structureForm.control}
-                                name="installmentIntervalDays"
-                                render={({ field }) => (
-                                  <FormItem>
-                                    <FormLabel>Interval Between Dues (Days)</FormLabel>
-                                    <FormControl>
-                                      <NumericInput
-                                        placeholder="30"
-                                        name={field.name}
-                                        ref={field.ref}
-                                        onBlur={field.onBlur}
-                                        value={field.value}
-                                        onValueChange={field.onChange}
-                                      />
-                                    </FormControl>
-                                    <FormMessage />
-                                  </FormItem>
-                                )}
-                              />
-                            </div>
-
-                            {structurePlanPreview.hosteler.grossTotal > 0 && (
-                              <div className="grid grid-cols-1 gap-3 rounded-xl border border-border bg-muted/40 p-3.5 text-xs sm:grid-cols-2">
-                                <div className="space-y-1">
-                                  <div className="font-semibold text-foreground">
-                                    Day Scholar Total (Excludes Hostel &amp; Mess)
-                                  </div>
-                                  <div className="numeric text-base font-bold text-foreground">
-                                    {formatCurrencyFromPaise(structurePlanPreview.dayScholar.netTotal)}
-                                  </div>
-                                  <div className="text-muted-foreground">
-                                    {structurePlanPreview.dayScholar.installments.length}× installments
-                                    {' · '}
-                                    {formatCurrencyFromPaise(
-                                      structurePlanPreview.dayScholar.installments[0]?.amountDue ?? 0,
-                                    )}{' '}
-                                    initial
-                                  </div>
-                                </div>
-                                <div className="space-y-1 sm:border-l sm:border-border sm:pl-3">
-                                  <div className="font-semibold text-primary">
-                                    Hosteler Total (Tuition + Hostel + Mess)
-                                  </div>
-                                  <div className="numeric text-base font-bold text-primary">
-                                    {formatCurrencyFromPaise(structurePlanPreview.hosteler.netTotal)}
-                                  </div>
-                                  <div className="text-muted-foreground">
-                                    {structurePlanPreview.hosteler.installments.length}× installments
-                                    {' · '}
-                                    {formatCurrencyFromPaise(
-                                      structurePlanPreview.hosteler.installments[0]?.amountDue ?? 0,
-                                    )}{' '}
-                                    initial
-                                  </div>
-                                </div>
-                              </div>
-                            )}
-
-                            <DialogFooter className="pt-2">
-                              <Button
-                                type="button"
-                                variant="outline"
-                                onClick={() => handleOpenNewStructure(false)}
-                                disabled={saveStructureMutation.isPending}
-                              >
-                                Cancel
-                              </Button>
-                              <Button type="submit" isLoading={saveStructureMutation.isPending}>
-                                {saveStructureMutation.isPending
-                                  ? 'Saving…'
-                                  : editingStructure
-                                    ? 'Save Changes'
-                                    : 'Create Structure'}
-                              </Button>
-                            </DialogFooter>
-                          </form>
-                        </Form>
-                      </DialogContent>
-                    </Dialog>
+                    <Button size="sm" onClick={() => handleOpenNewStructure(true, null)}>
+                      <Plus className="h-4 w-4" aria-hidden="true" />
+                      New Structure
+                    </Button>
                   </CardHeader>
                   <CardContent className="p-0">
                     {loadingStructures ? (
@@ -1431,6 +881,16 @@ export default function FeesGlobalLedgerPage() {
               </TabsContent>
             )}
           </Tabs>
+
+          <FeeStructureModal
+            isOpen={isNewStructureOpen}
+            onClose={() => handleOpenNewStructure(false)}
+            editingStructure={editingStructure}
+            sessions={sessions}
+            currentSessionId={currentSession?.id}
+            sessionFilter={sessionFilter}
+            batches={batches}
+          />
 
           <AssignFeePlanDialog
             isOpen={isAssignPlanOpen}

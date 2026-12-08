@@ -50,6 +50,7 @@ import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { formatDecimal } from '@/lib/formatters/decimal';
 import { formatSensitiveIdentifier } from '@/lib/formatters/sensitive';
 import { useTheme } from '@/components/theme/theme-provider';
+import { StudentStatusDialog, StudentTransferDialog } from './components/student-lifecycle-dialogs';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import {
@@ -62,17 +63,7 @@ import {
 } from '@/components/ui/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { PageHeader } from '@/components/ui/page-header';
 import {
   Select,
@@ -274,12 +265,6 @@ interface StudentProfile {
   performanceSummary?: StudentPerformanceSummary;
   issuedInventory?: StudentIssuedInventoryItem[];
   auditHistory: StudentAuditEntry[];
-}
-
-interface BatchOption {
-  id: string;
-  name: string;
-  session?: { name?: string } | null;
 }
 
 function formatDate(value?: string | null) {
@@ -1629,26 +1614,6 @@ export default function StudentProfilePage() {
   // Lifecycle Modals State
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
   const [isStatusModalOpen, setIsStatusModalOpen] = useState(false);
-  const [selectedBatchId, setSelectedBatchId] = useState('');
-  const [transferRemarks, setTransferRemarks] = useState('');
-  const [isSubmittingTransfer, setIsSubmittingTransfer] = useState(false);
-
-  const [selectedStatus, setSelectedStatus] = useState<string>('');
-  const [statusRemarks, setStatusRemarks] = useState('');
-  const [isSubmittingStatus, setIsSubmittingStatus] = useState(false);
-
-  const { data: batchesData } = useQuery<{ data?: BatchOption[] } | BatchOption[]>({
-    queryKey: ['operations-batches'],
-    queryFn: async () => {
-      const response = await apiClient.get('/operations/batches');
-      return response.data;
-    },
-    enabled: isTransferModalOpen,
-    staleTime: 5 * 60 * 1000,
-  });
-  const batches: BatchOption[] = Array.isArray(batchesData)
-    ? batchesData
-    : (batchesData?.data ?? []);
 
   const {
     data: student,
@@ -1664,52 +1629,6 @@ export default function StudentProfilePage() {
     },
     enabled: Boolean(id),
   });
-
-  const handleTransferSubmit = async () => {
-    if (!selectedBatchId) {
-      toast.error('Please select a target batch');
-      return;
-    }
-    try {
-      setIsSubmittingTransfer(true);
-      await apiClient.post(`/students/${id}/transfer-batch`, {
-        targetBatchId: selectedBatchId,
-        remarks: transferRemarks.trim() || undefined,
-      });
-      await queryClient.invalidateQueries({ queryKey: ['student', id] });
-      toast.success('Student transferred to batch.');
-      setIsTransferModalOpen(false);
-      setSelectedBatchId('');
-      setTransferRemarks('');
-    } catch (err: unknown) {
-      toast.error(getApiErrorMessage(err, 'Failed to transfer batch.'));
-    } finally {
-      setIsSubmittingTransfer(false);
-    }
-  };
-
-  const handleStatusSubmit = async () => {
-    if (!selectedStatus) {
-      toast.error('Please select a status.');
-      return;
-    }
-    try {
-      setIsSubmittingStatus(true);
-      await apiClient.patch(`/students/${id}/status`, {
-        status: selectedStatus,
-        remarks: statusRemarks.trim() || undefined,
-      });
-      await queryClient.invalidateQueries({ queryKey: ['student', id] });
-      toast.success('Student status updated.');
-      setIsStatusModalOpen(false);
-      setSelectedStatus('');
-      setStatusRemarks('');
-    } catch (err: unknown) {
-      toast.error(getApiErrorMessage(err, 'Failed to update student status.'));
-    } finally {
-      setIsSubmittingStatus(false);
-    }
-  };
 
   const handleDownload = async (documentId: string, fileName: string) => {
     try {
@@ -1896,22 +1815,14 @@ export default function StudentProfilePage() {
             label: 'Transfer batch',
             variant: 'outline',
             icon: <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />,
-            onClick: () => {
-              setSelectedBatchId('');
-              setTransferRemarks('');
-              setIsTransferModalOpen(true);
-            },
+            onClick: () => setIsTransferModalOpen(true),
             disabled: student.status !== 'ENROLLED',
           },
           {
             label: 'Change status',
             variant: 'outline',
             icon: <ShieldAlert className="h-4 w-4" aria-hidden="true" />,
-            onClick: () => {
-              setSelectedStatus(student.status);
-              setStatusRemarks('');
-              setIsStatusModalOpen(true);
-            },
+            onClick: () => setIsStatusModalOpen(true),
           },
           {
             label: 'Edit student',
@@ -1983,11 +1894,7 @@ export default function StudentProfilePage() {
         <TabsContent value="enrollments" className="mt-4">
           <EnrollmentsTab
             student={student}
-            onTransferClick={() => {
-              setSelectedBatchId('');
-              setTransferRemarks('');
-              setIsTransferModalOpen(true);
-            }}
+            onTransferClick={() => setIsTransferModalOpen(true)}
           />
         </TabsContent>
         <TabsContent value="exams" className="mt-4">
@@ -2013,145 +1920,20 @@ export default function StudentProfilePage() {
         </TabsContent>
       </Tabs>
 
-      {/* Transfer Batch Dialog */}
-      <Dialog open={isTransferModalOpen} onOpenChange={setIsTransferModalOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <ArrowRightLeft className="h-5 w-5 text-primary" aria-hidden="true" />
-              Transfer Batch
-            </DialogTitle>
-            <DialogDescription>
-              Transfer student to an active batch in the current branch. Previous active enrollment
-              will be marked as Transferred.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div className="space-y-1 rounded-xl border border-border bg-muted/40 p-3">
-              <Label className="text-[11px] uppercase tracking-wider text-muted-foreground">
-                Current Active Batch
-              </Label>
-              <p className="text-sm font-semibold text-foreground">
-                {activeBatchName || 'No active batch'}
-              </p>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="target-batch">Select Target Batch</Label>
-              <Select value={selectedBatchId} onValueChange={setSelectedBatchId}>
-                <SelectTrigger id="target-batch" className="w-full">
-                  <SelectValue placeholder="Choose a batch..." />
-                </SelectTrigger>
-                <SelectContent>
-                  {batches
-                    .filter((b) => b.id !== activeBatchId)
-                    .map((batch) => (
-                      <SelectItem key={batch.id} value={batch.id}>
-                        {batch.name} {batch.session?.name ? `(${batch.session.name})` : ''}
-                      </SelectItem>
-                    ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="transfer-remarks">Remarks (Optional)</Label>
-              <Input
-                id="transfer-remarks"
-                placeholder="Reason for transfer..."
-                value={transferRemarks}
-                onChange={(e) => setTransferRemarks(e.target.value)}
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setIsTransferModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={handleTransferSubmit}
-              disabled={!selectedBatchId || isSubmittingTransfer}
-              isLoading={isSubmittingTransfer}
-            >
-              {isSubmittingTransfer ? 'Transferring…' : 'Confirm Transfer'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <StudentTransferDialog
+        studentId={id}
+        isOpen={isTransferModalOpen}
+        onClose={() => setIsTransferModalOpen(false)}
+        activeBatchId={activeBatchId}
+        activeBatchName={activeBatchName}
+      />
 
-      {/* Change Status Dialog */}
-      <Dialog open={isStatusModalOpen} onOpenChange={setIsStatusModalOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <ShieldAlert className="h-5 w-5 text-warning" aria-hidden="true" />
-              Change Student Status
-            </DialogTitle>
-            <DialogDescription>
-              Update the student lifecycle status. Invoices, installments, and payment records remain
-              permanently preserved.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div className="space-y-1.5">
-              <Label className="text-[11px] uppercase tracking-wider text-muted-foreground">
-                Current Status
-              </Label>
-              <div>
-                <StatusBadge status={student.status} />
-              </div>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="new-status">New Status</Label>
-              <Select value={selectedStatus} onValueChange={setSelectedStatus}>
-                <SelectTrigger id="new-status" className="w-full">
-                  <SelectValue placeholder="Select new status..." />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="ENROLLED">Enrolled (Active)</SelectItem>
-                  <SelectItem value="SUSPENDED">Suspended (Temporary halt)</SelectItem>
-                  <SelectItem value="ALUMNI">Alumni (Graduated)</SelectItem>
-                  <SelectItem value="WITHDRAWN">Withdrawn (Left institute)</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1 rounded-xl border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
-              <p className="font-semibold text-foreground">Lifecycle effects:</p>
-              {selectedStatus === 'SUSPENDED' && (
-                <p>• Halts automated fee reminders. Active enrollments and invoices remain preserved.</p>
-              )}
-              {selectedStatus === 'WITHDRAWN' && (
-                <p>• Cascades active enrollments to Dropped. Halts automated fee reminders. Financial ledger remains intact.</p>
-              )}
-              {selectedStatus === 'ALUMNI' && (
-                <p>• Cascades active enrollments to Completed. Preserves all academic and financial history.</p>
-              )}
-              {selectedStatus === 'ENROLLED' && (
-                <p>• Restores active student status. Historical dropped/completed enrollments remain intact; use Transfer Batch to assign a class.</p>
-              )}
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="status-remarks">Remarks (Optional)</Label>
-              <Input
-                id="status-remarks"
-                placeholder="Reason for status change..."
-                value={statusRemarks}
-                onChange={(e) => setStatusRemarks(e.target.value)}
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setIsStatusModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={handleStatusSubmit}
-              disabled={!selectedStatus || selectedStatus === student.status || isSubmittingStatus}
-              isLoading={isSubmittingStatus}
-            >
-              {isSubmittingStatus ? 'Updating…' : 'Update Status'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <StudentStatusDialog
+        studentId={id}
+        currentStatus={student.status}
+        isOpen={isStatusModalOpen}
+        onClose={() => setIsStatusModalOpen(false)}
+      />
     </div>
   );
 }

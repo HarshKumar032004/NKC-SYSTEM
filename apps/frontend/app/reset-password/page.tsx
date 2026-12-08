@@ -1,7 +1,7 @@
 'use client';
 
-import { Suspense, useMemo, useState } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { Suspense, useEffect, useMemo, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import {
   AlertCircle,
@@ -40,6 +40,7 @@ const STRENGTH_BAR_CLASSES = [
 const STRENGTH_LABELS = ['', 'Weak', 'Fair', 'Moderate', 'Good', 'Strong'] as const;
 
 function ResetPasswordForm() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const token = searchParams.get('token');
 
@@ -50,6 +51,14 @@ function ResetPasswordForm() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+
+  useEffect(() => {
+    if (!success) return;
+    const timer = window.setTimeout(() => {
+      router.replace('/login');
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [success, router]);
 
   const requirements: PasswordRequirement[] = useMemo(
     () => [
@@ -145,7 +154,7 @@ function ResetPasswordForm() {
         }
       >
         <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-3.5 text-sm text-emerald-800 dark:text-emerald-300">
-          All previous recovery tokens have been invalidated. You can now sign in normally.
+          All previous recovery tokens have been invalidated. Redirecting you to sign in…
         </div>
       </AuthShell>
     );

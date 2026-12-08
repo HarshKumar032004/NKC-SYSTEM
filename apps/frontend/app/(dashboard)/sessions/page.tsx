@@ -2,7 +2,6 @@
 
 import { useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { zodResolver } from '@hookform/resolvers/zod';
 import {
   CalendarCheck,
   CalendarRange,
@@ -14,9 +13,7 @@ import {
   Star,
   Trash2,
 } from 'lucide-react';
-import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
-import { z } from 'zod';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
@@ -24,6 +21,7 @@ import {
   type AcademicSessionRecord,
   useAcademicSessions,
 } from '@/lib/hooks/use-academic-sessions';
+import { SessionFormDialog } from './components/session-form-dialog';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -44,18 +42,9 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { EmptyState, ErrorState } from '@/components/ui/state-patterns';
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
 import { KpiCardSkeleton, TableSkeleton } from '@/components/ui/skeleton';
-import { Switch } from '@/components/ui/switch';
 import {
   Table,
   TableBody,
@@ -64,36 +53,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-
-const sessionSchema = z
-  .object({
-    name: z
-      .string()
-      .trim()
-      .min(1, 'Session name is required (e.g. 2026-27)')
-      .max(50, 'Session name must be at most 50 characters'),
-    startDate: z.string().trim().min(1, 'Start date is required'),
-    endDate: z.string().trim().min(1, 'End date is required'),
-    isCurrent: z.boolean(),
-    isActive: z.boolean(),
-  })
-  .refine(
-    (data) => {
-      const start = new Date(data.startDate);
-      const end = new Date(data.endDate);
-      return !Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime()) && start < end;
-    },
-    {
-      message: 'End date must be strictly after start date',
-      path: ['endDate'],
-    },
-  )
-  .refine((data) => !(data.isCurrent && !data.isActive), {
-    message: 'Current academic session must remain active',
-    path: ['isActive'],
-  });
-
-type SessionFormValues = z.infer<typeof sessionSchema>;
 
 function formatDateDisplay(value?: string | null): string {
   if (!value) return '—';
@@ -106,13 +65,6 @@ function formatDateDisplay(value?: string | null): string {
   });
 }
 
-function toInputDate(value?: string | null): string {
-  if (!value) return '';
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return '';
-  return parsed.toISOString().split('T')[0];
-}
-
 export default function AcademicSessionsPage() {
   const { user, activeBranchId } = useAuthStore();
   const queryClient = useQueryClient();
@@ -120,8 +72,8 @@ export default function AcademicSessionsPage() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE'>('ALL');
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [isEditOpen, setIsEditOpen] = useState(false);
+  const [isFormOpen, setIsFormOpen] = useState(false);
+  const [editingSession, setEditingSession] = useState<AcademicSessionRecord | null>(null);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [selectedSession, setSelectedSession] = useState<AcademicSessionRecord | null>(null);
 
@@ -135,30 +87,6 @@ export default function AcademicSessionsPage() {
     refetch,
   } = useAcademicSessions();
 
-  const createForm = useForm<SessionFormValues>({
-    resolver: zodResolver(sessionSchema),
-    mode: 'onBlur',
-    defaultValues: {
-      name: '',
-      startDate: `${new Date().getFullYear()}-04-01`,
-      endDate: `${new Date().getFullYear() + 1}-03-31`,
-      isCurrent: false,
-      isActive: true,
-    },
-  });
-
-  const editForm = useForm<SessionFormValues>({
-    resolver: zodResolver(sessionSchema),
-    mode: 'onBlur',
-    defaultValues: {
-      name: '',
-      startDate: '',
-      endDate: '',
-      isCurrent: false,
-      isActive: true,
-    },
-  });
-
   const invalidateSessionDependents = () => {
     queryClient.invalidateQueries({ queryKey: ['academic-sessions'] });
     queryClient.invalidateQueries({ queryKey: ['batches'] });
@@ -170,35 +98,13 @@ export default function AcademicSessionsPage() {
     queryClient.invalidateQueries({ queryKey: ['fees'] });
   };
 
-  const createMutation = useMutation({
-    mutationFn: async (values: SessionFormValues) =>
-      (
-        await apiClient.post('/operations/sessions', {
-          name: values.name.trim(),
-          startDate: values.startDate,
-          endDate: values.endDate,
-          isCurrent: values.isCurrent,
-          isActive: values.isActive,
-        })
-      ).data,
-    onSuccess: (created) => {
-      toast.success(`Academic session "${created?.name || 'Session'}" created`);
-      setIsCreateOpen(false);
-      createForm.reset();
-      invalidateSessionDependents();
-    },
-    onError: (err) => {
-      toast.error(getApiErrorMessage(err, 'Failed to create academic session.'));
-    },
-  });
-
   const updateMutation = useMutation({
     mutationFn: async ({
       id,
       payload,
     }: {
       id: string;
-      payload: Partial<SessionFormValues> & { syncBatchDates?: boolean };
+      payload: { isCurrent?: boolean; isActive?: boolean };
     }) => (await apiClient.patch(`/operations/sessions/${id}`, payload)).data,
     onSuccess: (updated: { updatedBatchesCount?: number }) => {
       const syncedCount = Number(updated?.updatedBatchesCount ?? 0);
@@ -207,8 +113,6 @@ export default function AcademicSessionsPage() {
           ? `Academic session updated and synchronized across ${syncedCount} batch${syncedCount === 1 ? '' : 'es'}`
           : 'Academic session updated',
       );
-      setIsEditOpen(false);
-      setSelectedSession(null);
       invalidateSessionDependents();
     },
     onError: (err) => {
@@ -244,16 +148,14 @@ export default function AcademicSessionsPage() {
     });
   }, [allSessions, searchQuery, statusFilter]);
 
+  const openCreateModal = () => {
+    setEditingSession(null);
+    setIsFormOpen(true);
+  };
+
   const openEditModal = (session: AcademicSessionRecord) => {
-    setSelectedSession(session);
-    editForm.reset({
-      name: session.name,
-      startDate: toInputDate(session.startDate),
-      endDate: toInputDate(session.endDate),
-      isCurrent: session.isCurrent,
-      isActive: session.isActive,
-    });
-    setIsEditOpen(true);
+    setEditingSession(session);
+    setIsFormOpen(true);
   };
 
   const openDeleteModal = (session: AcademicSessionRecord) => {
@@ -288,16 +190,7 @@ export default function AcademicSessionsPage() {
                 {
                   label: 'New Session',
                   icon: <Plus className="h-4 w-4" aria-hidden="true" />,
-                  onClick: () => {
-                    createForm.reset({
-                      name: '',
-                      startDate: `${new Date().getFullYear()}-04-01`,
-                      endDate: `${new Date().getFullYear() + 1}-03-31`,
-                      isCurrent: false,
-                      isActive: true,
-                    });
-                    setIsCreateOpen(true);
-                  },
+                  onClick: openCreateModal,
                 },
               ]
             : []
@@ -429,7 +322,7 @@ export default function AcademicSessionsPage() {
               : 'Create your first academic session (e.g. 2026-27) to organize admissions, batches, and fees.'
           }
           actionLabel={!searchQuery && canManage ? 'New Session' : undefined}
-          onAction={!searchQuery && canManage ? () => setIsCreateOpen(true) : undefined}
+          onAction={!searchQuery && canManage ? openCreateModal : undefined}
         />
       ) : (
         <>
@@ -596,273 +489,14 @@ export default function AcademicSessionsPage() {
         </>
       )}
 
-      {/* Create Session Modal */}
-      <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-        <DialogContent className="sm:max-w-[460px]">
-          <DialogHeader>
-            <DialogTitle>Create Academic Session</DialogTitle>
-            <DialogDescription>
-              Configure a new academic year for this campus. Dates must span a valid chronological range.
-            </DialogDescription>
-          </DialogHeader>
-          <Form {...createForm}>
-            <form
-              onSubmit={createForm.handleSubmit((values) => createMutation.mutate(values))}
-              className="space-y-4"
-            >
-              <FormField
-                control={createForm.control}
-                name="name"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      Session Name <span className="text-destructive">*</span>
-                    </FormLabel>
-                    <FormControl>
-                      <Input placeholder="e.g. 2027-28" autoFocus {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <FormField
-                  control={createForm.control}
-                  name="startDate"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Start Date <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input type="date" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="endDate"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        End Date <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input type="date" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-
-              <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3">
-                <FormField
-                  control={createForm.control}
-                  name="isCurrent"
-                  render={({ field }) => (
-                    <FormItem className="flex items-center justify-between space-y-0">
-                      <div>
-                        <FormLabel className="text-sm font-medium">Mark as Current Session</FormLabel>
-                        <p className="text-xs text-muted-foreground">
-                          Default pre-selected session across admissions &amp; enrollment.
-                        </p>
-                      </div>
-                      <FormControl>
-                        <Switch
-                          checked={field.value}
-                          onCheckedChange={(checked) => {
-                            field.onChange(checked);
-                            if (checked) createForm.setValue('isActive', true, { shouldValidate: true });
-                          }}
-                        />
-                      </FormControl>
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={createForm.control}
-                  name="isActive"
-                  render={({ field }) => (
-                    <FormItem className="flex items-center justify-between space-y-0 border-t border-border/60 pt-2.5">
-                      <div>
-                        <FormLabel className="text-sm font-medium">Active Status</FormLabel>
-                        <p className="text-xs text-muted-foreground">
-                          Visible in form dropdowns and operational selectors.
-                        </p>
-                      </div>
-                      <FormControl>
-                        <Switch checked={field.value} onCheckedChange={field.onChange} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-
-              <DialogFooter>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setIsCreateOpen(false)}
-                  disabled={createMutation.isPending}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" isLoading={createMutation.isPending}>
-                  {createMutation.isPending ? 'Creating…' : 'Create Session'}
-                </Button>
-              </DialogFooter>
-            </form>
-          </Form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Edit Session Modal */}
-      <Dialog open={isEditOpen} onOpenChange={setIsEditOpen}>
-        <DialogContent className="sm:max-w-[460px]">
-          <DialogHeader>
-            <DialogTitle>Edit Academic Session</DialogTitle>
-            <DialogDescription>
-              Update the academic session name, boundaries, or active status.
-            </DialogDescription>
-          </DialogHeader>
-          <Form {...editForm}>
-            <form
-              onSubmit={editForm.handleSubmit((values) => {
-                if (!selectedSession) return;
-                updateMutation.mutate({
-                  id: selectedSession.id,
-                  payload: {
-                    name: values.name.trim(),
-                    startDate: values.startDate,
-                    endDate: values.endDate,
-                    isCurrent: values.isCurrent,
-                    isActive: values.isActive,
-                  },
-                });
-              })}
-              className="space-y-4"
-            >
-              <FormField
-                control={editForm.control}
-                name="name"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      Session Name <span className="text-destructive">*</span>
-                    </FormLabel>
-                    <FormControl>
-                      <Input placeholder="e.g. 2026-27" {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <FormField
-                  control={editForm.control}
-                  name="startDate"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Start Date <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input type="date" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="endDate"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        End Date <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input type="date" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-
-              <div className="rounded-lg border border-primary/20 bg-primary-subtle/50 px-3 py-2 text-xs text-foreground">
-                Updating start or end dates automatically synchronizes linked batches whose schedule matches this session.
-              </div>
-
-              <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3">
-                <FormField
-                  control={editForm.control}
-                  name="isCurrent"
-                  render={({ field }) => (
-                    <FormItem className="flex items-center justify-between space-y-0">
-                      <div>
-                        <FormLabel className="text-sm font-medium">Current Session</FormLabel>
-                        <p className="text-xs text-muted-foreground">
-                          Default session across branch workflows.
-                        </p>
-                      </div>
-                      <FormControl>
-                        <Switch
-                          checked={field.value}
-                          onCheckedChange={(checked) => {
-                            field.onChange(checked);
-                            if (checked) editForm.setValue('isActive', true, { shouldValidate: true });
-                          }}
-                        />
-                      </FormControl>
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={editForm.control}
-                  name="isActive"
-                  render={({ field }) => (
-                    <FormItem className="flex items-center justify-between space-y-0 border-t border-border/60 pt-2.5">
-                      <div>
-                        <FormLabel className="text-sm font-medium">Active Status</FormLabel>
-                        <p className="text-xs text-muted-foreground">
-                          Inactive sessions stay linked to history only.
-                        </p>
-                      </div>
-                      <FormControl>
-                        <Switch checked={field.value} onCheckedChange={field.onChange} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-
-              <DialogFooter>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setIsEditOpen(false)}
-                  disabled={updateMutation.isPending}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" isLoading={updateMutation.isPending}>
-                  {updateMutation.isPending ? 'Saving…' : 'Save Changes'}
-                </Button>
-              </DialogFooter>
-            </form>
-          </Form>
-        </DialogContent>
-      </Dialog>
+      <SessionFormDialog
+        isOpen={isFormOpen}
+        onClose={() => {
+          setIsFormOpen(false);
+          setEditingSession(null);
+        }}
+        editingSession={editingSession}
+      />
 
       {/* Delete Confirmation Modal */}
       <Dialog open={isDeleteOpen} onOpenChange={setIsDeleteOpen}>

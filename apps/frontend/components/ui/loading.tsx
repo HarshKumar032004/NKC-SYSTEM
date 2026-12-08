@@ -36,7 +36,7 @@ export function Loading({ variant = 'inline', text = 'Loading…', className }: 
         role="status"
         aria-live="polite"
         aria-busy="true"
-        className={cn('absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 rounded-xl bg-card/85 backdrop-blur-sm', className)}
+        className={cn('absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 rounded-xl bg-card/90', className)}
       >
         <div className="h-8 w-8 animate-spin rounded-full border-2 border-primary/20 border-t-primary shadow-xs" aria-hidden="true" />
         {text && <p className="text-xs font-semibold tracking-wide text-foreground">{text}</p>}

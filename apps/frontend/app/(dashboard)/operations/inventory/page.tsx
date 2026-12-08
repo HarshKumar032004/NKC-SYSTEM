@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -22,32 +22,23 @@ import {
   INVENTORY_CATEGORIES,
   INVENTORY_CATEGORY_LABELS,
   INVENTORY_ISSUE_TYPE_LABELS,
-  type InventoryCategory,
   type InventoryIssueType,
 } from '@nkc/shared-types';
-import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
-import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAuthStore } from '@/store/auth-store';
-import { StudentSearchCombobox } from '@/components/operations/entity-combobox';
+import {
+  IssueInventoryDialog,
+  type InventoryCatalogItem,
+} from './components/issue-inventory-dialog';
+import { InventoryItemDialog } from './components/inventory-item-dialog';
+import { RestockInventoryDialog } from './components/restock-inventory-dialog';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Checkbox } from '@/components/ui/checkbox';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
 import {
   Select,
@@ -85,28 +76,7 @@ const CATEGORY_VARIANT_MAP = new Map<string, 'primary' | 'info' | 'warning' | 's
   ['MERCH', 'warning'],
 ]);
 
-function getDefaultDueDatePlusDays(days = 7): string {
-  const target = new Date();
-  target.setDate(target.getDate() + days);
-  const year = target.getFullYear();
-  const month = String(target.getMonth() + 1).padStart(2, '0');
-  const day = String(target.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-interface InventoryItem {
-  id: string;
-  name: string;
-  category: InventoryCategory | string;
-  sku: string;
-  stockQuantity: number;
-  minStockThreshold: number;
-  price: number;
-  isStudentIssuable: boolean;
-  isPaidForStudent: boolean;
-  unit: string;
-  _count?: { issuances: number };
-}
+type InventoryItem = InventoryCatalogItem;
 
 interface InventoryIssuanceRecord {
   id: string;
@@ -143,7 +113,6 @@ interface InventoryIssuanceRecord {
 }
 
 export default function InventoryDashboardPage() {
-  const queryClient = useQueryClient();
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
 
   const [activeTab, setActiveTab] = useState<'catalog' | 'history'>('catalog');
@@ -154,58 +123,10 @@ export default function InventoryDashboardPage() {
 
   const [issueModalOpen, setIssueModalOpen] = useState(false);
   const [restockModalOpen, setRestockModalOpen] = useState(false);
+  const [restockInitialItem, setRestockInitialItem] = useState<InventoryItem | null>(null);
   const [itemModalOpen, setItemModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
   const [selectedItem, setSelectedItem] = useState<InventoryItem | null>(null);
-
-  // Issue Modal State
-  const [issueMode, setIssueMode] = useState<'STUDENT_ISSUE' | 'INTERNAL_USE'>('STUDENT_ISSUE');
-  const [studentId, setStudentId] = useState('');
-  const [issueQuantity, setIssueQuantity] = useState('1');
-  const [issuePaidOverride, setIssuePaidOverride] = useState(false);
-  const [issueDueDate, setIssueDueDate] = useState(() => getDefaultDueDatePlusDays(7));
-  const [issueRemarks, setIssueRemarks] = useState('');
-  const [issueErrors, setIssueErrors] = useState<{
-    studentId?: string;
-    quantity?: string;
-    form?: string;
-  }>({});
-
-  // Restock State
-  const [restockItemId, setRestockItemId] = useState('');
-  const [restockQty, setRestockQty] = useState('10');
-  const [restockRemarks, setRestockRemarks] = useState('');
-  const [restockErrors, setRestockErrors] = useState<{ itemId?: string; quantity?: string }>({});
-
-  // Add / Edit Item State
-  const [itemForm, setItemForm] = useState<{
-    name: string;
-    category: InventoryCategory;
-    sku: string;
-    unit: string;
-    price: string;
-    minStockThreshold: string;
-    initialStock: string;
-    isStudentIssuable: boolean;
-    isPaidForStudent: boolean;
-  }>({
-    name: '',
-    category: 'BOOK',
-    sku: '',
-    unit: 'pcs',
-    price: '0',
-    minStockThreshold: '10',
-    initialStock: '0',
-    isStudentIssuable: true,
-    isPaidForStudent: false,
-  });
-  const [itemErrors, setItemErrors] = useState<{
-    name?: string;
-    sku?: string;
-    price?: string;
-    initialStock?: string;
-    minStockThreshold?: string;
-  }>({});
 
   const {
     data: inventory = [],
@@ -243,100 +164,6 @@ export default function InventoryDashboardPage() {
     if (issuancesLoaded) return issuances.length;
     return inventory.reduce((sum, item) => sum + (item._count?.issuances ?? 0), 0);
   }, [inventory, issuances.length, issuancesLoaded]);
-
-  const issueMutation = useMutation({
-    mutationFn: async (payload: {
-      itemId: string;
-      issueType: 'STUDENT_ISSUE' | 'INTERNAL_USE';
-      studentId?: string;
-      quantity: number;
-      isPaidOverride?: boolean;
-      dueDate?: string;
-      recipientNote?: string;
-    }) => {
-      const { itemId, ...body } = payload;
-      const { data } = await apiClient.post(`/operations/inventory/${itemId}/issue`, body);
-      return data;
-    },
-    onSuccess: (_data, vars) => {
-      queryClient.invalidateQueries({ queryKey: ['inventory', activeBranchId] });
-      queryClient.invalidateQueries({ queryKey: ['inventory-issuances', activeBranchId] });
-      queryClient.invalidateQueries({ queryKey: ['fees-ledger'] });
-      if (vars.studentId) {
-        queryClient.invalidateQueries({ queryKey: ['student-ledger', vars.studentId] });
-        queryClient.invalidateQueries({ queryKey: ['student', vars.studentId] });
-      }
-      setIssueModalOpen(false);
-      setSelectedItem(null);
-      setStudentId('');
-      setIssueQuantity('1');
-      setIssueRemarks('');
-      toast.success(
-        vars.issueType === 'STUDENT_ISSUE'
-          ? vars.isPaidOverride
-            ? 'Item issued to student and charge posted to fee ledger.'
-            : 'Free study material issued to student.'
-          : 'Internal stock consumption recorded.',
-      );
-    },
-    onError: (err: unknown) => {
-      const msg = getApiErrorMessage(err, 'Failed to issue inventory item.');
-      setIssueErrors((prev) => ({ ...prev, form: msg }));
-      toast.error(msg);
-    },
-  });
-
-  const restockMutation = useMutation({
-    mutationFn: async (payload: { itemId: string; quantity: number; remarks?: string }) => {
-      const { itemId, ...body } = payload;
-      const { data } = await apiClient.post(`/operations/inventory/${itemId}/restock`, body);
-      return data;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['inventory', activeBranchId] });
-      queryClient.invalidateQueries({ queryKey: ['inventory-issuances', activeBranchId] });
-      setRestockModalOpen(false);
-      setRestockItemId('');
-      setRestockQty('10');
-      setRestockRemarks('');
-      toast.success('Stock replenished and logged.');
-    },
-    onError: (err: unknown) => {
-      toast.error(getApiErrorMessage(err, 'Failed to replenish stock.'));
-    },
-  });
-
-  const saveItemMutation = useMutation({
-    mutationFn: async (payload: {
-      id?: string;
-      name: string;
-      category: InventoryCategory;
-      sku: string;
-      unit: string;
-      price: number;
-      minStockThreshold: number;
-      initialStock?: number;
-      isStudentIssuable: boolean;
-      isPaidForStudent: boolean;
-    }) => {
-      const { id, ...body } = payload;
-      if (id) {
-        const { data } = await apiClient.patch(`/operations/inventory/${id}`, body);
-        return data;
-      }
-      const { data } = await apiClient.post('/operations/inventory', body);
-      return data;
-    },
-    onSuccess: (_data, vars) => {
-      queryClient.invalidateQueries({ queryKey: ['inventory', activeBranchId] });
-      setItemModalOpen(false);
-      setEditingItem(null);
-      toast.success(vars.id ? 'Inventory item updated.' : 'Inventory item created.');
-    },
-    onError: (err: unknown) => {
-      toast.error(getApiErrorMessage(err, 'Failed to save inventory item.'));
-    },
-  });
 
   const stats = useMemo(() => {
     let totalUnits = 0;
@@ -400,185 +227,26 @@ export default function InventoryDashboardPage() {
 
   const openAddItemModal = () => {
     setEditingItem(null);
-    setItemForm({
-      name: '',
-      category: 'STUDY_MATERIAL',
-      sku: '',
-      unit: 'pcs',
-      price: '0',
-      minStockThreshold: '10',
-      initialStock: '0',
-      isStudentIssuable: true,
-      isPaidForStudent: false,
-    });
-    setItemErrors({});
     setItemModalOpen(true);
   };
 
   const openEditItemModal = (item: InventoryItem) => {
     setEditingItem(item);
-    const pricePaise = item.price || 0;
-    setItemForm({
-      name: item.name,
-      category: (INVENTORY_CATEGORIES.includes(item.category as InventoryCategory)
-        ? item.category
-        : 'OTHER') as InventoryCategory,
-      sku: item.sku,
-      unit: item.unit || 'pcs',
-      price: (pricePaise / 100).toFixed(pricePaise % 100 === 0 ? 0 : 2),
-      minStockThreshold: String(item.minStockThreshold),
-      initialStock: String(item.stockQuantity),
-      isStudentIssuable: Boolean(item.isStudentIssuable),
-      isPaidForStudent: Boolean(item.isPaidForStudent),
-    });
-    setItemErrors({});
     setItemModalOpen(true);
   };
 
   const openIssueModal = (item: InventoryItem) => {
     setSelectedItem(item);
-    setIssueMode(item.isStudentIssuable ? 'STUDENT_ISSUE' : 'INTERNAL_USE');
-    setStudentId('');
-    setIssueQuantity('1');
-    setIssuePaidOverride(Boolean(item.isPaidForStudent));
-    setIssueDueDate(getDefaultDueDatePlusDays(7));
-    setIssueRemarks('');
-    setIssueErrors({});
     setIssueModalOpen(true);
   };
 
   const openRestockModal = (item?: InventoryItem) => {
-    setRestockItemId(item?.id ?? inventory.at(0)?.id ?? '');
-    setRestockQty('10');
-    setRestockRemarks('');
-    setRestockErrors({});
+    setRestockInitialItem(item ?? null);
     setRestockModalOpen(true);
-  };
-
-  const handleIssue = (e: React.FormEvent) => {
-    e.preventDefault();
-    const errors: { studentId?: string; quantity?: string; form?: string } = {};
-    const parsedQuantity = Number.parseInt(issueQuantity.trim(), 10);
-    const trimmedStudentId = studentId.trim();
-    if (issueMode === 'STUDENT_ISSUE') {
-      if (!selectedItem?.isStudentIssuable) {
-        errors.form = "Mark this item as 'Issuable to Students' in Edit Item before issuing it to a student.";
-      }
-      if (!trimmedStudentId) {
-        errors.studentId = 'Please select a student before issuing to a student.';
-      }
-    }
-    if (issueQuantity.trim() === '' || !Number.isInteger(parsedQuantity) || parsedQuantity < 1) {
-      errors.quantity = 'Enter a whole quantity of at least 1.';
-    } else if (selectedItem && parsedQuantity > selectedItem.stockQuantity) {
-      errors.quantity = `Cannot exceed available stock (${selectedItem.stockQuantity} ${selectedItem.unit}).`;
-    }
-    if (Object.keys(errors).length > 0) {
-      setIssueErrors(errors);
-      toast.error(errors.form ?? errors.studentId ?? errors.quantity ?? 'Check issuance details.');
-      return;
-    }
-    const trimmedNote = issueRemarks.trim();
-    const trimmedDueDate = issueDueDate.trim();
-    setIssueErrors({});
-    issueMutation.mutate({
-      itemId: selectedItem!.id,
-      issueType: issueMode,
-      quantity: parsedQuantity,
-      ...(issueMode === 'STUDENT_ISSUE'
-        ? {
-            studentId: trimmedStudentId,
-            isPaidOverride: issuePaidOverride,
-            ...(issuePaidOverride && trimmedDueDate ? { dueDate: trimmedDueDate } : {}),
-          }
-        : {}),
-      ...(trimmedNote ? { recipientNote: trimmedNote } : {}),
-    });
-  };
-
-  const handleRestock = (e: React.FormEvent) => {
-    e.preventDefault();
-    const errors: { itemId?: string; quantity?: string } = {};
-    const parsedQuantity = Number(restockQty);
-    if (!restockItemId) {
-      errors.itemId = 'Please select an inventory item.';
-    }
-    if (restockQty.trim() === '' || !Number.isInteger(parsedQuantity) || parsedQuantity < 1) {
-      errors.quantity = 'Enter a positive whole quantity.';
-    }
-    if (Object.keys(errors).length > 0) {
-      setRestockErrors(errors);
-      toast.error(Object.values(errors)[0] ?? 'Check replenishment details.');
-      return;
-    }
-    setRestockErrors({});
-    restockMutation.mutate({
-      itemId: restockItemId,
-      quantity: parsedQuantity,
-      remarks: restockRemarks.trim() || undefined,
-    });
-  };
-
-  const handleSaveItem = (e: React.FormEvent) => {
-    e.preventDefault();
-    const errors: {
-      name?: string;
-      sku?: string;
-      price?: string;
-      initialStock?: string;
-      minStockThreshold?: string;
-    } = {};
-
-    const trimmedName = itemForm.name.trim();
-    const trimmedSku = itemForm.sku.trim().toUpperCase();
-    const parsedPriceRupees = Number.parseFloat(itemForm.price || '0');
-    const parsedInitialStock = Number(itemForm.initialStock || '0');
-    const parsedMinThreshold = Number(itemForm.minStockThreshold || '0');
-
-    if (trimmedName.length < 2) {
-      errors.name = 'Item name must be at least 2 characters.';
-    }
-    if (trimmedSku.length < 2) {
-      errors.sku = 'SKU / code must be at least 2 characters.';
-    }
-    if (!Number.isFinite(parsedPriceRupees) || parsedPriceRupees < 0) {
-      errors.price = 'Unit price must be zero or positive.';
-    }
-    if (!editingItem && (!Number.isInteger(parsedInitialStock) || parsedInitialStock < 0)) {
-      errors.initialStock = 'Initial stock must be a non-negative whole number.';
-    }
-    if (!Number.isInteger(parsedMinThreshold) || parsedMinThreshold < 0) {
-      errors.minStockThreshold = 'Threshold must be a non-negative whole number.';
-    }
-
-    if (Object.keys(errors).length > 0) {
-      setItemErrors(errors);
-      toast.error(Object.values(errors)[0] ?? 'Check inventory item fields.');
-      return;
-    }
-
-    setItemErrors({});
-    saveItemMutation.mutate({
-      ...(editingItem ? { id: editingItem.id } : {}),
-      name: trimmedName,
-      category: itemForm.category,
-      sku: trimmedSku,
-      unit: itemForm.unit.trim() || 'pcs',
-      price: Math.round(parsedPriceRupees * 100),
-      ...(!editingItem ? { initialStock: parsedInitialStock } : {}),
-      minStockThreshold: parsedMinThreshold,
-      isStudentIssuable: itemForm.isStudentIssuable,
-      isPaidForStudent: itemForm.isStudentIssuable ? itemForm.isPaidForStudent : false,
-    });
   };
 
   const hasActiveFilters =
     searchQuery !== '' || categoryFilter !== 'ALL' || issuableFilter !== 'ALL';
-
-  const estimatedIssueTotalPaise =
-    selectedItem && issueMode === 'STUDENT_ISSUE' && issuePaidOverride
-      ? (selectedItem.price || 0) * Math.max(1, Number(issueQuantity) || 0)
-      : 0;
 
   return (
     <div className="flex flex-col gap-6">
@@ -1086,519 +754,36 @@ export default function InventoryDashboardPage() {
         </>
       )}
 
-      {/* Atomic Issue Modal */}
-      <Dialog
-        open={issueModalOpen}
-        onOpenChange={(open) => {
-          if (!issueMutation.isPending) {
-            setIssueModalOpen(open);
-          }
+      <IssueInventoryDialog
+        isOpen={issueModalOpen}
+        onClose={() => {
+          setIssueModalOpen(false);
+          setSelectedItem(null);
         }}
-      >
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Issue Stock Item</DialogTitle>
-            <DialogDescription>
-              {selectedItem
-                ? `${selectedItem.name} · ${selectedItem.stockQuantity} ${selectedItem.unit || 'pcs'} in stock`
-                : 'Select distribution recipient and quantity.'}
-            </DialogDescription>
-          </DialogHeader>
-          <form onSubmit={handleIssue} className="space-y-4 pt-1">
-            {issueErrors.form && (
-              <div
-                role="alert"
-                className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive"
-              >
-                {issueErrors.form}
-              </div>
-            )}
-            {selectedItem && (
-              <div className="space-y-2">
-                <div className="grid grid-cols-2 gap-2 rounded-xl border border-border bg-muted/35 p-1">
-                  <button
-                    type="button"
-                    disabled={!selectedItem.isStudentIssuable}
-                    title={
-                      !selectedItem.isStudentIssuable
-                        ? "Mark this item as 'Issuable to Students' in Edit Item before issuing it to a student."
-                        : undefined
-                    }
-                    onClick={() => {
-                      setIssueErrors((prev) => ({ ...prev, form: undefined }));
-                      setIssueMode('STUDENT_ISSUE');
-                    }}
-                    className={cn(
-                      'rounded-lg px-3 py-2 text-xs font-semibold transition-colors',
-                      issueMode === 'STUDENT_ISSUE'
-                        ? 'bg-card text-foreground shadow-xs'
-                        : 'text-muted-foreground hover:text-foreground',
-                      !selectedItem.isStudentIssuable && 'cursor-not-allowed opacity-50',
-                    )}
-                  >
-                    Issue to Student
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIssueErrors((prev) => ({ ...prev, form: undefined }));
-                      setIssueMode('INTERNAL_USE');
-                    }}
-                    className={cn(
-                      'rounded-lg px-3 py-2 text-xs font-semibold transition-colors',
-                      issueMode === 'INTERNAL_USE'
-                        ? 'bg-card text-foreground shadow-xs'
-                        : 'text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    Internal Branch Use
-                  </button>
-                </div>
-                {!selectedItem.isStudentIssuable && (
-                  <p className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
-                    Mark this item as &apos;Issuable to Students&apos; in Edit Item before issuing it to a student.
-                  </p>
-                )}
-              </div>
-            )}
+        item={selectedItem}
+        activeBranchId={activeBranchId}
+      />
 
-            {issueMode === 'STUDENT_ISSUE' && (
-              <div className="space-y-2">
-                <Label htmlFor="issue-student-select">
-                  Student <span className="text-destructive">*</span>
-                </Label>
-                <StudentSearchCombobox
-                  id="issue-student-select"
-                  value={studentId}
-                  onChange={(val) => {
-                    setIssueErrors((prev) => ({ ...prev, studentId: undefined }));
-                    setStudentId(val);
-                  }}
-                  disabled={issueMutation.isPending}
-                />
-                {issueErrors.studentId && (
-                  <p className="text-xs font-medium text-destructive">{issueErrors.studentId}</p>
-                )}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <Label htmlFor="quantity">
-                  Quantity ({selectedItem?.unit || 'pcs'}) <span className="text-destructive">*</span>
-                </Label>
-                <NumericInput
-                  id="quantity"
-                  allowDecimal={false}
-                  placeholder="1"
-                  required
-                  aria-invalid={!!issueErrors.quantity}
-                  disabled={issueMutation.isPending}
-                  value={issueQuantity}
-                  onValueChange={(value) => {
-                    setIssueErrors((prev) => ({ ...prev, quantity: undefined }));
-                    setIssueQuantity(value);
-                  }}
-                />
-                {issueErrors.quantity && (
-                  <p className="text-xs font-medium text-destructive">{issueErrors.quantity}</p>
-                )}
-              </div>
-
-              {issueMode === 'STUDENT_ISSUE' && issuePaidOverride && (
-                <div className="space-y-2">
-                  <Label htmlFor="issue-due-date">Fee Due Date</Label>
-                  <Input
-                    id="issue-due-date"
-                    type="date"
-                    value={issueDueDate}
-                    onChange={(e) => setIssueDueDate(e.target.value)}
-                    className="numeric"
-                  />
-                </div>
-              )}
-            </div>
-
-            {issueMode === 'STUDENT_ISSUE' && selectedItem && (
-              <div className="space-y-2 rounded-xl border border-border bg-muted/35 p-3.5">
-                <div className="flex items-start gap-2.5">
-                  <Checkbox
-                    id="issue-paid-toggle"
-                    checked={issuePaidOverride}
-                    onChange={(e) => setIssuePaidOverride(e.target.checked)}
-                    className="mt-0.5"
-                  />
-                  <div className="space-y-0.5 text-xs">
-                    <Label htmlFor="issue-paid-toggle" className="cursor-pointer font-semibold">
-                      Bill Student Fee Ledger ({formatCurrencyFromPaise(selectedItem.price)}/
-                      {selectedItem.unit || 'pcs'})
-                    </Label>
-                    <p className="text-muted-foreground">
-                      {issuePaidOverride && estimatedIssueTotalPaise > 0
-                        ? `Automatically posts a ${formatCurrencyFromPaise(estimatedIssueTotalPaise)} Inventory Charge installment to this student's fees.`
-                        : 'Recorded as a free student issuance with ₹0 fee charge.'}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <Label htmlFor="remarks">Note / Remarks (Optional)</Label>
-              <Input
-                id="remarks"
-                disabled={issueMutation.isPending}
-                value={issueRemarks}
-                onChange={(e) => setIssueRemarks(e.target.value)}
-                placeholder={
-                  issueMode === 'STUDENT_ISSUE'
-                    ? 'e.g. Semester 1 printed module kit'
-                    : 'e.g. Classroom A3 lab setup'
-                }
-              />
-            </div>
-
-            <DialogFooter className="border-t border-border pt-4">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={issueMutation.isPending}
-                onClick={() => setIssueModalOpen(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                disabled={
-                  (issueMode === 'STUDENT_ISSUE' &&
-                    (!selectedItem?.isStudentIssuable || !studentId)) ||
-                  issueMutation.isPending
-                }
-                isLoading={issueMutation.isPending}
-              >
-                {!issueMutation.isPending && <Send className="h-3.5 w-3.5" aria-hidden="true" />}
-                {issueMutation.isPending ? 'Issuing…' : 'Confirm Issue'}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Restock Modal */}
-      <Dialog
-        open={restockModalOpen}
-        onOpenChange={(open) => {
-          if (!restockMutation.isPending) {
-            setRestockModalOpen(open);
-          }
+      <RestockInventoryDialog
+        isOpen={restockModalOpen}
+        onClose={() => {
+          setRestockModalOpen(false);
+          setRestockInitialItem(null);
         }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Replenish Stock</DialogTitle>
-            <DialogDescription>
-              Add newly received units to existing catalog stock levels.
-            </DialogDescription>
-          </DialogHeader>
-          <form onSubmit={handleRestock} className="space-y-4 pt-1">
-            <div className="space-y-2">
-              <Label htmlFor="restock-item">
-                Inventory Item <span className="text-destructive">*</span>
-              </Label>
-              <Select
-                value={restockItemId}
-                onValueChange={(value) => {
-                  setRestockErrors((prev) => ({ ...prev, itemId: undefined }));
-                  setRestockItemId(value);
-                }}
-              >
-                <SelectTrigger id="restock-item" aria-label="Select item to restock">
-                  <SelectValue placeholder="Choose item..." />
-                </SelectTrigger>
-                <SelectContent>
-                  {inventory.map((item) => (
-                    <SelectItem key={item.id} value={item.id}>
-                      {item.name} ({item.stockQuantity} {item.unit || 'pcs'} left)
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {restockErrors.itemId && (
-                <p className="text-xs font-medium text-destructive">{restockErrors.itemId}</p>
-              )}
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="restock-qty">
-                Units Received <span className="text-destructive">*</span>
-              </Label>
-              <NumericInput
-                id="restock-qty"
-                allowDecimal={false}
-                placeholder="10"
-                required
-                aria-invalid={!!restockErrors.quantity}
-                value={restockQty}
-                onValueChange={(value) => {
-                  setRestockErrors((prev) => ({ ...prev, quantity: undefined }));
-                  setRestockQty(value);
-                }}
-              />
-              {restockErrors.quantity && (
-                <p className="text-xs font-medium text-destructive">{restockErrors.quantity}</p>
-              )}
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="restock-remarks">Supplier / PO Note (Optional)</Label>
-              <Input
-                id="restock-remarks"
-                value={restockRemarks}
-                onChange={(e) => setRestockRemarks(e.target.value)}
-                placeholder="e.g. Vendor invoice #PO-402"
-              />
-            </div>
-            <DialogFooter className="border-t border-border pt-4">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setRestockModalOpen(false)}
-                disabled={restockMutation.isPending}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" isLoading={restockMutation.isPending}>
-                {restockMutation.isPending ? 'Adding Stock…' : 'Add Stock'}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+        inventory={inventory}
+        initialItem={restockInitialItem}
+        activeBranchId={activeBranchId}
+      />
 
-      {/* Add / Edit Catalog Item Modal */}
-      <Dialog
-        open={itemModalOpen}
-        onOpenChange={(open) => {
-          if (!saveItemMutation.isPending) {
-            setItemModalOpen(open);
-          }
+      <InventoryItemDialog
+        isOpen={itemModalOpen}
+        onClose={() => {
+          setItemModalOpen(false);
+          setEditingItem(null);
         }}
-      >
-        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{editingItem ? 'Edit Inventory Item' : 'Add Inventory Item'}</DialogTitle>
-            <DialogDescription>
-              Configure SKU pricing, unit of measure, and student fee auto-billing policy.
-            </DialogDescription>
-          </DialogHeader>
-          <form onSubmit={handleSaveItem} className="space-y-4 pt-1">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <Label htmlFor="item-name">
-                  Item Name <span className="text-destructive">*</span>
-                </Label>
-                <Input
-                  id="item-name"
-                  required
-                  aria-invalid={!!itemErrors.name}
-                  value={itemForm.name}
-                  onChange={(e) => {
-                    setItemErrors((prev) => ({ ...prev, name: undefined }));
-                    setItemForm({ ...itemForm, name: e.target.value });
-                  }}
-                  placeholder="e.g. JEE Physics Module Set"
-                />
-                {itemErrors.name && (
-                  <p className="text-xs font-medium text-destructive">{itemErrors.name}</p>
-                )}
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="item-category">
-                  Category <span className="text-destructive">*</span>
-                </Label>
-                <Select
-                  value={itemForm.category}
-                  onValueChange={(value) =>
-                    setItemForm({ ...itemForm, category: value as InventoryCategory })
-                  }
-                >
-                  <SelectTrigger id="item-category">
-                    <SelectValue placeholder="Category" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {INVENTORY_CATEGORIES.map((cat) => (
-                      <SelectItem key={cat} value={cat}>
-                        {CATEGORY_LABEL_MAP.get(cat) ?? cat}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-              <div className="space-y-2">
-                <Label htmlFor="item-sku">
-                  SKU / Code <span className="text-destructive">*</span>
-                </Label>
-                <Input
-                  id="item-sku"
-                  required
-                  aria-invalid={!!itemErrors.sku}
-                  value={itemForm.sku}
-                  onChange={(e) => {
-                    setItemErrors((prev) => ({ ...prev, sku: undefined }));
-                    setItemForm({ ...itemForm, sku: e.target.value });
-                  }}
-                  placeholder="PHY-MOD-01"
-                  className="numeric uppercase"
-                />
-                {itemErrors.sku && (
-                  <p className="text-xs font-medium text-destructive">{itemErrors.sku}</p>
-                )}
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="item-unit">Unit</Label>
-                <Input
-                  id="item-unit"
-                  value={itemForm.unit}
-                  onChange={(e) => setItemForm({ ...itemForm, unit: e.target.value })}
-                  placeholder="pcs / set / kit"
-                />
-              </div>
-
-              <div className="col-span-2 space-y-2 sm:col-span-1">
-                <Label htmlFor="item-price">
-                  Unit Price (₹) <span className="text-destructive">*</span>
-                </Label>
-                <NumericInput
-                  id="item-price"
-                  allowDecimal
-                  maxDecimals={2}
-                  placeholder="500"
-                  aria-invalid={!!itemErrors.price}
-                  value={itemForm.price}
-                  onValueChange={(value) => {
-                    setItemErrors((prev) => ({ ...prev, price: undefined }));
-                    setItemForm({ ...itemForm, price: value });
-                  }}
-                />
-                {itemErrors.price && (
-                  <p className="text-xs font-medium text-destructive">{itemErrors.price}</p>
-                )}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {!editingItem && (
-                <div className="space-y-2">
-                  <Label htmlFor="item-stock">Opening Stock</Label>
-                  <NumericInput
-                    id="item-stock"
-                    allowDecimal={false}
-                    placeholder="50"
-                    aria-invalid={!!itemErrors.initialStock}
-                    value={itemForm.initialStock}
-                    onValueChange={(value) => {
-                      setItemErrors((prev) => ({ ...prev, initialStock: undefined }));
-                      setItemForm({ ...itemForm, initialStock: value });
-                    }}
-                  />
-                  {itemErrors.initialStock && (
-                    <p className="text-xs font-medium text-destructive">
-                      {itemErrors.initialStock}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              <div className="space-y-2">
-                <Label htmlFor="item-threshold">Low Stock Threshold</Label>
-                <NumericInput
-                  id="item-threshold"
-                  allowDecimal={false}
-                  placeholder="10"
-                  aria-invalid={!!itemErrors.minStockThreshold}
-                  value={itemForm.minStockThreshold}
-                  onValueChange={(value) => {
-                    setItemErrors((prev) => ({ ...prev, minStockThreshold: undefined }));
-                    setItemForm({ ...itemForm, minStockThreshold: value });
-                  }}
-                />
-                {itemErrors.minStockThreshold && (
-                  <p className="text-xs font-medium text-destructive">
-                    {itemErrors.minStockThreshold}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div className="space-y-3 rounded-xl border border-border bg-muted/35 p-4">
-              <div className="flex items-start gap-2.5">
-                <Checkbox
-                  id="item-issuable-toggle"
-                  checked={itemForm.isStudentIssuable}
-                  onChange={(e) =>
-                    setItemForm({
-                      ...itemForm,
-                      isStudentIssuable: e.target.checked,
-                      isPaidForStudent: e.target.checked ? itemForm.isPaidForStudent : false,
-                    })
-                  }
-                  className="mt-0.5"
-                />
-                <div className="space-y-0.5 text-xs">
-                  <Label htmlFor="item-issuable-toggle" className="cursor-pointer font-semibold">
-                    Issuable to Students
-                  </Label>
-                  <p className="text-muted-foreground">
-                    Enable for study books, uniforms, lab kits, or ID accessories distributed to learners.
-                  </p>
-                </div>
-              </div>
-
-              {itemForm.isStudentIssuable && (
-                <div className="flex items-start gap-2.5 border-t border-border/70 pt-3">
-                  <Checkbox
-                    id="item-paid-toggle"
-                    checked={itemForm.isPaidForStudent}
-                    onChange={(e) =>
-                      setItemForm({ ...itemForm, isPaidForStudent: e.target.checked })
-                    }
-                    className="mt-0.5"
-                  />
-                  <div className="space-y-0.5 text-xs">
-                    <Label htmlFor="item-paid-toggle" className="cursor-pointer font-semibold">
-                      Paid Item (Auto-bill student Fee Ledger on issue)
-                    </Label>
-                    <p className="text-muted-foreground">
-                      When enabled, issuing this item to a student automatically posts an Inventory Charge fee installment.
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <DialogFooter className="border-t border-border pt-4">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setItemModalOpen(false)}
-                disabled={saveItemMutation.isPending}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" isLoading={saveItemMutation.isPending}>
-                {saveItemMutation.isPending
-                  ? 'Saving…'
-                  : editingItem
-                    ? 'Save Changes'
-                    : 'Create Item'}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+        editingItem={editingItem}
+        activeBranchId={activeBranchId}
+      />
     </div>
   );
 }

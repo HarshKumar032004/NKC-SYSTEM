@@ -13,6 +13,8 @@ import { toast } from 'sonner';
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
+import { useBatches } from '@/lib/hooks/use-batches';
+import { useRooms } from '@/lib/hooks/use-rooms';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -53,7 +55,7 @@ type FilterType = 'ALL' | 'BATCH' | 'TEACHER' | 'ROOM';
 
 interface FilterEntityOption {
   id: string;
-  name?: string | null;
+  name: string;
   sessionId?: string | null;
 }
 
@@ -89,31 +91,21 @@ export default function TimetablePage() {
     enabled: !!activeBranchId,
   });
 
-  // Secondary filter entity datasets
-  const { data: batches = [] } = useQuery<FilterEntityOption[]>({
-    queryKey: ['timetable-filter-batches', activeBranchId, effectiveSessionId],
-    queryFn: async () =>
-      (
-        await apiClient.get<FilterEntityOption[]>('/operations/batches', {
-          params: effectiveSessionId !== 'ALL' ? { sessionId: effectiveSessionId } : undefined,
-        })
-      ).data,
-    enabled: !!activeBranchId && filterType === 'BATCH',
-    staleTime: 5 * 60 * 1000,
+  // Secondary filter entity datasets (reusing shared reference caches)
+  const { batches } = useBatches<FilterEntityOption>({
+    sessionId: effectiveSessionId,
+    enabled: filterType === 'BATCH',
   });
 
   const { data: teachers = [] } = useQuery<FilterEntityOption[]>({
-    queryKey: ['timetable-filter-teachers', activeBranchId],
+    queryKey: ['teachers', activeBranchId],
     queryFn: async () => (await apiClient.get<FilterEntityOption[]>('/hr/teachers')).data,
     enabled: !!activeBranchId && filterType === 'TEACHER',
     staleTime: 5 * 60 * 1000,
   });
 
-  const { data: rooms = [] } = useQuery<FilterEntityOption[]>({
-    queryKey: ['timetable-filter-rooms', activeBranchId],
-    queryFn: async () => (await apiClient.get<FilterEntityOption[]>('/operations/rooms')).data,
-    enabled: !!activeBranchId && filterType === 'ROOM',
-    staleTime: 5 * 60 * 1000,
+  const { rooms } = useRooms<FilterEntityOption>({
+    enabled: filterType === 'ROOM',
   });
 
   const secondaryOptions =

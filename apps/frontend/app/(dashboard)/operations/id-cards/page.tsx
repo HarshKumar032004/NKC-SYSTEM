@@ -23,6 +23,7 @@ import { toast } from 'sonner';
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
+import { useBatches } from '@/lib/hooks/use-batches';
 import { useAuthStore } from '@/store/auth-store';
 import { StudentSearchCombobox } from '@/components/operations/entity-combobox';
 import { Badge } from '@/components/ui/badge';
@@ -158,7 +159,7 @@ export default function IdCardStudioPage() {
   const { sessions, currentSession } = useAcademicSessions();
 
   const { data: branchesList = [] } = useQuery<BranchMeta[]>({
-    queryKey: ['branches-idcard-meta', activeBranchId],
+    queryKey: ['branches'],
     queryFn: async () => {
       const res = await apiClient.get<BranchMeta[]>('/branches');
       return Array.isArray(res.data) ? res.data : [];
@@ -172,16 +173,8 @@ export default function IdCardStudioPage() {
     [branchesList, activeBranchId],
   );
 
-  const { data: batchesList = [] } = useQuery<BatchOption[]>({
-    queryKey: ['operations-batches', activeBranchId],
-    queryFn: async () => {
-      const res = await apiClient.get<BatchOption[]>('/operations/batches', {
-        params: { branchId: activeBranchId },
-      });
-      return Array.isArray(res.data) ? res.data : [];
-    },
-    enabled: !!activeBranchId,
-    staleTime: 5 * 60 * 1000,
+  const { batches: batchesList } = useBatches<BatchOption>({
+    enabled: activeMode === 'bulk',
   });
 
   const filteredBatches = useMemo(() => {

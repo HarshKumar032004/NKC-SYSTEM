@@ -6,7 +6,6 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { format } from 'date-fns';
 import {
   ArrowLeft,
-  Calculator,
   CheckCircle2,
   IndianRupee,
   Lock,
@@ -22,6 +21,7 @@ import { EMPLOYEE_CATEGORY_LABELS } from '@nkc/shared-types';
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+import { EditPayrollModal, type PayrollEntryStatus } from '../components/edit-payroll-modal';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -35,17 +35,7 @@ import {
 } from '@/components/ui/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
-import { Label } from '@/components/ui/label';
-import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
 import {
   Select,
@@ -64,7 +54,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 
-type PayrollStatus = 'PENDING' | 'PROCESSED' | 'PAID';
+type PayrollStatus = PayrollEntryStatus;
 
 interface UnifiedPayrollEntry {
   id: string;
@@ -115,11 +105,7 @@ export default function PayrollProcessingPage() {
   const [targetYear, setTargetYear] = useState(currentYear);
   const [groupFilter, setGroupFilter] = useState<'ALL' | 'TEACHING' | 'NON_TEACHING'>('ALL');
   const [markingId, setMarkingId] = useState<string | null>(null);
-
   const [editingEntry, setEditingEntry] = useState<UnifiedPayrollEntry | null>(null);
-  const [bonusInput, setBonusInput] = useState('0');
-  const [deductionsInput, setDeductionsInput] = useState('0');
-  const [statusInput, setStatusInput] = useState<PayrollStatus>('PENDING');
 
   const yearOptions = useMemo(
     () => [currentYear - 2, currentYear - 1, currentYear, currentYear + 1],
@@ -169,15 +155,9 @@ export default function PayrollProcessingPage() {
     },
   });
 
-  const updatePayrollMutation = useMutation({
-    mutationFn: async ({
-      id,
-      data,
-    }: {
-      id: string;
-      data: { bonus?: number; deductions?: number; status?: PayrollStatus };
-    }) => {
-      const response = await apiClient.put(`/hr/payroll/${id}`, data);
+  const markPaidMutation = useMutation({
+    mutationFn: async (payrollId: string) => {
+      const response = await apiClient.put(`/hr/payroll/${payrollId}`, { status: 'PAID' });
       return response.data;
     },
     onSuccess: () => {
@@ -188,7 +168,6 @@ export default function PayrollProcessingPage() {
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       queryClient.invalidateQueries({ queryKey: ['reports'] });
       toast.success('Payroll record updated and synced with Dashboard cashflow.');
-      setEditingEntry(null);
     },
     onError: (err: unknown) => {
       toast.error(getApiErrorMessage(err, 'Failed to update payroll record.'));
@@ -223,16 +202,6 @@ export default function PayrollProcessingPage() {
     };
   }, [payrollEntries]);
 
-  const previewNetPaise = useMemo(() => {
-    if (!editingEntry) return 0;
-    const parsedBonus = Math.max(0, Math.round((Number.parseFloat(bonusInput) || 0) * 100));
-    const parsedDeductions = Math.max(
-      0,
-      Math.round((Number.parseFloat(deductionsInput) || 0) * 100),
-    );
-    return editingEntry.amountPaid + parsedBonus - parsedDeductions;
-  }, [bonusInput, deductionsInput, editingEntry]);
-
   if (!canManageHR) {
     return (
       <Card>
@@ -251,39 +220,11 @@ export default function PayrollProcessingPage() {
   const openEditModal = (entry: UnifiedPayrollEntry) => {
     if (entry.status === 'PAID') return;
     setEditingEntry(entry);
-    setBonusInput((entry.bonus / 100).toFixed(2));
-    setDeductionsInput((entry.deductions / 100).toFixed(2));
-    setStatusInput(entry.status);
-  };
-
-  const handleSaveAdjustment = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingEntry || editingEntry.status === 'PAID') return;
-
-    const bonusPaise = Math.round((Number.parseFloat(bonusInput) || 0) * 100);
-    const deductionsPaise = Math.round((Number.parseFloat(deductionsInput) || 0) * 100);
-
-    if (bonusPaise < 0 || deductionsPaise < 0) {
-      toast.error('Bonus and deductions must be zero or positive.');
-      return;
-    }
-
-    updatePayrollMutation.mutate({
-      id: editingEntry.id,
-      data: {
-        bonus: bonusPaise,
-        deductions: deductionsPaise,
-        status: statusInput,
-      },
-    });
   };
 
   const handleMarkPaid = (payrollId: string) => {
     setMarkingId(payrollId);
-    updatePayrollMutation.mutate({
-      id: payrollId,
-      data: { status: 'PAID' },
-    });
+    markPaidMutation.mutate(payrollId);
   };
 
   const periodLabel = format(new Date(targetYear, targetMonth - 1), 'MMMM yyyy');
@@ -589,7 +530,7 @@ export default function PayrollProcessingPage() {
                                 variant="outline"
                                 size="sm"
                                 onClick={() => openEditModal(record)}
-                                disabled={updatePayrollMutation.isPending}
+                                disabled={markPaidMutation.isPending}
                               >
                                 <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                                 Adjust
@@ -598,7 +539,7 @@ export default function PayrollProcessingPage() {
                                 type="button"
                                 size="sm"
                                 isLoading={markingId === record.id}
-                                disabled={updatePayrollMutation.isPending}
+                                disabled={markPaidMutation.isPending}
                                 onClick={() => handleMarkPaid(record.id)}
                               >
                                 {markingId !== record.id && (
@@ -619,114 +560,11 @@ export default function PayrollProcessingPage() {
         </>
       )}
 
-      {/* Update Payroll Adjustment Modal */}
-      <Dialog
-        open={!!editingEntry}
-        onOpenChange={(open) => {
-          if (!open && !updatePayrollMutation.isPending) {
-            setEditingEntry(null);
-          }
-        }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Calculator className="h-4 w-4 text-primary" aria-hidden="true" />
-              Update Payroll Entry
-            </DialogTitle>
-            <DialogDescription>
-              {editingEntry?.employeeName} · {periodLabel}
-            </DialogDescription>
-          </DialogHeader>
-
-          {editingEntry && (
-            <form onSubmit={handleSaveAdjustment} className="space-y-4 pt-1">
-              <div className="flex items-center justify-between rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-sm">
-                <span className="text-muted-foreground">Calculated Base Pay</span>
-                <span className="numeric font-semibold text-foreground">
-                  {formatCurrencyFromPaise(editingEntry.amountPaid)}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="payroll-bonus">Bonus (₹)</Label>
-                  <div className="relative">
-                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-primary">
-                      +₹
-                    </span>
-                    <NumericInput
-                      id="payroll-bonus"
-                      allowDecimal
-                      maxDecimals={2}
-                      placeholder="0.00"
-                      className="pl-9"
-                      value={bonusInput}
-                      onValueChange={setBonusInput}
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="payroll-deductions">Deductions (₹)</Label>
-                  <div className="relative">
-                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-destructive">
-                      −₹
-                    </span>
-                    <NumericInput
-                      id="payroll-deductions"
-                      allowDecimal
-                      maxDecimals={2}
-                      placeholder="0.00"
-                      className="pl-9"
-                      value={deductionsInput}
-                      onValueChange={setDeductionsInput}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="payroll-status">Status</Label>
-                <Select
-                  value={statusInput}
-                  onValueChange={(v) => setStatusInput(v as PayrollStatus)}
-                >
-                  <SelectTrigger id="payroll-status">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="PENDING">Pending</SelectItem>
-                    <SelectItem value="PROCESSED">Processed</SelectItem>
-                    <SelectItem value="PAID">Paid (Lock &amp; Settle)</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="flex items-center justify-between rounded-lg border border-primary/25 bg-primary-subtle px-3.5 py-2.5 text-sm">
-                <span className="font-medium text-foreground">Net Payable Preview</span>
-                <span className="numeric text-base font-bold text-primary">
-                  {formatCurrencyFromPaise(Math.max(0, previewNetPaise))}
-                </span>
-              </div>
-
-              <DialogFooter className="border-t border-border pt-4">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setEditingEntry(null)}
-                  disabled={updatePayrollMutation.isPending}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" isLoading={updatePayrollMutation.isPending}>
-                  Save Payroll Entry
-                </Button>
-              </DialogFooter>
-            </form>
-          )}
-        </DialogContent>
-      </Dialog>
+      <EditPayrollModal
+        entry={editingEntry}
+        periodLabel={periodLabel}
+        onClose={() => setEditingEntry(null)}
+      />
     </div>
   );
 }

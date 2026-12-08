@@ -1,8 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { zodResolver } from '@hookform/resolvers/zod';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   CalendarRange,
   Layers,
@@ -15,14 +14,13 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useForm, useWatch } from 'react-hook-form';
 import { toast } from 'sonner';
-import { z } from 'zod';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
-import { useAuthStore } from '@/store/auth-store';
+import { useBatches } from '@/lib/hooks/use-batches';
+import { BatchFormDialog } from './components/batch-form-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -42,16 +40,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { EmptyState } from '@/components/ui/empty-state';
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
-import { NumericInput } from '@/components/ui/numeric-input';
 import { PageHeader } from '@/components/ui/page-header';
 import {
   Select,
@@ -90,34 +79,6 @@ interface BatchRecord {
   };
 }
 
-const batchSchema = z
-  .object({
-    name: z.string().trim().min(2, 'Batch name must be at least 2 characters'),
-    capacity: z.preprocess(
-      (v) => (v === '' || v === null || v === undefined ? undefined : v),
-      z.coerce
-        .number({ message: 'Capacity is required' })
-        .int('Capacity must be a whole number')
-        .min(1, 'Capacity must be at least 1'),
-    ),
-    sessionId: z.string().uuid('Academic session is required'),
-    startDate: z.string().min(1, 'Start date is required'),
-    endDate: z.string().min(1, 'End date is required'),
-  })
-  .refine(
-    (data) => {
-      if (!data.startDate || !data.endDate) return true;
-      return new Date(data.startDate) < new Date(data.endDate);
-    },
-    {
-      message: 'End date must be after start date',
-      path: ['endDate'],
-    },
-  );
-
-type BatchFormInput = z.input<typeof batchSchema>;
-type BatchFormValues = z.infer<typeof batchSchema>;
-
 function formatDateBadge(value?: string | null): string {
   if (!value) return '—';
   const parsed = new Date(value);
@@ -126,62 +87,25 @@ function formatDateBadge(value?: string | null): string {
 }
 
 export default function BatchesPage() {
-  const { activeBranchId } = useAuthStore();
   const queryClient = useQueryClient();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [sessionFilter, setSessionFilter] = useState('ALL');
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [isEditOpen, setIsEditOpen] = useState(false);
+  const [isFormOpen, setIsFormOpen] = useState(false);
+  const [editingBatch, setEditingBatch] = useState<BatchRecord | null>(null);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [selectedBatch, setSelectedBatch] = useState<BatchRecord | null>(null);
 
   const { sessions, currentSession } = useAcademicSessions();
 
   const {
-    data: batches = [],
+    batches,
+    allBatches,
     isLoading,
     isError,
     refetch,
-  } = useQuery<BatchRecord[]>({
-    queryKey: ['batches', activeBranchId, sessionFilter],
-    queryFn: async () => {
-      const res = await apiClient.get<BatchRecord[]>('/operations/batches', {
-        params: {
-          branchId: activeBranchId,
-          ...(sessionFilter !== 'ALL' ? { sessionId: sessionFilter } : {}),
-        },
-      });
-      return res.data;
-    },
-    enabled: !!activeBranchId,
-    staleTime: 5 * 60 * 1000,
-    placeholderData: keepPreviousData,
-  });
-
-  const getDefaultCreateValues = (): BatchFormValues => ({
-    name: '',
-    capacity: 60,
-    sessionId: currentSession?.id ?? sessions[0]?.id ?? '',
-    startDate: currentSession?.startDate
-      ? new Date(currentSession.startDate).toISOString().split('T')[0]
-      : new Date().toISOString().split('T')[0],
-    endDate: currentSession?.endDate
-      ? new Date(currentSession.endDate).toISOString().split('T')[0]
-      : new Date(new Date().setFullYear(new Date().getFullYear() + 1)).toISOString().split('T')[0],
-  });
-
-  const createMutation = useMutation({
-    mutationFn: (data: BatchFormValues) => apiClient.post('/operations/batches', data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['batches'] });
-      setIsCreateOpen(false);
-      createForm.reset(getDefaultCreateValues());
-      toast.success('Batch created.');
-    },
-    onError: (error: unknown) => {
-      toast.error(getApiErrorMessage(error, 'Failed to create batch.'));
-    },
+  } = useBatches<BatchRecord>({
+    sessionId: sessionFilter === 'ALL' ? null : sessionFilter,
   });
 
   const initBatchesMutation = useMutation({
@@ -200,19 +124,6 @@ export default function BatchesPage() {
     },
   });
 
-  const updateMutation = useMutation({
-    mutationFn: (data: { id: string; payload: BatchFormValues }) =>
-      apiClient.put(`/operations/batches/${data.id}`, data.payload),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['batches'] });
-      setIsEditOpen(false);
-      toast.success('Batch updated.');
-    },
-    onError: (error: unknown) => {
-      toast.error(getApiErrorMessage(error, 'Failed to update batch.'));
-    },
-  });
-
   const deleteMutation = useMutation({
     mutationFn: (id: string) => apiClient.delete(`/operations/batches/${id}`),
     onSuccess: () => {
@@ -225,30 +136,6 @@ export default function BatchesPage() {
     },
   });
 
-  const createForm = useForm<BatchFormInput, unknown, BatchFormValues>({
-    resolver: zodResolver(batchSchema),
-    defaultValues: {
-      name: '',
-      capacity: 60,
-      sessionId: '',
-      startDate: new Date().toISOString().split('T')[0],
-      endDate: new Date(new Date().setFullYear(new Date().getFullYear() + 1))
-        .toISOString()
-        .split('T')[0],
-    },
-  });
-
-  const editForm = useForm<BatchFormInput, unknown, BatchFormValues>({
-    resolver: zodResolver(batchSchema),
-    defaultValues: {
-      name: '',
-      capacity: 60,
-      sessionId: '',
-      startDate: '',
-      endDate: '',
-    },
-  });
-
   const sessionLookup = useMemo(() => {
     const map = new Map<string, (typeof sessions)[number]>();
     for (const s of sessions) {
@@ -257,45 +144,20 @@ export default function BatchesPage() {
     return map;
   }, [sessions]);
 
-  const toDateInputValue = (value?: string | null): string => {
-    if (!value) return '';
-    const d = new Date(value);
-    if (Number.isNaN(d.getTime())) return '';
-    return d.toISOString().split('T')[0];
-  };
-
-  const applySessionDates = (targetForm: typeof createForm, sessionId: string) => {
-    const selected = sessionLookup.get(sessionId);
-    if (!selected) return;
-    const sStart = toDateInputValue(selected.startDate);
-    const sEnd = toDateInputValue(selected.endDate);
-    if (sStart) targetForm.setValue('startDate', sStart, { shouldValidate: true });
-    if (sEnd) targetForm.setValue('endDate', sEnd, { shouldValidate: true });
-  };
-
-  const watchedCreateSessionId = useWatch({ control: createForm.control, name: 'sessionId' });
-  const watchedEditSessionId = useWatch({ control: editForm.control, name: 'sessionId' });
-  const selectedCreateSession = watchedCreateSessionId
-    ? sessionLookup.get(watchedCreateSessionId)
-    : undefined;
-  const selectedEditSession = watchedEditSessionId
-    ? sessionLookup.get(watchedEditSessionId)
-    : undefined;
-
   const metrics = useMemo(() => {
     let totalCapacity = 0;
     let maxCap = 0;
-    for (const b of batches) {
+    for (const b of allBatches) {
       totalCapacity += b.capacity || 0;
       maxCap = Math.max(maxCap, b.capacity || 0);
     }
     return {
       totalSessions: sessions.length,
-      totalBatches: batches.length,
+      totalBatches: allBatches.length,
       totalCapacity,
       maxCap: Math.max(maxCap, 1),
     };
-  }, [batches, sessions.length]);
+  }, [allBatches, sessions.length]);
 
   const filteredBatches = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -313,20 +175,13 @@ export default function BatchesPage() {
   }, [batches, searchQuery, sessionFilter, sessionLookup]);
 
   const openCreateModal = () => {
-    createForm.reset(getDefaultCreateValues());
-    setIsCreateOpen(true);
+    setEditingBatch(null);
+    setIsFormOpen(true);
   };
 
   const handleEditClick = (batch: BatchRecord) => {
-    setSelectedBatch(batch);
-    editForm.reset({
-      name: batch.name,
-      capacity: batch.capacity,
-      sessionId: batch.sessionId ?? batch.session?.id ?? currentSession?.id ?? sessions[0]?.id ?? '',
-      startDate: batch.startDate ? new Date(batch.startDate).toISOString().split('T')[0] : '',
-      endDate: batch.endDate ? new Date(batch.endDate).toISOString().split('T')[0] : '',
-    });
-    setIsEditOpen(true);
+    setEditingBatch(batch);
+    setIsFormOpen(true);
   };
 
   const handleDeleteClick = (batch: BatchRecord) => {
@@ -599,304 +454,16 @@ export default function BatchesPage() {
         </>
       )}
 
-      {/* CREATE MODAL */}
-      <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Add New Batch</DialogTitle>
-            <DialogDescription>Configure cohort capacity, track, and schedule window.</DialogDescription>
-          </DialogHeader>
-          <Form {...createForm}>
-            <form
-              onSubmit={createForm.handleSubmit((data) => createMutation.mutate(data))}
-              className="space-y-4"
-            >
-              <FormField
-                control={createForm.control}
-                name="name"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      Name (e.g., Class 10, NEET, JEE, Class 7) <span className="text-destructive">*</span>
-                    </FormLabel>
-                    <FormControl>
-                      <Input placeholder="e.g., Class 10, NEET, JEE, Class 7" {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={createForm.control}
-                name="capacity"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      Capacity <span className="text-destructive">*</span>
-                    </FormLabel>
-                    <FormControl>
-                      <NumericInput
-                        allowDecimal={false}
-                        placeholder="60"
-                        name={field.name}
-                        ref={field.ref}
-                        onBlur={field.onBlur}
-                        value={
-                          field.value === undefined || field.value === null
-                            ? ''
-                            : (field.value as string | number)
-                        }
-                        onValueChange={(value) => field.onChange(value)}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={createForm.control}
-                name="sessionId"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      Academic Session <span className="text-destructive">*</span>
-                    </FormLabel>
-                    <Select
-                      onValueChange={(val) => {
-                        field.onChange(val);
-                        applySessionDates(createForm, val);
-                      }}
-                      value={field.value}
-                    >
-                      <FormControl>
-                        <SelectTrigger>
-                          <SelectValue placeholder="Select session" />
-                        </SelectTrigger>
-                      </FormControl>
-                      <SelectContent>
-                        {sessions.map((s) => (
-                          <SelectItem key={s.id} value={s.id}>
-                            <span className="numeric">{s.name}</span>
-                            {s.isCurrent ? ' (Current)' : ''}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              {selectedCreateSession && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/20 bg-primary-subtle/50 px-3 py-2 text-xs text-foreground">
-                  <span className="numeric">
-                    Synced with session <strong>{selectedCreateSession.name}</strong> ({formatDateBadge(selectedCreateSession.startDate)} → {formatDateBadge(selectedCreateSession.endDate)})
-                  </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 px-2 text-xs"
-                    onClick={() => applySessionDates(createForm, selectedCreateSession.id)}
-                  >
-                    Reset to session dates
-                  </Button>
-                </div>
-              )}
-              <div className="grid grid-cols-2 gap-4">
-                <FormField
-                  control={createForm.control}
-                  name="startDate"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Start Date <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input type="date" className="numeric" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={createForm.control}
-                  name="endDate"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        End Date <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input type="date" className="numeric" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-              <DialogFooter className="border-t border-border pt-4">
-                <Button type="button" variant="outline" onClick={() => setIsCreateOpen(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" isLoading={createMutation.isPending}>
-                  {createMutation.isPending ? 'Saving…' : 'Save Batch'}
-                </Button>
-              </DialogFooter>
-            </form>
-          </Form>
-        </DialogContent>
-      </Dialog>
-
-      {/* EDIT MODAL */}
-      <Dialog open={isEditOpen} onOpenChange={setIsEditOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Edit Batch</DialogTitle>
-            <DialogDescription>Modify cohort details and seat allocation.</DialogDescription>
-          </DialogHeader>
-          <Form {...editForm}>
-            <form
-              onSubmit={editForm.handleSubmit((data) => {
-                if (!selectedBatch) return;
-                updateMutation.mutate({ id: selectedBatch.id, payload: data });
-              })}
-              className="space-y-4"
-            >
-              <FormField
-                control={editForm.control}
-                name="name"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      Name <span className="text-destructive">*</span>
-                    </FormLabel>
-                    <FormControl>
-                      <Input {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={editForm.control}
-                name="capacity"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      Capacity <span className="text-destructive">*</span>
-                    </FormLabel>
-                    <FormControl>
-                      <NumericInput
-                        allowDecimal={false}
-                        placeholder="60"
-                        name={field.name}
-                        ref={field.ref}
-                        onBlur={field.onBlur}
-                        value={
-                          field.value === undefined || field.value === null
-                            ? ''
-                            : (field.value as string | number)
-                        }
-                        onValueChange={(value) => field.onChange(value)}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={editForm.control}
-                name="sessionId"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      Academic Session <span className="text-destructive">*</span>
-                    </FormLabel>
-                    <Select
-                      onValueChange={(val) => {
-                        field.onChange(val);
-                        applySessionDates(editForm, val);
-                      }}
-                      value={field.value}
-                    >
-                      <FormControl>
-                        <SelectTrigger>
-                          <SelectValue placeholder="Select session" />
-                        </SelectTrigger>
-                      </FormControl>
-                      <SelectContent>
-                        {sessions.map((s) => (
-                          <SelectItem key={s.id} value={s.id}>
-                            <span className="numeric">{s.name}</span>
-                            {s.isCurrent ? ' (Current)' : ''}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              {selectedEditSession && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/20 bg-primary-subtle/50 px-3 py-2 text-xs text-foreground">
-                  <span className="numeric">
-                    Allowed window for <strong>{selectedEditSession.name}</strong>: {formatDateBadge(selectedEditSession.startDate)} → {formatDateBadge(selectedEditSession.endDate)}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 px-2 text-xs"
-                    onClick={() => applySessionDates(editForm, selectedEditSession.id)}
-                  >
-                    Sync to session dates
-                  </Button>
-                </div>
-              )}
-              <div className="grid grid-cols-2 gap-4">
-                <FormField
-                  control={editForm.control}
-                  name="startDate"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Start Date <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input type="date" className="numeric" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={editForm.control}
-                  name="endDate"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        End Date <span className="text-destructive">*</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input type="date" className="numeric" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-              <DialogFooter className="border-t border-border pt-4">
-                <Button type="button" variant="outline" onClick={() => setIsEditOpen(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" isLoading={updateMutation.isPending}>
-                  {updateMutation.isPending ? 'Saving…' : 'Save Changes'}
-                </Button>
-              </DialogFooter>
-            </form>
-          </Form>
-        </DialogContent>
-      </Dialog>
+      <BatchFormDialog
+        isOpen={isFormOpen}
+        onClose={() => {
+          setIsFormOpen(false);
+          setEditingBatch(null);
+        }}
+        editingBatch={editingBatch}
+        sessions={sessions}
+        currentSession={currentSession}
+      />
 
       {/* DELETE CONFIRMATION */}
       <Dialog open={isDeleteOpen} onOpenChange={setIsDeleteOpen}>

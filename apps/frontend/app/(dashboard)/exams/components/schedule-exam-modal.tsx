@@ -11,6 +11,8 @@ import * as z from 'zod';
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
+import { useBatches } from '@/lib/hooks/use-batches';
+import { useRooms } from '@/lib/hooks/use-rooms';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -108,14 +110,7 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
   const queryClient = useQueryClient();
   const { sessions, currentSession } = useAcademicSessions();
 
-  const { data: batches = [] } = useQuery<BatchOption[]>({
-    queryKey: ['batches', activeBranchId],
-    queryFn: async () =>
-      (await apiClient.get<BatchOption[]>('/operations/batches', { params: { branchId: activeBranchId } }))
-        .data,
-    enabled: !!activeBranchId && isOpen,
-    staleTime: 5 * 60 * 1000,
-  });
+  const { batches } = useBatches<BatchOption>({ enabled: isOpen });
 
   const { data: teachers = [] } = useQuery<TeacherOption[]>({
     queryKey: ['teachers', activeBranchId],
@@ -126,17 +121,7 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
     staleTime: 5 * 60 * 1000,
   });
 
-  const { data: rooms = [] } = useQuery<RoomOption[]>({
-    queryKey: ['rooms', activeBranchId, 'active'],
-    queryFn: async () =>
-      (
-        await apiClient.get<RoomOption[]>('/operations/rooms', {
-          params: { branchId: activeBranchId, activeOnly: 'true' },
-        })
-      ).data,
-    enabled: !!activeBranchId && isOpen,
-    staleTime: 5 * 60 * 1000,
-  });
+  const { rooms } = useRooms<RoomOption>({ activeOnly: true, enabled: isOpen });
 
   const form = useForm<FormInput, unknown, FormValues>({
     resolver: zodResolver(formSchema),
