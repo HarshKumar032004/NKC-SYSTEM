@@ -6,10 +6,13 @@ import { TenantInterceptor } from '../tenant/tenant.interceptor';
 import { JwtStrategy } from '../../auth/strategies/jwt.strategy';
 import { CaslAbilityFactory } from '../../casl/casl-ability.factory';
 import {
+  getCachedPresignedUrl,
   invalidateActiveBranchCache,
   invalidateAuthUserCache,
+  invalidateCachedPresignedUrl,
   invalidateRolePermissionsCache,
   runWithTimeout,
+  setCachedPresignedUrl,
 } from './hot-lookup-cache';
 
 describe('HotLookupCache — Auth, Tenant & CASL Round-Trip Elimination', () => {
@@ -151,5 +154,23 @@ describe('HotLookupCache — Auth, Tenant & CASL Round-Trip Elimination', () => 
     invalidateRolePermissionsCache('BRANCH_ADMIN');
     await factory.createForUser(userPayload);
     assert.strictEqual(roleQueries, 2);
+  });
+
+  it('caches R2 presigned GET URLs per client scope and invalidates across all scopes on photo/document update', () => {
+    const s3ScopeA = { client: 'students' };
+    const s3ScopeB = { client: 'id-cards' };
+    const bucket = 'nkc-ims-vault';
+    const key = 'r2/students/stu-1/photos/avatar-1.jpg';
+
+    assert.strictEqual(getCachedPresignedUrl(s3ScopeA, bucket, key), undefined);
+    setCachedPresignedUrl(s3ScopeA, bucket, key, 'https://r2.example.com/signed-a', 60_000);
+    setCachedPresignedUrl(s3ScopeB, bucket, key, 'https://r2.example.com/signed-b', 60_000);
+
+    assert.strictEqual(getCachedPresignedUrl(s3ScopeA, bucket, key), 'https://r2.example.com/signed-a');
+    assert.strictEqual(getCachedPresignedUrl(s3ScopeB, bucket, key), 'https://r2.example.com/signed-b');
+
+    invalidateCachedPresignedUrl(bucket, key);
+    assert.strictEqual(getCachedPresignedUrl(s3ScopeA, bucket, key), undefined);
+    assert.strictEqual(getCachedPresignedUrl(s3ScopeB, bucket, key), undefined);
   });
 });

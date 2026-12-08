@@ -24,6 +24,7 @@ import {
 } from '@prisma/client';
 import { resolveStaffGroup, TEACHING_EMPLOYEE_CATEGORIES } from '@nkc/shared-types';
 import { PrismaService } from '../../prisma/prisma.service';
+import { invalidateCachedPresignedUrl } from '../../common/cache/hot-lookup-cache';
 import { STORAGE_CLIENT } from '../storage/storage.module';
 import {
   ALLOWED_EMPLOYEE_UPLOAD_MIMES,
@@ -176,19 +177,20 @@ export class EmployeesService {
       throw new NotFoundException('Employee not found in this branch.');
     }
 
-    const payrollRecords = await this.prisma.payrollRecord.findMany({
-      where: {
-        branchId,
-        OR: [
-          { employeeId: employee.id },
-          ...(employee.teacherProfileId ? [{ teacherId: employee.teacherProfileId }] : []),
-        ],
-      },
-      orderBy: [{ year: 'desc' }, { month: 'desc' }],
-      take: 36,
-    });
-
-    const signedPhotoUrl = await this.signPhotoUrl(employee.photoUrl);
+    const [payrollRecords, signedPhotoUrl] = await Promise.all([
+      this.prisma.payrollRecord.findMany({
+        where: {
+          branchId,
+          OR: [
+            { employeeId: employee.id },
+            ...(employee.teacherProfileId ? [{ teacherId: employee.teacherProfileId }] : []),
+          ],
+        },
+        orderBy: [{ year: 'desc' }, { month: 'desc' }],
+        take: 36,
+      }),
+      this.signPhotoUrl(employee.photoUrl),
+    ]);
 
     return {
       ...employee,
@@ -371,6 +373,10 @@ export class EmployeesService {
       });
     });
 
+    if (existing.photoUrl && updated.photoUrl && existing.photoUrl !== updated.photoUrl) {
+      invalidateCachedPresignedUrl(this.bucketName, existing.photoUrl);
+    }
+
     return {
       ...updated,
       rawPhotoKey: updated.photoUrl,
@@ -406,7 +412,7 @@ export class EmployeesService {
   ) {
     const employee = await this.prisma.employee.findFirst({
       where: { id: employeeId, branchId },
-      select: { id: true },
+      select: { id: true, photoUrl: true },
     });
     if (!employee) {
       throw new NotFoundException('Employee not found in this branch.');
@@ -450,7 +456,7 @@ export class EmployeesService {
   ) {
     const employee = await this.prisma.employee.findFirst({
       where: { id: employeeId, branchId },
-      select: { id: true },
+      select: { id: true, photoUrl: true },
     });
     if (!employee) {
       throw new NotFoundException('Employee not found in this branch.');
@@ -485,6 +491,10 @@ export class EmployeesService {
           where: { id: employeeId },
           data: { photoUrl: dto.fileKey },
         });
+        if (employee.photoUrl && employee.photoUrl !== dto.fileKey) {
+          invalidateCachedPresignedUrl(this.bucketName, employee.photoUrl);
+        }
+        invalidateCachedPresignedUrl(this.bucketName, dto.fileKey);
         return {
           fileKey: dto.fileKey,
           photoUrl: await this.signPhotoUrl(dto.fileKey),
@@ -548,6 +558,7 @@ export class EmployeesService {
     await this.prisma.employeeDocument.delete({
       where: { id: doc.id },
     });
+    invalidateCachedPresignedUrl(this.bucketName, doc.fileKey);
 
     if (this.s3Client && doc.fileKey.startsWith('r2/')) {
       await this.s3Client

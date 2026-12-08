@@ -12,6 +12,11 @@ import { Redis } from 'ioredis';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { maskPii } from '../../utils/mask-pii.util';
 import { buildStudentExamHistory } from '../../common/utils/grading.util';
+import {
+  getCachedPresignedUrl,
+  invalidateCachedPresignedUrl,
+  setCachedPresignedUrl,
+} from '../../common/cache/hot-lookup-cache';
 import { calculateFeePlan, resolveEffectiveInstallmentStatus } from '../fees/fee-calculator.util';
 import * as crypto from 'crypto';
 import {
@@ -80,11 +85,19 @@ export class StudentsService {
   private async signPhotoUrl(photoUrl: string | null): Promise<string | null> {
     if (!photoUrl) return null;
     if (photoUrl.startsWith('r2/')) {
+      const cached = getCachedPresignedUrl(this.s3Client, this.bucketName, photoUrl);
+      if (cached) {
+        return cached;
+      }
       const command = new GetObjectCommand({
         Bucket: this.bucketName,
         Key: photoUrl,
       });
-      return await getSignedUrl(this.s3Client, command, { expiresIn: 3600 });
+      const signedUrl = await getSignedUrl(this.s3Client, command, { expiresIn: 3600 });
+      if (signedUrl) {
+        setCachedPresignedUrl(this.s3Client, this.bucketName, photoUrl, signedUrl);
+      }
+      return signedUrl;
     }
     return photoUrl;
   }
@@ -949,6 +962,9 @@ export class StudentsService {
         },
       });
 
+      if (dataToUpdate.photoUrl !== undefined && student.photoUrl && dataToUpdate.photoUrl !== student.photoUrl) {
+        invalidateCachedPresignedUrl(this.bucketName, student.photoUrl);
+      }
       await this.logAudit(tx, user.id, AuditAction.UPDATE, student.id, student, updatedStudent, auditContext);
       updatedStudent.photoUrl = await this.signPhotoUrl(updatedStudent.photoUrl);
       return updatedStudent;
@@ -1286,7 +1302,8 @@ export class StudentsService {
         });
         return { document };
       } else {
-        // If it's a photo, just return the confirmed key so frontend can PATCH
+        // If it's a photo, invalidate any prior entry and return the confirmed key so frontend can PATCH
+        invalidateCachedPresignedUrl(this.bucketName, fileKey);
         return { fileKey };
       }
     } catch (error) {

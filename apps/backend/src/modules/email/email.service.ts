@@ -77,8 +77,9 @@ export class EmailService {
 
       if (error) {
         const message = error.message || 'Unknown Resend API error';
+        const statusCode = (error as { statusCode?: number }).statusCode;
         this.logger.error(
-          `Resend delivery failed for ${recipients} (${error.name ?? 'ResendError'}): ${message}`,
+          `Resend delivery failed for ${recipients} from="${from}" (${error.name ?? 'ResendError'}${statusCode ? ` status=${statusCode}` : ''}): ${message}`,
         );
         throw new Error(`Email delivery failed: ${message}`);
       }

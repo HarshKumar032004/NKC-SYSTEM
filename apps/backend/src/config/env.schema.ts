@@ -5,7 +5,7 @@ export const envValidationSchema = Joi.object({
   PORT: Joi.number().port().default(3001),
   API_PREFIX: Joi.string().default('api/v1'),
   CORS_ORIGIN: Joi.string().default('http://localhost:3000'),
-  FRONTEND_URL: Joi.string().uri().optional(),
+  FRONTEND_URL: Joi.string().uri({ scheme: ['http', 'https'] }).allow('').optional(),
   TRUST_PROXY: Joi.string().allow('').optional(),
   // Prisma connection URL (takes precedence for Prisma; built from parts for raw SQL if needed)
   DATABASE_URL: Joi.string().uri({ scheme: ['postgresql', 'postgres'] }).required(),

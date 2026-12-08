@@ -20,6 +20,7 @@ All authenticated pages live under `apps/frontend/app/(dashboard)/`. The shared 
 - For `SUPER_ADMIN`, `x-branch-id` header is automatically attached across all HTTP requests (GET, POST, PUT, PATCH, DELETE) when `activeBranchId` is set.
 - On 401: interceptor calls `POST /auth/refresh`, updates Zustand store, retries original request.
 - Branch switching via `useAuthStore.setBranchId()` cancels in-flight queries (`cancelQueries()`) and purges the TanStack Query cache (`clear()`) before updating the store, preventing cross-tenant data leakage. Query keys including `activeBranchId` re-fetch fresh tenant data.
+- Shared reference hooks (`lib/hooks/use-batches.ts`, `lib/hooks/use-rooms.ts`) normalize query keys (`['batches', effectiveBranchId]` and `['rooms', effectiveBranchId]`) with a 5-minute `staleTime`; secondary tabs and create/edit modals gate fetches (`enabled: isOpen` or active tab match) and isolate form keystroke state inside extracted modal components rendered over non-blurring GPU overlays.
 
 ---
 
@@ -32,7 +33,7 @@ All authenticated pages live under `apps/frontend/app/(dashboard)/`. The shared 
 
 ### `/forgot-password`, `/reset-password`
 
-Standard email-submission / token-consumption pages. Call `POST /auth/forgot-password` and `POST /auth/reset-password` respectively.
+Standard email-submission / token-consumption pages (`app/forgot-password/page.tsx`, `app/reset-password/page.tsx`). Call `POST /auth/forgot-password` and `POST /auth/reset-password` respectively; `/reset-password` enforces 12+ char password rules client-side and redirects cleanly to `/login` after reset.
 
 ---
 
@@ -218,13 +219,12 @@ Resolve `userId` from `mfa_challenge:<mfaChallengeToken>`, verify `user.isActive
 
 ### Auth — `POST /auth/forgot-password`
 
-**Rate:** 3 req/min. Always returns success (prevents email enumeration).  
-Token: `randomUUID() + randomUUID()`. Redis: `reset_token:<sha256(token)> → userId`, TTL 900s.  
-Dispatches HTML email with reset link asynchronously (constant response timing).
+**Rate:** 3 req/min. Always returns generic success for unknown, inactive, or `STUDENT` accounts (prevents email enumeration).  
+Runs user lookup (`email` case-insensitive via `runWithBypassRls`) and persists `sha256(token)` (`randomUUID() + randomUUID()`) in both Redis (`reset_token:<sha256(token)> → userId`, TTL 900s) and `users.reset_token_hash` / `users.reset_token_expires` fallback columns. Resolves reset links from `FRONTEND_URL` (falling back to HTTPS `CORS_ORIGIN`, or `503` in production if unset) and awaits `EmailService.sendEmail` via Resend — rolling back Redis/DB reset tokens and returning `503 ServiceUnavailableException` if delivery fails.
 
 ### Auth — `POST /auth/reset-password`
 
-Look up `userId` via `reset_token:<sha256(token)>`. HIBP check on new password. argon2 hash. Update DB. DEL Redis key and revoke all user sessions (`refresh_token:<userId>:*` + `token_invalid_before:<userId>`).
+Looks up `userId` via Redis `reset_token:<sha256(token)>` with active `resetTokenHash`/`resetTokenExpires` DB fallback inside `runWithBypassRls`, rejecting inactive or `STUDENT` accounts (`400 Bad Request`). Runs HIBP check on the new password, hashes with `argon2`, updates `passwordHash` while clearing `resetTokenHash`/`resetTokenExpires` + writing an `AUTH` `AuditLog` entry inside an RLS-bypassed transaction, deletes the Redis token, and revokes all user sessions (`refresh_token:<userId>:*` + `token_invalid_before:<userId>`).
 
 ### Auth — `POST /auth/change-password` _(JwtAuthGuard)_
 

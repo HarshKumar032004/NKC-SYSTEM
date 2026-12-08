@@ -1,6 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { BadRequestException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import * as otplib from 'otplib';
 import * as argon2 from 'argon2';
 import { createHash } from 'crypto';
@@ -762,6 +767,81 @@ describe('AuthService — Security Sprint S1, SuperAdmin-Only 2FA & MFA Correctn
       assert.strictEqual(c.options.path, '/');
       assert.strictEqual('maxAge' in c.options, false, `${c.name} session cookie must omit maxAge`);
       assert.strictEqual('expires' in c.options, false, `${c.name} session cookie must omit expires`);
+    }
+  });
+
+  it('forgotPassword resolves CORS_ORIGIN fallback when FRONTEND_URL is missing in production, excludes STUDENT, preserves anti-enumeration, and throws 503 on email error', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevFrontend = process.env.FRONTEND_URL;
+    const prevCors = process.env.CORS_ORIGIN;
+    try {
+      process.env.NODE_ENV = 'production';
+      delete process.env.FRONTEND_URL;
+      process.env.CORS_ORIGIN = 'https://portal.nkcims.com,http://localhost:3000';
+
+      let sentHtml = '';
+      const { service, redisStore } = createAuthService(
+        {
+          user: {
+            findUnique: async () => null,
+            findFirst: async ({ where }: any) => {
+              if (where?.email?.equals?.toLowerCase() === 'admin@nkc.edu') return baseUser;
+              if (where?.email?.equals?.toLowerCase() === 'student@nkc.edu') {
+                return { ...baseUser, id: 'stu-user', email: 'student@nkc.edu', role: { name: 'STUDENT' } };
+              }
+              return null;
+            },
+            update: async () => baseUser,
+          },
+        },
+        {},
+      );
+      (service as any).configService = { get: () => undefined };
+      let emailCalls = 0;
+      (service as any).emailService = {
+        sendEmail: async (mail: any) => {
+          emailCalls++;
+          sentHtml = mail.html;
+          return { id: 're_prod_fallback', simulated: false };
+        },
+      };
+
+      // 1. Unknown email -> generic 200, no email sent
+      const unknownRes = await service.forgotPassword('nobody@nkc.edu');
+      assert.strictEqual(unknownRes.success, true);
+      assert.strictEqual(emailCalls, 0);
+
+      // 2. STUDENT role -> generic 200, no token/email sent
+      const studentRes = await service.forgotPassword('Student@nkc.edu');
+      assert.strictEqual(studentRes.success, true);
+      assert.strictEqual(emailCalls, 0);
+
+      // 3. Valid mixed-case staff email -> falls back cleanly to https CORS_ORIGIN
+      const okRes = await service.forgotPassword('  Admin@nkc.edu ');
+      assert.strictEqual(okRes.success, true);
+      assert.strictEqual(emailCalls, 1);
+      assert.ok(sentHtml.includes('https://portal.nkcims.com/reset-password?token='));
+
+      // 4. Provider failure -> rolls back reset token and throws 503 ServiceUnavailableException
+      (service as any).emailService = {
+        sendEmail: async () => {
+          throw new Error('Email delivery failed: Domain not verified');
+        },
+      };
+      await assert.rejects(
+        () => service.forgotPassword('admin@nkc.edu'),
+        (err: any) =>
+          err instanceof ServiceUnavailableException &&
+          err.message.includes('Password reset email could not be sent right now'),
+      );
+      const resetKeysLeft = Array.from(redisStore.keys()).filter((k) => k.startsWith('reset_token:'));
+      assert.strictEqual(resetKeysLeft.length, 1, 'Previous successful token remains; failed token cleaned up cleanly');
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      if (prevFrontend === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = prevFrontend;
+      if (prevCors === undefined) delete process.env.CORS_ORIGIN;
+      else process.env.CORS_ORIGIN = prevCors;
     }
   });
 });

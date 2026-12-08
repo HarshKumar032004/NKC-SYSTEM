@@ -1,6 +1,10 @@
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type { Prisma } from '@prisma/client';
+import {
+  getCachedPresignedUrl,
+  setCachedPresignedUrl,
+} from '../../common/cache/hot-lookup-cache';
 
 /**
  * Splits a full display name into first and last name segments without losing middle names.
@@ -57,12 +61,23 @@ export async function signR2KeyUrl(
   if (!key.startsWith('r2/') || !s3Client) {
     return key;
   }
+  const canUseCache = expiresIn >= 1800;
+  if (canUseCache) {
+    const cached = getCachedPresignedUrl(s3Client, bucketName, key);
+    if (cached) {
+      return cached;
+    }
+  }
   try {
     const command = new GetObjectCommand({
       Bucket: bucketName,
       Key: key,
     });
-    return await getSignedUrl(s3Client, command, { expiresIn });
+    const signedUrl = await getSignedUrl(s3Client, command, { expiresIn });
+    if (canUseCache && signedUrl) {
+      setCachedPresignedUrl(s3Client, bucketName, key, signedUrl);
+    }
+    return signedUrl;
   } catch {
     return null;
   }

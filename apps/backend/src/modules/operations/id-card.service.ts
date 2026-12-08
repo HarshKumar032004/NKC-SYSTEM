@@ -4,6 +4,10 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { STORAGE_CLIENT } from '../storage/storage.module';
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import {
+  getCachedPresignedUrl,
+  setCachedPresignedUrl,
+} from '../../common/cache/hot-lookup-cache';
 import PDFDocument from 'pdfkit';
 import QRCode from 'qrcode';
 
@@ -102,12 +106,20 @@ export class IdCardService {
     if (!photoUrl.startsWith('r2/') || !this.s3Client) {
       return photoUrl;
     }
+    const cached = getCachedPresignedUrl(this.s3Client, this.bucketName, photoUrl);
+    if (cached) {
+      return cached;
+    }
     try {
       const command = new GetObjectCommand({
         Bucket: this.bucketName,
         Key: photoUrl,
       });
-      return await getSignedUrl(this.s3Client, command, { expiresIn: 3600 });
+      const signedUrl = await getSignedUrl(this.s3Client, command, { expiresIn: 3600 });
+      if (signedUrl) {
+        setCachedPresignedUrl(this.s3Client, this.bucketName, photoUrl, signedUrl);
+      }
+      return signedUrl;
     } catch {
       return null;
     }

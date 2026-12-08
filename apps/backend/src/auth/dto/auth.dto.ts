@@ -50,6 +50,7 @@ export class ForgotPasswordDto {
 }
 
 export class ResetPasswordDto {
+  @TrimString()
   @IsString()
   @IsNotEmpty({ message: 'Token is required' })
   token!: string;

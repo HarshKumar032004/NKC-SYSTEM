@@ -61,27 +61,32 @@ export class AuditService {
       const effectiveBranchId = params.branchId ?? store?.branchId ?? null;
 
       const write = async () => {
-        let resolvedBranchName = params.branchName ?? null;
-        if (!resolvedBranchName && effectiveBranchId && (this.prisma as any).branch?.findUnique) {
-          const branch = await this.prisma.branch
-            .findUnique({
-              where: { id: effectiveBranchId },
-              select: { name: true },
-            })
-            .catch(() => null);
-          resolvedBranchName = branch?.name ?? null;
-        }
+        const needsBranch =
+          !params.branchName && Boolean(effectiveBranchId) && Boolean((this.prisma as any).branch?.findUnique);
+        const needsActor =
+          !params.actorName && Boolean(params.userId) && Boolean((this.prisma as any).user?.findUnique);
 
-        let resolvedActorName = params.actorName ?? null;
-        if (!resolvedActorName && params.userId && (this.prisma as any).user?.findUnique) {
-          const user = await this.prisma.user
-            .findUnique({
-              where: { id: params.userId },
-              select: { name: true, email: true },
-            })
-            .catch(() => null);
-          resolvedActorName = user?.name || user?.email || null;
-        }
+        const [branch, user] = await Promise.all([
+          needsBranch && effectiveBranchId
+            ? this.prisma.branch
+                .findUnique({
+                  where: { id: effectiveBranchId },
+                  select: { name: true },
+                })
+                .catch(() => null)
+            : Promise.resolve(null),
+          needsActor && params.userId
+            ? this.prisma.user
+                .findUnique({
+                  where: { id: params.userId },
+                  select: { name: true, email: true },
+                })
+                .catch(() => null)
+            : Promise.resolve(null),
+        ]);
+
+        const resolvedBranchName = params.branchName ?? branch?.name ?? null;
+        const resolvedActorName = params.actorName ?? user?.name ?? user?.email ?? null;
 
         await this.prisma.auditLog.create({
           data: {

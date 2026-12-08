@@ -514,12 +514,53 @@ export class AttendanceService {
   }
 
   async getRollupsBatch(branchId: string, batchIds: string[], date: string) {
-    const promises = batchIds.map((id) => this.getBatchRollup(branchId, id, date));
-    const results = await Promise.all(promises);
+    if (batchIds.length === 0) {
+      return {};
+    }
+
+    const keys = batchIds.map((id) => `attendance_rollup:${branchId}:${id}:${date}`);
+    const canMget = typeof (this.redis as any)?.mget === 'function';
+
+    if (!canMget) {
+      const results = await Promise.all(batchIds.map((id) => this.getBatchRollup(branchId, id, date)));
+      const map: Record<string, any> = {};
+      batchIds.forEach((id, index) => {
+        map[id] = results[index];
+      });
+      return map;
+    }
+
+    const cachedValues = await this.redis.mget(...keys);
     const map: Record<string, any> = {};
-    batchIds.forEach((id, index) => {
-      map[id] = results[index];
+    const missingIds: { id: string; key: string }[] = [];
+
+    batchIds.forEach((id, idx) => {
+      const raw = cachedValues[idx];
+      if (raw) {
+        try {
+          map[id] = JSON.parse(raw);
+          return;
+        } catch {
+          // Fall through to recompute malformed cache entry
+        }
+      }
+      missingIds.push({ id, key: keys[idx] });
     });
+
+    if (missingIds.length > 0) {
+      const dateObj = new Date(date);
+      const computed = await Promise.all(
+        missingIds.map(async ({ id, key }) => {
+          const rollup = await this.calculateRollup(branchId, id, dateObj);
+          await this.redis.set(key, JSON.stringify(rollup), 'EX', 3600).catch(() => undefined);
+          return { id, rollup };
+        }),
+      );
+      for (const entry of computed) {
+        map[entry.id] = entry.rollup;
+      }
+    }
+
     return map;
   }
 

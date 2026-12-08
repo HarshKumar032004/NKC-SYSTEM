@@ -467,38 +467,37 @@ export class ExamsService {
   }
 
   async generateReportCardPdf(branchId: string, examId: string, studentId: string) {
-    const student = await this.prisma.student.findFirst({
-      where: { id: studentId, branchId, deletedAt: null },
-      include: {
-        session: { select: { id: true, name: true } },
-      },
-    });
-    const exam = await this.prisma.exam.findFirst({
-      where: { id: examId, branchId },
-      include: {
-        subjects: true,
-        session: { select: { id: true, name: true } },
-        batch: {
-          select: {
-            id: true,
-            name: true,
-            session: { select: { id: true, name: true } },
+    const [student, exam, instituteSettings, results] = await Promise.all([
+      this.prisma.student.findFirst({
+        where: { id: studentId, branchId, deletedAt: null },
+        include: {
+          session: { select: { id: true, name: true } },
+        },
+      }),
+      this.prisma.exam.findFirst({
+        where: { id: examId, branchId },
+        include: {
+          subjects: true,
+          session: { select: { id: true, name: true } },
+          batch: {
+            select: {
+              id: true,
+              name: true,
+              session: { select: { id: true, name: true } },
+            },
           },
         },
-      },
-    });
+      }),
+      (this.prisma as any).instituteSettings
+        ?.findUnique?.({ where: { branchId } })
+        .catch(() => null) ?? Promise.resolve(null),
+      this.prisma.examResult.findMany({
+        where: { examId, studentId },
+        include: { subject: true },
+      }),
+    ]);
 
     if (!student || !exam) throw new NotFoundException('Data not found');
-
-    const instituteSettings =
-      (await (this.prisma as any).instituteSettings
-        ?.findUnique?.({ where: { branchId } })
-        .catch(() => null)) ?? null;
-
-    const results = await this.prisma.examResult.findMany({
-      where: { examId, studentId },
-      include: { subject: true }
-    });
 
     return new Promise((resolve, reject) => {
       let isSettled = false;

@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Inject,
   BadRequestException,
+  ServiceUnavailableException,
   Logger,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -688,63 +689,179 @@ export class AuthService {
 
   // --- Password Recovery --- //
 
-  async forgotPassword(email: string) {
-    const user = await this.prisma.user.findUnique({ where: { email } });
-    // Always return success to prevent email enumeration
-    if (!user || !user.isActive) return { success: true, message: 'If an account exists, a reset link has been sent.' };
-
-    const resetToken = randomUUID() + randomUUID();
-    const resetTokenHash = this.hashToken(resetToken);
-
-    // Store SHA-256 hash in Redis (15 mins = 900 seconds)
-    await this.redisClient.setex(`reset_token:${resetTokenHash}`, 900, user.id);
-
-    const configuredFrontendUrl =
-      this.configService.get<string>('FRONTEND_URL') || process.env.FRONTEND_URL;
+  private resolveFrontendBaseUrl(): string {
     const nodeEnv =
       this.configService.get<string>('NODE_ENV') || process.env.NODE_ENV;
+    const configuredFrontendUrl = (
+      this.configService.get<string>('FRONTEND_URL') ||
+      process.env.FRONTEND_URL ||
+      ''
+    ).trim();
 
-    let frontendBaseUrl = configuredFrontendUrl?.trim();
-    if (!frontendBaseUrl) {
-      if (nodeEnv === 'production') {
-        throw new Error('FRONTEND_URL must be configured in production');
-      }
-      frontendBaseUrl = 'http://localhost:3000';
+    if (configuredFrontendUrl) {
+      return configuredFrontendUrl.replace(/\/+$/, '');
     }
-    const normalizedBaseUrl = frontendBaseUrl.replace(/\/+$/, '');
-    const resetLink = `${normalizedBaseUrl}/reset-password?token=${resetToken}`;
-    const fromEmail = this.configService.get<string>('MAIL_FROM') || 'noreply@nkcims.com';
 
-    // Dispatch asynchronously so response timing does not leak account existence
-    void this.emailService.sendEmail({
-      to: email,
-      from: fromEmail,
-      subject: 'NKC IMS - Password Reset Request',
-      text: `You requested a password reset. Click here: ${resetLink}`,
-      html: `
+    // Fall back safely to the first explicit HTTP(S) origin from CORS_ORIGIN
+    const configuredCors = (
+      this.configService.get<string>('CORS_ORIGIN') ||
+      process.env.CORS_ORIGIN ||
+      ''
+    )
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter((origin) => /^https?:\/\/[^*]+$/i.test(origin));
+
+    const corsOrigin =
+      (nodeEnv === 'production'
+        ? configuredCors.find((origin) => /^https:\/\//i.test(origin)) ?? configuredCors[0]
+        : configuredCors[0]) || '';
+
+    if (corsOrigin) {
+      this.logger.warn(
+        `FRONTEND_URL is unset; falling back to CORS_ORIGIN (${corsOrigin}) for password reset links.`,
+      );
+      return corsOrigin.replace(/\/+$/, '');
+    }
+
+    if (nodeEnv === 'production') {
+      this.logger.error(
+        'Cannot build password reset link: neither FRONTEND_URL nor a valid CORS_ORIGIN is configured in production.',
+      );
+      throw new ServiceUnavailableException(
+        'Password reset email could not be sent right now. Please contact your administrator.',
+      );
+    }
+
+    return 'http://localhost:3000';
+  }
+
+  private async runWithBypassRls<T>(fn: () => Promise<T>): Promise<T> {
+    const requestId = tenantAls.getStore()?.requestId;
+    return tenantAls.run({ bypassRls: true, requestId }, async () => await fn());
+  }
+
+  async forgotPassword(email: string) {
+    const trimmedEmail = email.trim();
+    const normalizedEmail = trimmedEmail.toLowerCase();
+    const genericResponse = {
+      success: true,
+      message: 'If an account exists, a reset link has been sent.',
+    };
+
+    const user = await this.runWithBypassRls(async () => {
+      let found = await this.prisma.user.findUnique({
+        where: { email: trimmedEmail },
+        include: { role: true },
+      });
+      if (!found && trimmedEmail !== normalizedEmail) {
+        found = await this.prisma.user.findUnique({
+          where: { email: normalizedEmail },
+          include: { role: true },
+        });
+      }
+      if (!found && typeof (this.prisma.user as any).findFirst === 'function') {
+        found = await this.prisma.user.findFirst({
+          where: { email: { equals: trimmedEmail, mode: 'insensitive' } },
+          include: { role: true },
+        });
+      }
+      return found;
+    });
+
+    // Always return generic success to prevent email enumeration and exclude STUDENT role
+    if (!user || !user.isActive || user.role?.name === 'STUDENT') {
+      return genericResponse;
+    }
+
+    const normalizedBaseUrl = this.resolveFrontendBaseUrl();
+    const resetToken = randomUUID() + randomUUID();
+    const resetTokenHash = this.hashToken(resetToken);
+    const expiresAt = new Date(Date.now() + 900 * 1000);
+
+    // Store SHA-256 hash in Redis (15 mins = 900 seconds) and DB fallback under bypass RLS
+    await Promise.all([
+      this.redisClient.setex(`reset_token:${resetTokenHash}`, 900, user.id),
+      this.runWithBypassRls(() =>
+        this.prisma.user.update({
+          where: { id: user.id },
+          data: {
+            resetTokenHash,
+            resetTokenExpires: expiresAt,
+          },
+        }),
+      ),
+    ]);
+
+    const resetLink = `${normalizedBaseUrl}/reset-password?token=${resetToken}`;
+    const fromEmail = (
+      this.configService.get<string>('MAIL_FROM') ||
+      process.env.MAIL_FROM ||
+      'noreply@nkcims.com'
+    ).trim();
+
+    try {
+      await this.emailService.sendEmail({
+        to: user.email || trimmedEmail,
+        from: fromEmail,
+        subject: 'NKC IMS - Password Reset Request',
+        text: `You requested a password reset. Click here: ${resetLink}`,
+        html: `
         <h2>Password Reset Request</h2>
         <p>You requested a password reset for your NKC IMS account.</p>
         <p>Please click the link below to reset your password. This link will expire in 15 minutes.</p>
         <a href="${resetLink}">Reset Password</a>
         <p>If you did not request this, please ignore this email.</p>
       `,
-    }).catch((err) => {
-      this.logger.error(`Failed to send password reset email to ${email}`, err);
-    });
+      });
+    } catch (err: any) {
+      this.logger.error(
+        `Failed to dispatch password reset email for user ${user.id} (${user.email || trimmedEmail}): ${err?.message || err}`,
+        err?.stack,
+      );
+      await Promise.allSettled([
+        this.redisClient.del(`reset_token:${resetTokenHash}`),
+        this.runWithBypassRls(() =>
+          this.prisma.user.update({
+            where: { id: user.id },
+            data: { resetTokenHash: null, resetTokenExpires: null },
+          }),
+        ),
+      ]);
+      throw new ServiceUnavailableException(
+        'Password reset email could not be sent right now. Please contact your administrator.',
+      );
+    }
 
-    return { success: true, message: 'If an account exists, a reset link has been sent.' };
+    return genericResponse;
   }
 
   async resetPassword(token: string, newPassword: string) {
-    const resetTokenHash = this.hashToken(token);
-    const userId = await this.redisClient.get(`reset_token:${resetTokenHash}`);
+    const cleanToken = token.trim();
+    const resetTokenHash = this.hashToken(cleanToken);
+    const redisUserId = await this.redisClient.get(`reset_token:${resetTokenHash}`);
 
-    if (!userId) {
-      throw new BadRequestException('Invalid or expired reset token');
-    }
+    const matchedUser = await this.runWithBypassRls(async () => {
+      if (redisUserId) {
+        return this.prisma.user.findUnique({
+          where: { id: redisUserId },
+          include: { role: true },
+        });
+      }
+      if (typeof (this.prisma.user as any).findFirst === 'function') {
+        return this.prisma.user.findFirst({
+          where: {
+            resetTokenHash,
+            resetTokenExpires: { gt: new Date() },
+            isActive: true,
+          },
+          include: { role: true },
+        });
+      }
+      return null;
+    });
 
-    const matchedUser = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!matchedUser || !matchedUser.isActive) {
+    if (!matchedUser || !matchedUser.isActive || matchedUser.role?.name === 'STUDENT') {
       throw new BadRequestException('Invalid or expired reset token');
     }
 
@@ -755,13 +872,28 @@ export class AuthService {
 
     const passwordHash = await argon2.hash(newPassword);
 
-    await this.prisma.user.update({
-      where: { id: matchedUser.id },
-      data: {
-        passwordHash,
-        resetTokenHash: null,
-        resetTokenExpires: null,
-      },
+    await this.runWithBypassRls(async () => {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.user.update({
+          where: { id: matchedUser.id },
+          data: {
+            passwordHash,
+            resetTokenHash: null,
+            resetTokenExpires: null,
+          },
+        });
+        await tx.auditLog.create({
+          data: {
+            userId: matchedUser.id,
+            branchId: matchedUser.branchId ?? null,
+            module: 'AUTH',
+            action: AuditAction.UPDATE,
+            entity: 'User',
+            entityId: matchedUser.id,
+            summary: 'Password updated via password recovery reset token',
+          },
+        });
+      });
     });
 
     // Invalidate the reset token and revoke all existing sessions

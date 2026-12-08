@@ -10,6 +10,8 @@ import { AuditService } from '../../modules/audit/audit.service';
 import { AuditListener } from '../../modules/audit/audit.listener';
 import { InventoryService } from '../../modules/operations/inventory.service';
 import { InventoryCategory, InventoryIssueType } from '@prisma/client';
+import { AuthService } from '../../auth/auth.service';
+import * as argon2 from 'argon2';
 
 // Authenticate directly as the non-superuser, unprivileged runtime role nkc_app
 const APP_DATABASE_URL =
@@ -1339,6 +1341,113 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
         }
         if (createdSessionId) {
           await prismaService.academicSession.deleteMany({ where: { id: createdSessionId } });
+        }
+      });
+    }
+  });
+
+  it('ADV-24: Unauthenticated AuthService forgotPassword & resetPassword execute cleanly under nkc_app (no ambient ALS context) and write audit log under FORCE RLS', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const tempEmail = `adv24.reset.${suffix}@nkc.edu`;
+    let createdUserId: string | null = null;
+    const redisMap = new Map<string, string>();
+    let capturedResetToken = '';
+
+    const mockRedis = {
+      get: async (k: string) => redisMap.get(k) ?? null,
+      set: async (k: string, v: string) => {
+        redisMap.set(k, v);
+        return 'OK';
+      },
+      setex: async (k: string, _ttl: number, v: string) => {
+        redisMap.set(k, v);
+        return 'OK';
+      },
+      del: async (...keys: string[]) => {
+        let count = 0;
+        for (const k of keys) {
+          if (redisMap.delete(k)) count++;
+        }
+        return count;
+      },
+      scan: async () => ['0', []],
+    } as any;
+
+    const authService = new AuthService(
+      prismaService,
+      { sign: () => 'jwt', verify: () => ({ sub: 'x', jti: 'j' }) } as any,
+      { get: (k: string) => (k === 'FRONTEND_URL' ? 'http://localhost:3000' : undefined) } as any,
+      mockRedis,
+      { sendSecurityAlert: async () => {} } as any,
+      {
+        sendEmail: async (mail: any) => {
+          const match = /token=([a-f0-9-]+)/.exec(mail.text || '');
+          capturedResetToken = match?.[1] || '';
+          return { id: 're_adv24', simulated: true };
+        },
+      } as any,
+    );
+
+    try {
+      await tenantAls.run({ bypassRls: true, requestId: 'req-adv24-seed' }, async () => {
+        const role = await prismaService.role.findFirstOrThrow({ where: { name: 'BRANCH_ADMIN' } });
+        const initialHash = await argon2.hash('OldSecret@2026!');
+        const user = await prismaService.user.create({
+          data: {
+            branchId: MAIN_BRANCH_ID,
+            roleId: role.id,
+            email: tempEmail,
+            passwordHash: initialHash,
+            name: `ADV24 Admin ${suffix}`,
+            isActive: true,
+          },
+        });
+        createdUserId = user.id;
+      });
+
+      // Execute OUTSIDE tenantAls.run (simulating @Public() controller request) under real nkc_app
+      assert.strictEqual(tenantAls.getStore(), undefined);
+      const forgotRes = await authService.forgotPassword(`  ${tempEmail.toUpperCase()} `);
+      assert.strictEqual(forgotRes.success, true);
+      assert.ok(capturedResetToken.length > 20, 'Reset token email link must be generated');
+
+      const resetRes = await authService.resetPassword(
+        capturedResetToken,
+        'UltraUniqueNkcReset#948271!',
+      );
+      assert.strictEqual(resetRes.success, true);
+
+      // Verify updated hash, cleared reset columns, and audit log written under bypassRls
+      await tenantAls.run({ bypassRls: true, requestId: 'req-adv24-verify' }, async () => {
+        const updatedUser = await prismaService.user.findUniqueOrThrow({
+          where: { id: createdUserId! },
+        });
+        assert.strictEqual(updatedUser.resetTokenHash, null);
+        assert.strictEqual(updatedUser.resetTokenExpires, null);
+        const matchesNew = await argon2.verify(
+          updatedUser.passwordHash,
+          'UltraUniqueNkcReset#948271!',
+        );
+        assert.strictEqual(matchesNew, true);
+
+        const audit = await prismaService.auditLog.findFirst({
+          where: { entityId: createdUserId!, module: 'AUTH', action: 'UPDATE' },
+        });
+        assert.ok(audit, 'AuditLog must be created cleanly under nkc_app FORCE RLS');
+      });
+
+      // Token reuse must fail cleanly with 400
+      await assert.rejects(
+        () => authService.resetPassword(capturedResetToken, 'AnotherUniquePass#948272!'),
+        /Invalid or expired reset token/,
+      );
+    } finally {
+      await tenantAls.run({ bypassRls: true, requestId: 'req-adv24-cleanup' }, async () => {
+        if (createdUserId) {
+          await prismaService.auditLog.deleteMany({
+            where: { entityId: createdUserId, module: 'AUTH' },
+          });
+          await prismaService.user.deleteMany({ where: { id: createdUserId } });
         }
       });
     }

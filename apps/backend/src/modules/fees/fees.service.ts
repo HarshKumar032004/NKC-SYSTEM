@@ -70,35 +70,36 @@ export class FeesService {
   }
 
   async createFeeStructure(branchId: string, data: CreateFeeStructureDto) {
-    const session = await this.prisma.academicSession.findFirst({
-      where: { id: data.sessionId, branchId },
-      select: { id: true },
-    });
+    const [session, course, batch] = await Promise.all([
+      this.prisma.academicSession.findFirst({
+        where: { id: data.sessionId, branchId },
+        select: { id: true },
+      }),
+      data.courseId
+        ? this.prisma.course.findFirst({
+            where: { id: data.courseId, branchId },
+            select: { id: true },
+          })
+        : Promise.resolve(null),
+      data.batchId
+        ? this.prisma.batch.findFirst({
+            where: {
+              id: data.batchId,
+              branchId,
+            },
+            select: { id: true },
+          })
+        : Promise.resolve(null),
+    ]);
+
     if (!session) {
       throw new NotFoundException('Academic session not found in this branch');
     }
-
-    if (data.courseId) {
-      const course = await this.prisma.course.findFirst({
-        where: { id: data.courseId, branchId },
-        select: { id: true },
-      });
-      if (!course) {
-        throw new NotFoundException('Course not found in this branch');
-      }
+    if (data.courseId && !course) {
+      throw new NotFoundException('Course not found in this branch');
     }
-
-    if (data.batchId) {
-      const batch = await this.prisma.batch.findFirst({
-        where: {
-          id: data.batchId,
-          branchId,
-        },
-        select: { id: true },
-      });
-      if (!batch) {
-        throw new NotFoundException('Batch not found in this branch');
-      }
+    if (data.batchId && !batch) {
+      throw new NotFoundException('Batch not found in this branch');
     }
 
     const hasComponentBreakdown =

@@ -111,10 +111,12 @@ class ScopedTtlCache<T> {
 const ACTIVE_BRANCH_TTL_MS = 60_000;
 const AUTH_USER_TTL_MS = 30_000;
 const ROLE_PERMISSIONS_TTL_MS = 60_000;
+const PRESIGNED_GET_URL_TTL_MS = 20 * 60 * 1000;
 
 const activeBranchCache = new ScopedTtlCache<CachedActiveBranch>(500);
 const authUserCache = new ScopedTtlCache<CachedAuthUser>(2000);
 const rolePermissionsCache = new ScopedTtlCache<CachedRolePermission[]>(50);
+const presignedUrlCache = new ScopedTtlCache<string>(3000);
 
 export function getCachedActiveBranch(
   scope: object | null | undefined,
@@ -186,6 +188,36 @@ export function invalidateRolePermissionsCache(roleName?: string): void {
     rolePermissionsCache.deleteKeyAllScopes(roleName);
   } else {
     rolePermissionsCache.clearAllScopes();
+  }
+}
+
+function buildPresignedCacheKey(bucketName: string, fileKey: string): string {
+  return `${bucketName}:${fileKey}`;
+}
+
+export function getCachedPresignedUrl(
+  scope: object | null | undefined,
+  bucketName: string,
+  fileKey: string,
+): string | undefined {
+  return presignedUrlCache.get(scope, buildPresignedCacheKey(bucketName, fileKey));
+}
+
+export function setCachedPresignedUrl(
+  scope: object | null | undefined,
+  bucketName: string,
+  fileKey: string,
+  signedUrl: string,
+  ttlMs = PRESIGNED_GET_URL_TTL_MS,
+): void {
+  presignedUrlCache.set(scope, buildPresignedCacheKey(bucketName, fileKey), signedUrl, ttlMs);
+}
+
+export function invalidateCachedPresignedUrl(bucketName: string, fileKey?: string): void {
+  if (fileKey) {
+    presignedUrlCache.deleteKeyAllScopes(buildPresignedCacheKey(bucketName, fileKey));
+  } else {
+    presignedUrlCache.clearAllScopes();
   }
 }
 
