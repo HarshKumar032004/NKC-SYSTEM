@@ -17,11 +17,14 @@ import {
   BookOpen,
   Building2,
   CheckCircle2,
+  Download,
   Keyboard,
   Save,
   Send,
+  Upload,
   Users,
 } from 'lucide-react';
+import { CsvMarksUploadDialog } from './components/csv-marks-upload-dialog';
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
@@ -120,6 +123,7 @@ export default function MarksEntryPage() {
 
   const {
     data: roster,
+    dataUpdatedAt: rosterUpdatedAt,
     isLoading,
     isError,
     refetch,
@@ -139,9 +143,12 @@ export default function MarksEntryPage() {
 
   const [cells, setCells] = useState<Map<string, CellEntry>>(() => new Map());
   const [hydratedExamKey, setHydratedExamKey] = useState<string>('');
+  const [isCsvDialogOpen, setIsCsvDialogOpen] = useState(false);
+  const [isDownloadingCsv, setIsDownloadingCsv] = useState(false);
 
   useEffect(() => {
-    if (!roster || hydratedExamKey === `${roster.exam.id}:${students.length}`) return;
+    const syncKey = roster ? `${roster.exam.id}:${students.length}:${rosterUpdatedAt}` : '';
+    if (!roster || hydratedExamKey === syncKey) return;
     const initial = new Map<string, CellEntry>();
     for (const student of roster.students) {
       const savedMap = new Map(Object.entries(student.results ?? {}));
@@ -156,8 +163,35 @@ export default function MarksEntryPage() {
       }
     }
     setCells(initial);
-    setHydratedExamKey(`${roster.exam.id}:${students.length}`);
-  }, [roster, students.length, hydratedExamKey]);
+    setHydratedExamKey(syncKey);
+  }, [roster, rosterUpdatedAt, students.length, hydratedExamKey]);
+
+  const handleDownloadTemplateCsv = async () => {
+    try {
+      setIsDownloadingCsv(true);
+      const res = await apiClient.get(`/exams/${examId}/marks-template.csv`, {
+        responseType: 'blob',
+      });
+      const blob = new Blob([res.data], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      const slug = (roster?.exam.name || 'exam')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      link.download = `${slug || 'exam'}-marks-template.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      toast.success('Marks roster CSV downloaded.');
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to download marks roster CSV.'));
+    } finally {
+      setIsDownloadingCsv(false);
+    }
+  };
 
   const handleMarkChange = (studentId: string, subjectId: string, value: string) => {
     setCells((prev) => {
@@ -478,6 +512,25 @@ export default function MarksEntryPage() {
         <Button
           variant="outline"
           size="sm"
+          onClick={() => void handleDownloadTemplateCsv()}
+          isLoading={isDownloadingCsv}
+          disabled={isLoading || students.length === 0 || subjects.length === 0}
+        >
+          {!isDownloadingCsv && <Download className="h-3.5 w-3.5" aria-hidden="true" />}
+          Download Roster CSV
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setIsCsvDialogOpen(true)}
+          disabled={isLoading || students.length === 0 || subjects.length === 0}
+        >
+          <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+          Upload CSV Marks
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
           onClick={() => handleSave(false)}
           isLoading={saveMutation.isPending}
           disabled={isLoading || students.length === 0 || subjects.length === 0}
@@ -604,6 +657,14 @@ export default function MarksEntryPage() {
           </div>
         )}
       </div>
+
+      <CsvMarksUploadDialog
+        isOpen={isCsvDialogOpen}
+        onClose={() => setIsCsvDialogOpen(false)}
+        examId={examId}
+        examName={roster?.exam.name ?? 'Exam'}
+        subjects={subjects}
+      />
     </div>
   );
 }

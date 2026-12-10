@@ -42,6 +42,7 @@ import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
 import { useBatches } from '@/lib/hooks/use-batches';
 import { useAuthStore } from '@/store/auth-store';
 import { useTheme } from '@/components/theme/theme-provider';
+import { BatchExamAnalyticsCard } from './components/batch-exam-analytics';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -1040,6 +1041,8 @@ export default function ReportsDashboard() {
                 )}
               </CardContent>
             </Card>
+
+            <BatchExamAnalyticsCard />
           </div>
         </>
       )}

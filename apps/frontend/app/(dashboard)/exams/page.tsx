@@ -57,7 +57,7 @@ interface ExamRecord {
   name: string;
   examDate: string;
   totalMarks: number;
-  status: 'SCHEDULED' | 'MARKING' | 'PUBLISHED' | string;
+  status: 'SCHEDULED' | 'DONE' | 'MARKING' | 'PUBLISHED' | string;
   sessionId?: string | null;
   session?: {
     id: string;
@@ -111,11 +111,13 @@ export default function ExamsDashboardPage() {
 
   const stats = useMemo(() => {
     let scheduled = 0;
+    let done = 0;
     let marking = 0;
     let published = 0;
 
     for (const exam of exams) {
       if (exam.status === 'SCHEDULED') scheduled += 1;
+      else if (exam.status === 'DONE') done += 1;
       else if (exam.status === 'MARKING') marking += 1;
       else if (exam.status === 'PUBLISHED') published += 1;
     }
@@ -123,6 +125,7 @@ export default function ExamsDashboardPage() {
     return {
       total: exams.length,
       scheduled,
+      done,
       marking,
       published,
     };
@@ -156,21 +159,25 @@ export default function ExamsDashboardPage() {
 
       <PageHeader
         title="Exams & Grading"
-        description="Schedule examinations, record subject marks, and publish cohort analytics."
-        actions={[
-          {
-            label: 'Schedule Exam',
-            onClick: () => setIsModalOpen(true),
-            icon: <ClipboardList className="h-4 w-4" aria-hidden="true" />,
-          },
-        ]}
-      />
+        description="Schedule examinations, upload/record subject marks, and track cohort & rank analytics."
+      >
+        <Button variant="outline" size="sm" asChild>
+          <Link href="/reports#batch-exam-analytics">
+            <BarChart2 className="h-4 w-4" aria-hidden="true" />
+            Batch Rank Analytics
+          </Link>
+        </Button>
+        <Button size="sm" onClick={() => setIsModalOpen(true)}>
+          <ClipboardList className="h-4 w-4" aria-hidden="true" />
+          Schedule Exam
+        </Button>
+      </PageHeader>
 
       {/* Executive Summary Strip */}
       {isLoading ? (
-        <KpiCardSkeleton count={4} />
+        <KpiCardSkeleton count={5} />
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <Card
             variant="interactive"
             className={cn(
@@ -213,7 +220,31 @@ export default function ExamsDashboardPage() {
               <div className="numeric text-2xl font-bold text-teal-700 dark:text-teal-300">
                 {stats.scheduled}
               </div>
-              <p className="mt-1 text-xs text-muted-foreground">Upcoming exam dates</p>
+              <p className="mt-1 text-xs text-muted-foreground">Today &amp; upcoming dates</p>
+            </CardContent>
+          </Card>
+
+          <Card
+            variant="interactive"
+            className={cn(
+              'cursor-pointer',
+              statusFilter === 'DONE' && 'border-primary/40 ring-1 ring-primary/20',
+            )}
+            onClick={() => setStatusFilter('DONE')}
+          >
+            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+              <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                Done
+              </CardTitle>
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-subtle text-primary">
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="numeric text-2xl font-bold text-primary">
+                {stats.done}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">Conducted · ready for marks</p>
             </CardContent>
           </Card>
 
@@ -237,7 +268,7 @@ export default function ExamsDashboardPage() {
               <div className="numeric text-2xl font-bold text-amber-700 dark:text-amber-300">
                 {stats.marking}
               </div>
-              <p className="mt-1 text-xs text-muted-foreground">Awaiting marks completion</p>
+              <p className="mt-1 text-xs text-muted-foreground">Draft marks saved</p>
             </CardContent>
           </Card>
 
@@ -291,6 +322,7 @@ export default function ExamsDashboardPage() {
           <SelectContent>
             <SelectItem value="ALL">All statuses</SelectItem>
             <SelectItem value="SCHEDULED">Scheduled</SelectItem>
+            <SelectItem value="DONE">Done</SelectItem>
             <SelectItem value="MARKING">Marking</SelectItem>
             <SelectItem value="PUBLISHED">Published</SelectItem>
           </SelectContent>

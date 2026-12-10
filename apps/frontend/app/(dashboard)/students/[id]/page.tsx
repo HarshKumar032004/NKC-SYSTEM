@@ -41,27 +41,18 @@ import {
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useRef, useState, type ChangeEvent, type DragEvent, type ReactNode } from 'react';
-import {
-  CartesianGrid,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { formatDecimal } from '@/lib/formatters/decimal';
 import { formatSensitiveIdentifier } from '@/lib/formatters/sensitive';
-import { useTheme } from '@/components/theme/theme-provider';
 import { UnifiedCollectFeeDialog } from '@/app/(dashboard)/fees/components/unified-collect-fee-dialog';
 import { StudentStatusDialog, StudentTransferDialog } from './components/student-lifecycle-dialogs';
 import { NoDuesCertificateButton } from './components/no-dues-certificate-button';
 import { StudentHostelTab } from './components/student-hostel-tab';
 import { StudentFinesComplaintsTab } from './components/student-fines-complaints-tab';
+import { StudentExamImprovementSection } from './components/student-exam-performance-tab';
 import { StudentAuditTab, type StudentAuditLogItem } from './components/student-audit-tab';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge, StatusBadge } from '@/components/ui/badge';
@@ -971,74 +962,12 @@ function EnrollmentsTab({
   );
 }
 
-function getExamChartData(history: StudentExamHistoryItem[], results: StudentExamResult[]) {
-  if (history.length > 0) {
-    return [...history]
-      .sort((a, b) => new Date(a.examDate).getTime() - new Date(b.examDate).getTime())
-      .map((exam) => ({
-        name: exam.examName,
-        percentage: exam.percentage,
-      }));
-  }
-
-  const grouped = new Map<string, { name: string; totalObtained: number; totalMax: number }>();
-  for (const result of results) {
-    const current = grouped.get(result.examId) ?? {
-      name: result.exam.name,
-      totalObtained: 0,
-      totalMax: 0,
-    };
-    current.totalObtained += result.isAbsent ? 0 : result.marksObtained;
-    current.totalMax += result.subject.maxMarks;
-    grouped.set(result.examId, current);
-  }
-
-  return Array.from(grouped.values()).map((exam) => ({
-    name: exam.name,
-    percentage: exam.totalMax > 0 ? Math.round((exam.totalObtained / exam.totalMax) * 1000) / 10 : 0,
-  }));
-}
-
-function ExamChartTooltip({
-  active,
-  label,
-  payload,
-}: {
-  active?: boolean;
-  label?: string | number;
-  payload?: ReadonlyArray<{ value?: number | string }>;
-}) {
-  if (!active || !payload?.length) return null;
-  const score = Number(payload[0]?.value ?? 0);
-
-  return (
-    <div className="rounded-xl border border-border bg-popover/95 px-3.5 py-2.5 text-xs text-popover-foreground shadow-md backdrop-blur-sm">
-      <p className="font-semibold text-foreground">{String(label ?? '')}</p>
-      <p className="numeric mt-1 font-semibold text-primary">{score.toFixed(1)}% Score</p>
-    </div>
-  );
-}
-
 function ExamsTab({ student }: { student: StudentProfile }) {
-  const { resolvedTheme, mounted } = useTheme();
-  const isDark = mounted && resolvedTheme === 'dark';
   const [expandedExams, setExpandedExams] = useState<Set<string>>(() => new Set());
   const [downloadingExamId, setDownloadingExamId] = useState<string | null>(null);
 
   const history = student.examHistory ?? [];
   const hasAnyResults = history.length > 0 || student.examResults.length > 0;
-
-  const summary: StudentPerformanceSummary = student.performanceSummary ?? {
-    examsAttempted: history.length,
-    examsPassed: history.filter((h) => h.passed).length,
-    averagePercentage:
-      history.length > 0
-        ? Math.round((history.reduce((s, h) => s + h.percentage, 0) / history.length) * 10) / 10
-        : 0,
-    highestPercentage:
-      history.length > 0 ? Math.max(...history.map((h) => h.percentage)) : null,
-    latestPercentage: history[0]?.percentage ?? null,
-  };
 
   const toggleExam = (examId: string) => {
     setExpandedExams((prev) => {
@@ -1078,7 +1007,7 @@ function ExamsTab({ student }: { student: StudentProfile }) {
           <EmptyState
             type="exams"
             title="No exam results yet"
-            description="Exam performance, subject breakdowns, and downloadable report cards will appear here once marks are recorded."
+            description="Exam performance, subject-wise improvement graphs, and downloadable report cards will appear here once marks are recorded."
             className="py-8"
           />
         </CardContent>
@@ -1086,109 +1015,9 @@ function ExamsTab({ student }: { student: StudentProfile }) {
     );
   }
 
-  const palette = isDark
-    ? { emerald: '#14B8A6', grid: '#272B2F', tick: '#A8A29E' }
-    : { emerald: '#0F766E', grid: '#E7E5E0', tick: '#64605A' };
-
-  const chartData = getExamChartData(history, student.examResults);
-
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Exams attempted
-            </p>
-            <p className="numeric mt-1 text-2xl font-bold text-foreground">
-              {summary.examsAttempted}
-            </p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Pass record
-            </p>
-            <p className="numeric mt-1 text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-              {summary.examsPassed} / {summary.examsAttempted}
-            </p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Average percentage
-            </p>
-            <p className="numeric mt-1 text-2xl font-bold text-foreground">
-              {summary.averagePercentage.toFixed(1)}%
-            </p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Best performance
-            </p>
-            <p className="numeric mt-1 text-2xl font-bold text-primary">
-              {summary.highestPercentage !== null ? `${summary.highestPercentage.toFixed(1)}%` : '--'}
-            </p>
-          </CardContent>
-        </Card>
-      </div>
-
-      <Card>
-        <CardHeader>
-          <ProfileSectionTitle>Academic performance trajectory</ProfileSectionTitle>
-          <CardDescription>Overall percentage progression across recorded assessments.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {!mounted ? (
-            <Skeleton className="h-64 w-full rounded-xl sm:h-72" />
-          ) : (
-            <div className="h-64 w-full min-w-0 sm:h-72">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart
-                  data={chartData}
-                  margin={{ left: 0, right: 12, top: 8, bottom: 8 }}
-                >
-                  <CartesianGrid vertical={false} strokeDasharray="3 3" stroke={palette.grid} />
-                  <XAxis
-                    dataKey="name"
-                    tick={{ fill: palette.tick, fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    domain={[0, 100]}
-                    tick={{ fill: palette.tick, fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={36}
-                  />
-                  <Tooltip
-                    content={(tooltipProps) => (
-                      <ExamChartTooltip
-                        active={tooltipProps.active}
-                        label={tooltipProps.label}
-                        payload={tooltipProps.payload as ReadonlyArray<{ value?: number | string }>}
-                      />
-                    )}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="percentage"
-                    stroke={palette.emerald}
-                    strokeWidth={2.5}
-                    dot={{ r: 4, fill: palette.emerald, strokeWidth: 0 }}
-                    activeDot={{ r: 6, fill: palette.emerald, strokeWidth: 0 }}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      <StudentExamImprovementSection studentId={student.id} />
 
       {history.length > 0 ? (
         <div className="space-y-3">

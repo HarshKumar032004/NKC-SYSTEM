@@ -88,6 +88,7 @@ const STATUS_BADGE_MAP = new Map<string, { label: string; variant: BadgeProps["v
   ["COMPLETED",         { label: "Completed",     variant: "inactive" }],
   // Exam statuses
   ["SCHEDULED",         { label: "Scheduled",     variant: "info"     }],
+  ["DONE",              { label: "Done",          variant: "primary"  }],
   ["MARKING",           { label: "Marking",       variant: "warning"  }],
   ["PUBLISHED",         { label: "Published",     variant: "success"  }],
   // Admission statuses
