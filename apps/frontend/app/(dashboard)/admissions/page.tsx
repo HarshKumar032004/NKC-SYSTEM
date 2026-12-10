@@ -15,6 +15,7 @@ import {
   Phone,
   Plus,
   Search,
+  ShieldCheck,
   Sparkles,
   TrendingUp,
   UserCheck,
@@ -355,6 +356,13 @@ export default function AdmissionsPage() {
         description="Track prospective inquiries across academic sessions and batches from first call to enrollment."
       >
         <div className="flex flex-wrap items-center gap-2">
+          <span
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-muted/60 px-2.5 py-1 text-xs text-muted-foreground"
+            title="All admissions inquiries are preserved permanently in institute records."
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            Leads are permanently retained
+          </span>
           {isFetching && !isLoading && (
             <Loader2
               className="h-4 w-4 animate-spin text-muted-foreground"

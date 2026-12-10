@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   ArrowLeft,
   Calendar,
   CheckCircle2,
@@ -50,6 +51,7 @@ import { cn } from '@/lib/utils';
 
 import { PaymentModal, type InstallmentSummary } from '../components/payment-modal';
 import { AssignFeePlanDialog, type FeeStructureOption } from '../components/assign-fee-plan-dialog';
+import { NoDuesCertificateButton } from '@/app/(dashboard)/students/[id]/components/no-dues-certificate-button';
 
 interface PaymentTransaction {
   id: string;
@@ -89,8 +91,19 @@ interface StudentLedgerDetail {
     hostelTotal: number;
     messTotal: number;
     inventoryChargesTotal: number;
+    finesTotal?: number;
     overdueCount: number;
   };
+  hasPreviousSessionDues?: boolean;
+  previousSessionDueAmount?: number;
+  previousSessionDueBreakdown?: Array<{
+    sessionId: string | null;
+    sessionName: string;
+    pendingAmount: number;
+    overdueCount: number;
+  }>;
+  currentSessionDueAmount?: number;
+  totalCombinedDueAmount?: number;
   feeInstallments: Array<InstallmentSummary & { feeStructure: { name: string } }>;
   paymentTransactions: PaymentTransaction[];
 }
@@ -134,6 +147,7 @@ export default function StudentFeeLedgerPage() {
     let hasOverdue = false;
 
     for (const inst of installments) {
+      if (inst.status === 'WAIVED') continue;
       totalDue += inst.amountDue;
       totalPaid += inst.amountPaid;
       if (inst.status === 'OVERDUE') hasOverdue = true;
@@ -218,6 +232,10 @@ export default function StudentFeeLedgerPage() {
             Student Profile
           </Link>
         </Button>
+        <NoDuesCertificateButton
+          studentId={student.id}
+          enrollmentNumber={student.enrollmentNumber ?? undefined}
+        />
         {feeStructures.length > 0 && (
           <Button size="sm" onClick={() => setIsAssignPlanOpen(true)}>
             <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
@@ -225,6 +243,48 @@ export default function StudentFeeLedgerPage() {
           </Button>
         )}
       </PageHeader>
+
+      {/* Previous Session Carryover Dues Alert Banner (#2) */}
+      {student.hasPreviousSessionDues && (student.previousSessionDueAmount ?? 0) > 0 && (
+        <div
+          role="alert"
+          className="flex flex-col gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle
+              className="mt-0.5 h-5 w-5 shrink-0 text-amber-700 dark:text-amber-300"
+              aria-hidden="true"
+            />
+            <div>
+              <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">
+                Unpaid Previous Session Carryover Dues Detected
+              </p>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-amber-800 dark:text-amber-300">
+                {(student.previousSessionDueBreakdown ?? []).map((item) => (
+                  <Badge
+                    key={item.sessionName}
+                    variant="warning"
+                    className="numeric border-rose-500/35 bg-rose-500/10 text-rose-800 dark:text-rose-200"
+                  >
+                    Prev. Session Due ({item.sessionName}):{' '}
+                    {formatCurrencyFromPaise(item.pendingAmount)}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div className="numeric text-left sm:text-right">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+              Combined Due (All Sessions)
+            </p>
+            <p className="text-lg font-bold text-rose-700 dark:text-rose-300">
+              {formatCurrencyFromPaise(
+                student.totalCombinedDueAmount ?? ledgerSummary.balanceDue,
+              )}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Student Financial Hero Card */}
       <Card className="overflow-hidden">
@@ -281,7 +341,8 @@ export default function StudentFeeLedgerPage() {
             (student.summary.discountTotal > 0 ||
               student.summary.hostelTotal > 0 ||
               student.summary.messTotal > 0 ||
-              student.summary.inventoryChargesTotal > 0) && (
+              student.summary.inventoryChargesTotal > 0 ||
+              (student.summary.finesTotal ?? 0) > 0) && (
               <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/25 px-4 py-2.5 text-xs">
                 <span className="font-medium text-muted-foreground">Breakdown:</span>
                 <Badge variant="outline" className="numeric">
@@ -310,6 +371,11 @@ export default function StudentFeeLedgerPage() {
                 {student.summary.inventoryChargesTotal > 0 && (
                   <Badge variant="warning" className="numeric">
                     Inventory {formatCurrencyFromPaise(student.summary.inventoryChargesTotal)}
+                  </Badge>
+                )}
+                {(student.summary.finesTotal ?? 0) > 0 && (
+                  <Badge variant="error" className="numeric">
+                    Fines {formatCurrencyFromPaise(student.summary.finesTotal ?? 0)}
                   </Badge>
                 )}
               </div>
@@ -483,7 +549,7 @@ export default function StudentFeeLedgerPage() {
                       </div>
                     </div>
 
-                    {!isFullyPaid && (
+                    {!isFullyPaid && inst.status !== 'WAIVED' && (
                       <div className="flex items-center justify-between border-t border-border/70 pt-2.5">
                         <span className="text-xs text-muted-foreground">
                           Remaining:{' '}

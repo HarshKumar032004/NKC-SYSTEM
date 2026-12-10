@@ -46,6 +46,15 @@ export interface StudentListItem {
   status: string;
   sessionId?: string | null;
   session?: { id: string; name: string; isCurrent?: boolean } | null;
+  hasPreviousSessionDues?: boolean;
+  previousSessionDueAmount?: number;
+  previousSessionDueBreakdown?: Array<{
+    sessionId: string | null;
+    sessionName: string;
+    pendingAmount: number;
+    overdueCount: number;
+  }>;
+  totalCombinedDueAmount?: number;
   createdAt: string;
   enrollments?: StudentEnrollment[];
 }
@@ -236,11 +245,28 @@ function StudentTable({
       {
         accessorKey: 'status',
         header: 'Status',
-        cell: ({ row }) => (
-          <span className="whitespace-nowrap">
-            <StatusBadge status={row.original.status} />
-          </span>
-        ),
+        cell: ({ row }) => {
+          const prevDue = row.original.previousSessionDueAmount ?? 0;
+          const prevSessions = (row.original.previousSessionDueBreakdown ?? [])
+            .map((b) => `${b.sessionName}: ₹${(b.pendingAmount / 100).toLocaleString('en-IN')}`)
+            .join(', ');
+          return (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="whitespace-nowrap">
+                <StatusBadge status={row.original.status} />
+              </span>
+              {row.original.hasPreviousSessionDues && prevDue > 0 && (
+                <Link
+                  href={`/fees/${row.original.id}`}
+                  title={prevSessions || 'Previous session pending balance'}
+                  className="numeric inline-flex items-center rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+                >
+                  Prev. Due ₹{(prevDue / 100).toLocaleString('en-IN')}
+                </Link>
+              )}
+            </div>
+          );
+        },
       },
       {
         accessorKey: 'createdAt',
@@ -334,6 +360,14 @@ function StudentMobileItem({ student }: { student: StudentListItem }) {
       <div className="border-t border-border/80 px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge status={student.status} />
+          {student.hasPreviousSessionDues && (student.previousSessionDueAmount ?? 0) > 0 && (
+            <Link
+              href={`/fees/${student.id}`}
+              className="numeric inline-flex items-center rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300"
+            >
+              Prev. Due ₹{((student.previousSessionDueAmount ?? 0) / 100).toLocaleString('en-IN')}
+            </Link>
+          )}
           {student.session?.name && (
             <Badge variant="outline" className="numeric">
               {student.session.name}

@@ -60,6 +60,15 @@ interface FeeInstallmentItem {
   amountPaid: number;
   dueDate: string;
   status: string;
+  chargeType?: string | null;
+  label?: string | null;
+}
+
+interface PreviousSessionDueItem {
+  sessionId: string | null;
+  sessionName: string;
+  pendingAmount: number;
+  overdueCount: number;
 }
 
 interface FeeLedgerStudent {
@@ -78,6 +87,15 @@ interface FeeLedgerStudent {
     batch?: { id: string; name: string } | null;
   }>;
   feeInstallments: FeeInstallmentItem[];
+  hasPreviousSessionDues?: boolean;
+  previousSessionDueAmount?: number;
+  previousSessionDueBreakdown?: PreviousSessionDueItem[];
+  currentSessionDueAmount?: number;
+  totalCombinedDueAmount?: number;
+  isCarryoverDefaulter?: boolean;
+  overdueAmount?: number;
+  overdueCount?: number;
+  earliestOverdueDate?: string | null;
 }
 
 interface FeeStructureItem {
@@ -107,6 +125,9 @@ function summarizeStudentFees(student: FeeLedgerStudent) {
   let earliestOverdueDate: Date | null = null;
 
   for (const inst of student.feeInstallments ?? []) {
+    if (inst.status === 'WAIVED') {
+      continue;
+    }
     totalDue += inst.amountDue;
     totalPaid += inst.amountPaid;
 
@@ -184,6 +205,21 @@ export default function FeesGlobalLedgerPage() {
         },
       });
       return res.data;
+    },
+    enabled: !!activeBranchId,
+    placeholderData: keepPreviousData,
+  });
+
+  const { data: defaultersFromApi } = useQuery<FeeLedgerStudent[]>({
+    queryKey: ['fees-defaulters', activeBranchId, sessionFilter],
+    queryFn: async () => {
+      const res = await apiClient.get<FeeLedgerStudent[]>('/fees/defaulters', {
+        params: {
+          branchId: activeBranchId,
+          ...(sessionFilter !== 'ALL' ? { sessionId: sessionFilter } : {}),
+        },
+      });
+      return Array.isArray(res.data) ? res.data : [];
     },
     enabled: !!activeBranchId,
     placeholderData: keepPreviousData,
@@ -303,13 +339,16 @@ export default function FeesGlobalLedgerPage() {
     });
   }, [filters.feeStatus, filters.search, students]);
 
-  const defaulters = useMemo(
-    () =>
-      students.filter((student) =>
+  const defaulters = useMemo(() => {
+    if (Array.isArray(defaultersFromApi)) {
+      return defaultersFromApi;
+    }
+    return students.filter(
+      (student) =>
+        Boolean(student.hasPreviousSessionDues) ||
         (student.feeInstallments ?? []).some((inst) => inst.status === 'OVERDUE'),
-      ),
-    [students],
-  );
+    );
+  }, [defaultersFromApi, students]);
 
   const filterOptions = [
     {
@@ -562,7 +601,9 @@ export default function FeesGlobalLedgerPage() {
                                   <div className="numeric text-xs text-muted-foreground">
                                     {student.enrollmentNumber || 'No Enrol ID'}
                                   </div>
-                                  {(student.enrollments?.[0]?.batch?.name || student.session?.name) && (
+                                  {(student.enrollments?.[0]?.batch?.name ||
+                                    student.session?.name ||
+                                    student.hasPreviousSessionDues) && (
                                     <div className="mt-1 flex flex-wrap items-center gap-1">
                                       {student.enrollments?.[0]?.batch?.name && (
                                         <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
@@ -574,6 +615,28 @@ export default function FeesGlobalLedgerPage() {
                                           {student.session.name}
                                         </Badge>
                                       )}
+                                      {student.hasPreviousSessionDues &&
+                                        (student.previousSessionDueAmount ?? 0) > 0 && (
+                                          <Badge
+                                            variant="warning"
+                                            className="numeric border-rose-500/35 bg-rose-500/10 px-1.5 py-0 text-[10px] text-rose-700 dark:text-rose-300"
+                                            title={(student.previousSessionDueBreakdown ?? [])
+                                              .map(
+                                                (b) =>
+                                                  `${b.sessionName}: ${formatCurrencyFromPaise(b.pendingAmount)}`,
+                                              )
+                                              .join(' · ')}
+                                          >
+                                            Prev. Session Due
+                                            {student.previousSessionDueBreakdown?.[0]?.sessionName
+                                              ? ` (${student.previousSessionDueBreakdown[0].sessionName})`
+                                              : ''}
+                                            :{' '}
+                                            {formatCurrencyFromPaise(
+                                              student.previousSessionDueAmount ?? 0,
+                                            )}
+                                          </Badge>
+                                        )}
                                     </div>
                                   )}
                                 </div>
@@ -676,6 +739,17 @@ export default function FeesGlobalLedgerPage() {
                           const summary = summarizeStudentFees(student);
                           const isCopied = copiedStudentId === student.id;
                           const initials = `${student.firstName.charAt(0)}${student.lastName.charAt(0)}`.toUpperCase();
+                          const prevDueAmount = student.previousSessionDueAmount ?? 0;
+                          const overdueAmount =
+                            student.overdueAmount ?? summary.overdueAmount ?? 0;
+                          const totalDueForDefaulter =
+                            student.totalCombinedDueAmount ??
+                            Math.max(overdueAmount, summary.balance, prevDueAmount);
+                          const overdueCount =
+                            student.overdueCount ?? summary.overdueCount ?? 0;
+                          const earliestOverdue = student.earliestOverdueDate
+                            ? new Date(student.earliestOverdueDate)
+                            : summary.earliestOverdueDate;
 
                           return (
                             <TableRow key={student.id}>
@@ -687,13 +761,45 @@ export default function FeesGlobalLedgerPage() {
                                     </AvatarFallback>
                                   </Avatar>
                                   <div>
-                                    <div className="font-medium text-foreground">
-                                      {student.firstName} {student.lastName}
+                                    <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                                      <span>
+                                        {student.firstName} {student.lastName}
+                                      </span>
+                                      {student.session?.name && (
+                                        <Badge variant="outline" className="numeric px-1.5 py-0 text-[10px]">
+                                          {student.session.name}
+                                        </Badge>
+                                      )}
                                     </div>
                                     <div className="numeric text-xs text-muted-foreground">
-                                      {summary.overdueCount} overdue{' '}
-                                      {summary.overdueCount === 1 ? 'installment' : 'installments'}
+                                      {overdueCount > 0
+                                        ? `${overdueCount} overdue ${overdueCount === 1 ? 'installment' : 'installments'}`
+                                        : 'Prior session pending balance'}
                                     </div>
+                                    {student.hasPreviousSessionDues && prevDueAmount > 0 && (
+                                      <div className="mt-1 flex flex-wrap gap-1">
+                                        {(student.previousSessionDueBreakdown?.length
+                                          ? student.previousSessionDueBreakdown
+                                          : [
+                                              {
+                                                sessionId: null,
+                                                sessionName: 'Prior Session',
+                                                pendingAmount: prevDueAmount,
+                                                overdueCount: 0,
+                                              },
+                                            ]
+                                        ).map((item) => (
+                                          <Badge
+                                            key={`${student.id}-${item.sessionName}`}
+                                            variant="warning"
+                                            className="numeric border-rose-500/35 bg-rose-500/10 px-1.5 py-0 text-[10px] text-rose-700 dark:text-rose-300"
+                                          >
+                                            Prev. Session Due ({item.sessionName}):{' '}
+                                            {formatCurrencyFromPaise(item.pendingAmount)}
+                                          </Badge>
+                                        ))}
+                                      </div>
+                                    )}
                                   </div>
                                 </div>
                               </TableCell>
@@ -701,8 +807,8 @@ export default function FeesGlobalLedgerPage() {
                                 {student.phone || 'N/A'}
                               </TableCell>
                               <TableCell className="numeric text-xs text-muted-foreground">
-                                {summary.earliestOverdueDate
-                                  ? summary.earliestOverdueDate.toLocaleDateString('en-IN', {
+                                {earliestOverdue
+                                  ? earliestOverdue.toLocaleDateString('en-IN', {
                                       day: 'numeric',
                                       month: 'short',
                                       year: 'numeric',
@@ -710,7 +816,12 @@ export default function FeesGlobalLedgerPage() {
                                   : 'N/A'}
                               </TableCell>
                               <TableCell className="numeric text-right font-bold text-rose-700 dark:text-rose-400">
-                                {formatCurrencyFromPaise(summary.overdueAmount)}
+                                <div>{formatCurrencyFromPaise(totalDueForDefaulter)}</div>
+                                {prevDueAmount > 0 && overdueAmount > 0 && totalDueForDefaulter > prevDueAmount && (
+                                  <div className="text-[11px] font-normal text-muted-foreground">
+                                    Overdue: {formatCurrencyFromPaise(overdueAmount)}
+                                  </div>
+                                )}
                               </TableCell>
                               <TableCell className="text-right">
                                 <div className="flex flex-wrap items-center justify-end gap-2">
@@ -721,8 +832,8 @@ export default function FeesGlobalLedgerPage() {
                                     onClick={() =>
                                       handleCopyReminder(
                                         student,
-                                        summary.overdueAmount,
-                                        summary.earliestOverdueDate,
+                                        totalDueForDefaulter,
+                                        earliestOverdue,
                                       )
                                     }
                                   >

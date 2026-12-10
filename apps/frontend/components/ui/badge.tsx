@@ -79,6 +79,13 @@ const STATUS_BADGE_MAP = new Map<string, { label: string; variant: BadgeProps["v
   ["PARTIALLY_PAID",    { label: "Partial",       variant: "warning"  }],
   ["OVERDUE",           { label: "Overdue",       variant: "error"    }],
   ["PENDING",           { label: "Pending",       variant: "pending"  }],
+  ["WAIVED",            { label: "Waived",        variant: "info"     }],
+  // Hostel & Fines/Complaints
+  ["OPEN",              { label: "Open",          variant: "warning"  }],
+  ["RESOLVED",          { label: "Resolved",      variant: "success"  }],
+  ["ACTIVE_HOSTELER",   { label: "Hosteler",      variant: "primary"  }],
+  ["LEFT_TO_DAY_SCHOLAR", { label: "Day Scholar", variant: "secondary" }],
+  ["COMPLETED",         { label: "Completed",     variant: "inactive" }],
   // Exam statuses
   ["SCHEDULED",         { label: "Scheduled",     variant: "info"     }],
   ["MARKING",           { label: "Marking",       variant: "warning"  }],

@@ -177,8 +177,12 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
       );
       queryClient.invalidateQueries({ queryKey: ['student-ledger', studentId] });
       queryClient.invalidateQueries({ queryKey: ['fees-ledger'] });
+      queryClient.invalidateQueries({ queryKey: ['fees-defaulters'] });
       queryClient.invalidateQueries({ queryKey: ['student', studentId] });
+      queryClient.invalidateQueries({ queryKey: ['student-fines-complaints', studentId] });
+      queryClient.invalidateQueries({ queryKey: ['student-audit-logs', studentId] });
       queryClient.invalidateQueries({ queryKey: ['inventory-issuances'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       if (response.receipt?.documentUrl) {
         setReceiptUrl(response.receipt.documentUrl);
       } else {

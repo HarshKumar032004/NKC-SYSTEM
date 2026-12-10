@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { extractApiErrorStatus, getApiErrorMessage } from '@/lib/api-error';
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   ArrowRightLeft,
   BarChart3,
@@ -13,6 +14,7 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
+  Coins,
   CreditCard,
   Download,
   FileArchive,
@@ -20,6 +22,7 @@ import {
   FileSpreadsheet,
   FileText,
   History,
+  Home,
   Loader2,
   Mail,
   MapPin,
@@ -51,6 +54,10 @@ import { formatDecimal } from '@/lib/formatters/decimal';
 import { formatSensitiveIdentifier } from '@/lib/formatters/sensitive';
 import { useTheme } from '@/components/theme/theme-provider';
 import { StudentStatusDialog, StudentTransferDialog } from './components/student-lifecycle-dialogs';
+import { NoDuesCertificateButton } from './components/no-dues-certificate-button';
+import { StudentHostelTab } from './components/student-hostel-tab';
+import { StudentFinesComplaintsTab } from './components/student-fines-complaints-tab';
+import { StudentAuditTab, type StudentAuditLogItem } from './components/student-audit-tab';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import {
@@ -194,13 +201,6 @@ interface StudentPerformanceSummary {
   latestPercentage: number | null;
 }
 
-interface StudentAuditEntry {
-  id: string;
-  action: string;
-  createdAt: string;
-  user?: { email?: string | null } | null;
-}
-
 interface StudentIssuedInventoryItem {
   id: string;
   issueType: string;
@@ -255,8 +255,18 @@ interface StudentProfile {
   isHosteler: boolean;
   discountPercent: unknown;
   paymentType: string;
+  branchId?: string | null;
   sessionId?: string | null;
   session?: { id: string; name: string; isCurrent?: boolean } | null;
+  hasPreviousSessionDues?: boolean;
+  previousSessionDueAmount?: number;
+  previousSessionDueBreakdown?: Array<{
+    sessionId: string | null;
+    sessionName: string;
+    pendingAmount: number;
+    overdueCount: number;
+  }>;
+  totalCombinedDueAmount?: number;
   guardians: StudentGuardian[];
   enrollments: StudentEnrollment[];
   documents: StudentDocument[];
@@ -264,7 +274,7 @@ interface StudentProfile {
   examHistory?: StudentExamHistoryItem[];
   performanceSummary?: StudentPerformanceSummary;
   issuedInventory?: StudentIssuedInventoryItem[];
-  auditHistory: StudentAuditEntry[];
+  auditHistory: StudentAuditLogItem[];
 }
 
 function formatDate(value?: string | null) {
@@ -275,16 +285,6 @@ function formatDate(value?: string | null) {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
-  }).format(date);
-}
-
-function formatDateTime(value?: string | null) {
-  if (!value) return 'Not provided';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'Not provided';
-  return new Intl.DateTimeFormat('en-IN', {
-    dateStyle: 'medium',
-    timeStyle: 'short',
   }).format(date);
 }
 
@@ -585,6 +585,10 @@ function StudentSummary({
                 Fee Ledger
               </Link>
             </Button>
+            <NoDuesCertificateButton
+              studentId={student.id}
+              enrollmentNumber={student.enrollmentNumber}
+            />
             <Button
               variant="outline"
               size="sm"
@@ -1462,47 +1466,6 @@ function DocumentsTab({
   );
 }
 
-function AuditTab({ student }: { student: StudentProfile }) {
-  return (
-    <Card>
-      <CardHeader>
-        <ProfileSectionTitle>Audit trail</ProfileSectionTitle>
-        <CardDescription>Append-only activity recorded for this student profile.</CardDescription>
-      </CardHeader>
-      <CardContent>
-        {student.auditHistory.length > 0 ? (
-          <ol className="space-y-4">
-            {student.auditHistory.map((audit) => (
-              <li key={audit.id} className="relative border-l-2 border-primary/30 pl-4">
-                <p className="break-words text-sm font-medium text-foreground">
-                  {formatEnumLabel(audit.action)}
-                  <span className="font-normal text-muted-foreground">
-                    {' '}
-                    by {audit.user?.email || 'System'}
-                  </span>
-                </p>
-                <time
-                  dateTime={audit.createdAt}
-                  className="numeric mt-1 block text-xs text-muted-foreground"
-                >
-                  {formatDateTime(audit.createdAt)}
-                </time>
-              </li>
-            ))}
-          </ol>
-        ) : (
-          <EmptyState
-            type="generic"
-            title="No audit activity"
-            description="Profile activity will appear here when recorded."
-            className="py-8"
-          />
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
 function IssuedItemsTab({ student }: { student: StudentProfile }) {
   const categoryLabels = new Map<string, string>(
     Object.entries(INVENTORY_CATEGORY_LABELS),
@@ -1842,10 +1805,44 @@ export default function StudentProfilePage() {
         onExportPii={handleExportPii}
       />
 
+      {student.hasPreviousSessionDues && (student.previousSessionDueAmount ?? 0) > 0 && (
+        <div
+          role="alert"
+          className="flex flex-col gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle
+              className="mt-0.5 h-5 w-5 shrink-0 text-amber-700 dark:text-amber-300"
+              aria-hidden="true"
+            />
+            <div>
+              <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">
+                Unpaid Previous Session Carryover Dues
+              </p>
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                {(student.previousSessionDueBreakdown ?? []).map((item) => (
+                  <Badge
+                    key={item.sessionName}
+                    variant="warning"
+                    className="numeric border-rose-500/35 bg-rose-500/10 text-rose-800 dark:text-rose-200"
+                  >
+                    Prev. Session Due ({item.sessionName}):{' '}
+                    {formatCurrencyFromPaise(item.pendingAmount)}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          </div>
+          <Button variant="outline" size="sm" asChild className="shrink-0">
+            <Link href={`/fees/${student.id}`}>Collect in Fee Ledger</Link>
+          </Button>
+        </div>
+      )}
+
       <Tabs defaultValue="overview" className="w-full">
         <TabsList
           aria-label="Student profile sections"
-          className="grid h-auto w-full grid-cols-2 gap-1 p-1 sm:grid-cols-6"
+          className="grid h-auto w-full grid-cols-2 gap-1 p-1 sm:grid-cols-4 lg:grid-cols-8"
         >
           <TabsTrigger value="overview" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
             <Activity className="h-4 w-4" aria-hidden="true" />
@@ -1858,6 +1855,14 @@ export default function StudentProfilePage() {
               {student.enrollments.length}
             </Badge>
           </TabsTrigger>
+          <TabsTrigger value="hostel" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
+            <Home className="h-4 w-4" aria-hidden="true" />
+            Hostel
+          </TabsTrigger>
+          <TabsTrigger value="fines" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
+            <Coins className="h-4 w-4" aria-hidden="true" />
+            Fines
+          </TabsTrigger>
           <TabsTrigger value="exams" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
             <BarChart3 className="h-4 w-4" aria-hidden="true" />
             <span>Exams</span>
@@ -1867,7 +1872,7 @@ export default function StudentProfilePage() {
           </TabsTrigger>
           <TabsTrigger value="issued" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
             <Package className="h-4 w-4" aria-hidden="true" />
-            <span>Issued items</span>
+            <span>Issued</span>
             <Badge variant="secondary" className="numeric px-1.5 py-0 text-[10px]">
               {student.issuedInventory?.length ?? 0}
             </Badge>
@@ -1897,6 +1902,21 @@ export default function StudentProfilePage() {
             onTransferClick={() => setIsTransferModalOpen(true)}
           />
         </TabsContent>
+        <TabsContent value="hostel" className="mt-4">
+          <StudentHostelTab
+            studentId={student.id}
+            branchId={student.branchId}
+            initialIsHosteler={student.isHosteler}
+            defaultSessionId={student.sessionId}
+          />
+        </TabsContent>
+        <TabsContent value="fines" className="mt-4">
+          <StudentFinesComplaintsTab
+            studentId={student.id}
+            branchId={student.branchId}
+            defaultSessionId={student.sessionId}
+          />
+        </TabsContent>
         <TabsContent value="exams" className="mt-4">
           <ExamsTab student={student} />
         </TabsContent>
@@ -1916,7 +1936,7 @@ export default function StudentProfilePage() {
           />
         </TabsContent>
         <TabsContent value="audit" className="mt-4">
-          <AuditTab student={student} />
+          <StudentAuditTab studentId={student.id} initialAuditHistory={student.auditHistory} />
         </TabsContent>
       </Tabs>
 

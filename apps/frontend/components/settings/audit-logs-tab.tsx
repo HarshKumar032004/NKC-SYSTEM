@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   Activity,
@@ -17,6 +18,7 @@ import { AUDIT_MODULES } from '@nkc/shared-types';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -58,6 +60,7 @@ interface AuditLogEntry {
   action: string;
   entity: string;
   entityId: string;
+  studentId?: string | null;
   summary: string | null;
   ipAddress: string | null;
   userAgent: string | null;
@@ -66,6 +69,12 @@ interface AuditLogEntry {
   metadata: unknown;
   user?: { name: string | null; email: string | null } | null;
   branch?: { id: string; name: string; code: string | null } | null;
+  student?: {
+    id: string;
+    firstName: string;
+    lastName: string;
+    enrollmentNumber: string;
+  } | null;
 }
 
 interface AuditLogsResponse {
@@ -93,6 +102,9 @@ interface BranchOption {
 const AUDIT_ACTIONS = [
   'CREATE',
   'UPDATE',
+  'PAYMENT',
+  'ISSUE',
+  'NO_DUES_CERTIFICATE_GENERATED',
   'DELETE',
   'EXPORT',
   'LOGIN',
@@ -101,20 +113,110 @@ const AUDIT_ACTIONS = [
   'SECURITY',
 ] as const;
 
+interface AuditFieldChange {
+  field: string;
+  label: string;
+  before: unknown;
+  after: unknown;
+}
+
+function safeParseAuditObj(val: unknown): Record<string, unknown> | null {
+  if (!val) return null;
+  if (typeof val === 'string') {
+    try {
+      const parsed = JSON.parse(val);
+      return typeof parsed === 'object' && parsed !== null ? parsed : { value: parsed };
+    } catch {
+      return { raw: val };
+    }
+  }
+  if (typeof val === 'object' && !Array.isArray(val)) {
+    return val as Record<string, unknown>;
+  }
+  return null;
+}
+
+function formatDiffVal(val: unknown): string {
+  if (val === null || val === undefined || val === '') return '—';
+  if (typeof val === 'boolean') return val ? 'Yes' : 'No';
+  if (typeof val === 'object') return JSON.stringify(val);
+  return String(val);
+}
+
+function extractAuditChanges(row: AuditLogEntry): AuditFieldChange[] {
+  const metaObj = safeParseAuditObj(row.metadata);
+  const newObj = safeParseAuditObj(row.newData);
+  const oldObj = safeParseAuditObj(row.oldData);
+
+  const explicit = metaObj?.changes ?? newObj?.changes;
+  if (Array.isArray(explicit) && explicit.length > 0) {
+    return explicit.filter(
+      (item): item is AuditFieldChange =>
+        Boolean(item && typeof item === 'object' && 'label' in item),
+    );
+  }
+
+  if (oldObj && newObj) {
+    const oldMap = new Map<string, unknown>(Object.entries(oldObj));
+    const newMap = new Map<string, unknown>(Object.entries(newObj));
+    const keys = Array.from(new Set([...oldMap.keys(), ...newMap.keys()])).filter(
+      (k) => k !== 'changes',
+    );
+    const changes: AuditFieldChange[] = [];
+    for (const key of keys) {
+      const prevVal = oldMap.get(key);
+      const nextVal = newMap.get(key);
+      if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {
+        changes.push({
+          field: key,
+          label: key.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase()),
+          before: prevVal,
+          after: nextVal,
+        });
+      }
+    }
+    return changes;
+  }
+
+  return [];
+}
+
+function extractAuditFinancials(row: AuditLogEntry) {
+  const metaObj = safeParseAuditObj(row.metadata);
+  const newObj = safeParseAuditObj(row.newData);
+  const merged = { ...(newObj ?? {}), ...(metaObj ?? {}) };
+
+  return {
+    collectedAmount: typeof merged.collectedAmount === 'number' ? merged.collectedAmount : null,
+    requiredAmount:
+      typeof merged.requiredAmount === 'number'
+        ? merged.requiredAmount
+        : typeof merged.totalRequiredAmount === 'number'
+          ? merged.totalRequiredAmount
+          : null,
+    remainingDue: typeof merged.remainingDue === 'number' ? merged.remainingDue : null,
+    fineAmount: typeof merged.fineAmount === 'number' ? merged.fineAmount : null,
+    paymentMethod: typeof merged.paymentMethod === 'string' ? merged.paymentMethod : null,
+  };
+}
+
 function getActionBadgeVariant(
   action: string,
 ): 'success' | 'info' | 'destructive' | 'warning' | 'secondary' {
   switch (action) {
     case 'CREATE':
+    case 'PAYMENT':
       return 'success';
     case 'DELETE':
     case 'SECURITY':
       return 'destructive';
     case 'EXPORT':
     case 'PASSWORD_CHANGE':
+    case 'ISSUE':
       return 'warning';
     case 'LOGIN':
     case 'UPDATE':
+    case 'NO_DUES_CERTIFICATE_GENERATED':
       return 'info';
     default:
       return 'secondary';
@@ -496,6 +598,14 @@ export function AuditLogsTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
                         <p className="line-clamp-2 text-foreground">
                           {row.summary ?? `${row.action} ${row.entity}`}
                         </p>
+                        {row.student && (
+                          <Link
+                            href={`/students/${row.student.id}`}
+                            className="mt-1 inline-flex items-center gap-1 rounded border border-primary/25 bg-primary-subtle px-1.5 py-0.5 text-[10px] font-medium text-primary hover:underline"
+                          >
+                            {row.student.firstName} {row.student.lastName} ({row.student.enrollmentNumber})
+                          </Link>
+                        )}
                       </TableCell>
                       <TableCell className="text-right">
                         <Button
@@ -551,57 +661,178 @@ export function AuditLogsTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
               Sensitive credentials and tokens are automatically redacted before storage.
             </DialogDescription>
           </DialogHeader>
-          {selectedLog ? (
-            <div className="space-y-4 text-xs">
-              <div className="grid gap-2 rounded-lg border border-border bg-muted/40 p-3 sm:grid-cols-2">
-                <div>
-                  <span className="text-muted-foreground">Timestamp:</span>{' '}
-                  <span className="font-mono">{new Date(selectedLog.createdAt).toISOString()}</span>
+          {selectedLog ? (() => {
+            const fieldChanges = extractAuditChanges(selectedLog);
+            const financials = extractAuditFinancials(selectedLog);
+            const parsedOld = safeParseAuditObj(selectedLog.oldData);
+            const parsedNew = safeParseAuditObj(selectedLog.newData);
+
+            return (
+              <div className="space-y-4 text-xs">
+                <div className="grid gap-2.5 rounded-lg border border-border bg-muted/40 p-3 sm:grid-cols-2">
+                  <div>
+                    <span className="text-muted-foreground">Actor:</span>{' '}
+                    <span className="font-medium text-foreground">
+                      {selectedLog.actorName ?? selectedLog.user?.name ?? selectedLog.user?.email ?? 'System'}
+                      {selectedLog.actorRole ? ` (${selectedLog.actorRole})` : ''}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">Timestamp:</span>{' '}
+                    <span className="numeric font-mono text-foreground">
+                      {new Date(selectedLog.createdAt).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">Branch:</span>{' '}
+                    <span className="font-medium text-foreground">
+                      {selectedLog.branch?.name ?? selectedLog.branchName ?? 'Global'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">IP Address:</span>{' '}
+                    <span className="numeric font-mono text-foreground">{selectedLog.ipAddress || '—'}</span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">Entity:</span>{' '}
+                    <span className="font-medium text-foreground">
+                      {selectedLog.entity} ({selectedLog.entityId})
+                    </span>
+                  </div>
+                  {selectedLog.student && (
+                    <div>
+                      <span className="text-muted-foreground">Linked Student:</span>{' '}
+                      <Link
+                        href={`/students/${selectedLog.student.id}`}
+                        className="font-semibold text-primary hover:underline"
+                      >
+                        {selectedLog.student.firstName} {selectedLog.student.lastName} (
+                        {selectedLog.student.enrollmentNumber})
+                      </Link>
+                    </div>
+                  )}
                 </div>
+
                 <div>
-                  <span className="text-muted-foreground">IP Address:</span>{' '}
-                  <span className="font-mono">{selectedLog.ipAddress || '—'}</span>
+                  <p className="mb-1 font-semibold text-foreground">Summary</p>
+                  <p className="rounded-lg border border-border bg-card p-2.5 text-foreground">
+                    {selectedLog.summary ?? `${selectedLog.action} ${selectedLog.entity}`}
+                  </p>
                 </div>
-                <div>
-                  <span className="text-muted-foreground">Entity:</span>{' '}
-                  <span className="font-medium">
-                    {selectedLog.entity} ({selectedLog.entityId})
-                  </span>
-                </div>
-                <div>
-                  <span className="text-muted-foreground">Branch:</span>{' '}
-                  <span className="font-medium">
-                    {selectedLog.branch?.name ?? selectedLog.branchName ?? 'Global'}
-                  </span>
-                </div>
+
+                {(financials.collectedAmount !== null ||
+                  financials.requiredAmount !== null ||
+                  financials.fineAmount !== null) && (
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    {financials.collectedAmount !== null && (
+                      <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 p-2.5">
+                        <p className="text-[10px] font-semibold uppercase text-emerald-800 dark:text-emerald-300">
+                          Collected Amount
+                        </p>
+                        <p className="numeric mt-0.5 text-sm font-bold text-foreground">
+                          {formatCurrencyFromPaise(financials.collectedAmount)}
+                        </p>
+                      </div>
+                    )}
+                    {financials.requiredAmount !== null && (
+                      <div className="rounded-lg border border-border bg-muted/40 p-2.5">
+                        <p className="text-[10px] font-semibold uppercase text-muted-foreground">
+                          Required Fee
+                        </p>
+                        <p className="numeric mt-0.5 text-sm font-bold text-foreground">
+                          {formatCurrencyFromPaise(financials.requiredAmount)}
+                        </p>
+                      </div>
+                    )}
+                    {financials.remainingDue !== null && (
+                      <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 p-2.5">
+                        <p className="text-[10px] font-semibold uppercase text-amber-800 dark:text-amber-300">
+                          Remaining Due
+                        </p>
+                        <p className="numeric mt-0.5 text-sm font-bold text-foreground">
+                          {formatCurrencyFromPaise(financials.remainingDue)}
+                        </p>
+                      </div>
+                    )}
+                    {financials.fineAmount !== null && financials.fineAmount > 0 && (
+                      <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 p-2.5">
+                        <p className="text-[10px] font-semibold uppercase text-amber-800 dark:text-amber-300">
+                          Fine Amount
+                        </p>
+                        <p className="numeric mt-0.5 text-sm font-bold text-foreground">
+                          {formatCurrencyFromPaise(financials.fineAmount)}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {fieldChanges.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="font-semibold text-foreground">Field Changes (Before → After)</p>
+                    <div className="overflow-hidden rounded-lg border border-border">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Field</TableHead>
+                            <TableHead>Before</TableHead>
+                            <TableHead>After</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {fieldChanges.map((ch) => (
+                            <TableRow key={ch.field}>
+                              <TableCell className="font-medium text-foreground">{ch.label}</TableCell>
+                              <TableCell className="text-muted-foreground">
+                                {formatDiffVal(ch.before)}
+                              </TableCell>
+                              <TableCell className="font-medium text-emerald-700 dark:text-emerald-400">
+                                {formatDiffVal(ch.after)}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  </div>
+                )}
+
+                {Boolean(parsedOld || parsedNew || selectedLog.metadata) && (
+                  <details className="rounded-lg border border-border bg-muted/25 p-3">
+                    <summary className="cursor-pointer font-semibold text-muted-foreground">
+                      Raw Sanitized Payload &amp; Metadata
+                    </summary>
+                    <div className="mt-3 space-y-3">
+                      {parsedOld ? (
+                        <div>
+                          <p className="mb-1 font-semibold text-foreground">Before Snapshot</p>
+                          <pre className="max-h-48 overflow-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-[11px]">
+                            {JSON.stringify(parsedOld, null, 2)}
+                          </pre>
+                        </div>
+                      ) : null}
+                      {parsedNew ? (
+                        <div>
+                          <p className="mb-1 font-semibold text-foreground">After Snapshot</p>
+                          <pre className="max-h-60 overflow-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-[11px]">
+                            {JSON.stringify(parsedNew, null, 2)}
+                          </pre>
+                        </div>
+                      ) : null}
+                      {selectedLog.metadata ? (
+                        <div>
+                          <p className="mb-1 font-semibold text-foreground">Request Metadata</p>
+                          <pre className="max-h-44 overflow-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-[11px]">
+                            {JSON.stringify(selectedLog.metadata, null, 2)}
+                          </pre>
+                        </div>
+                      ) : null}
+                    </div>
+                  </details>
+                )}
               </div>
-
-              <div>
-                <p className="mb-1 font-semibold text-foreground">Summary</p>
-                <p className="rounded-lg border border-border bg-card p-2.5 text-foreground">
-                  {selectedLog.summary}
-                </p>
-              </div>
-
-              {selectedLog.newData ? (
-                <div>
-                  <p className="mb-1 font-semibold text-foreground">Sanitized Payload</p>
-                  <pre className="max-h-60 overflow-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-[11px]">
-                    {JSON.stringify(selectedLog.newData, null, 2)}
-                  </pre>
-                </div>
-              ) : null}
-
-              {selectedLog.metadata ? (
-                <div>
-                  <p className="mb-1 font-semibold text-foreground">Request Metadata</p>
-                  <pre className="max-h-44 overflow-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-[11px]">
-                    {JSON.stringify(selectedLog.metadata, null, 2)}
-                  </pre>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
+            );
+          })() : null}
         </DialogContent>
       </Dialog>
     </div>
