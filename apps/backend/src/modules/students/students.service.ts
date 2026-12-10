@@ -17,7 +17,12 @@ import {
   invalidateCachedPresignedUrl,
   setCachedPresignedUrl,
 } from '../../common/cache/hot-lookup-cache';
-import { calculateFeePlan, resolveEffectiveInstallmentStatus } from '../fees/fee-calculator.util';
+import {
+  calculateAdmissionFeeItem,
+  calculateFeePlan,
+  computeInstallmentHeadBalances,
+  resolveEffectiveInstallmentStatus,
+} from '../fees/fee-calculator.util';
 import { computeStudentCarryoverSummary } from '../fees/carryover-dues.util';
 import { buildAuditFieldChanges } from '../audit/audit.sanitizer';
 import * as crypto from 'crypto';
@@ -269,6 +274,7 @@ export class StudentsService {
           previousSchool: dto.previousSchool || null,
           isHosteler: dto.isHosteler,
           discountPercent: dto.discountPercent,
+          tuitionDiscountPercent: dto.discountPercent ?? 0,
           paymentType: dto.paymentType,
           guardians: {
             create: dto.guardians.map((g: any) => ({
@@ -298,6 +304,7 @@ export class StudentsService {
 
       // Create Fee Installments based on selected fee structures
       let structureIncludesBoarding = false;
+      let totalTuitionDiscountAmount = 0;
       if (dto.feeStructureIds && dto.feeStructureIds.length > 0) {
         const structures = await tx.feeStructure.findMany({
           where: { id: { in: dto.feeStructureIds }, branchId: activeBranchId }
@@ -315,6 +322,41 @@ export class StudentsService {
           const intervalDays = (struct as any).installmentIntervalDays ?? 30;
           const hasUnifiedPlan =
             hostelAmt > 0 || messAmt > 0 || otherAmt > 0 || defaultInst > 1 || (dto.installmentsCount ?? 0) > 1;
+
+          const admissionItem = calculateAdmissionFeeItem({
+            admissionTuitionAmount: (struct as any).admissionTuitionAmount ?? 0,
+            admissionHostelAmount: (struct as any).admissionHostelAmount ?? 0,
+            admissionMessAmount: (struct as any).admissionMessAmount ?? 0,
+            admissionOtherAmount: (struct as any).admissionOtherAmount ?? 0,
+            isHosteler: Boolean(dto.isHosteler),
+            discountPercent: dto.discountPercent ?? 0,
+            dueDate: now,
+            structureName: struct.name,
+          });
+          if (admissionItem) {
+            totalTuitionDiscountAmount += admissionItem.discountAmount;
+            installmentsToCreate.push({
+              studentId: student.id,
+              feeStructureId: struct.id,
+              sessionId: (struct as any).sessionId ?? dto.sessionId ?? null,
+              dueDate: admissionItem.dueDate,
+              amountDue: admissionItem.amountDue,
+              amountPaid: 0,
+              status: admissionItem.status,
+              chargeType: admissionItem.chargeType,
+              installmentNumber: admissionItem.installmentNumber,
+              totalInstallments: admissionItem.totalInstallments,
+              label: admissionItem.label,
+              baseAmount: admissionItem.baseAmount,
+              tuitionComponent: admissionItem.tuitionComponent,
+              hostelComponent: admissionItem.hostelComponent,
+              messComponent: admissionItem.messComponent,
+              otherComponent: admissionItem.otherComponent,
+              isAdmissionFee: true,
+              discountPercent: admissionItem.discountPercent,
+              discountAmount: admissionItem.discountAmount,
+            });
+          }
 
           if (hostelAmt > 0 || messAmt > 0) {
             structureIncludesBoarding = true;
@@ -339,6 +381,7 @@ export class StudentsService {
               intervalDays,
               structureName: struct.name,
             });
+            totalTuitionDiscountAmount += plan.discountAmount;
 
             for (const item of plan.installments) {
               installmentsToCreate.push({
@@ -357,6 +400,8 @@ export class StudentsService {
                 tuitionComponent: item.tuitionComponent,
                 hostelComponent: item.hostelComponent,
                 messComponent: item.messComponent,
+                otherComponent: item.otherComponent,
+                isAdmissionFee: false,
                 discountPercent: item.discountPercent,
                 discountAmount: item.discountAmount,
               });
@@ -364,8 +409,9 @@ export class StudentsService {
           } else {
             const structAmount = struct.totalAmount; // cents
             const discountPct = dto.discountPercent || 0;
-            const discountAmt = Math.floor((structAmount * discountPct) / 100);
+            const discountAmt = Math.round((structAmount * discountPct) / 100);
             const discountedAmount = Math.max(0, structAmount - discountAmt);
+            totalTuitionDiscountAmount += discountAmt;
 
             if (dto.paymentType === 'INSTALLMENT') {
               // Split into 2 installments
@@ -426,6 +472,12 @@ export class StudentsService {
         
         if (installmentsToCreate.length > 0) {
           await tx.feeInstallment.createMany({ data: installmentsToCreate });
+        }
+        if (totalTuitionDiscountAmount > 0 && typeof tx.student?.update === 'function') {
+          await tx.student.update({
+            where: { id: student.id },
+            data: { tuitionDiscountAmount: totalTuitionDiscountAmount },
+          });
         }
       }
 
@@ -801,7 +853,17 @@ export class StudentsService {
               dueDate: true,
               status: true,
               chargeType: true,
+              baseAmount: true,
+              tuitionComponent: true,
+              hostelComponent: true,
+              messComponent: true,
+              otherComponent: true,
+              isAdmissionFee: true,
+              discountAmount: true,
               sessionId: true,
+              paymentSplits: {
+                select: { feeHead: true, amount: true },
+              },
               session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
               feeStructure: {
                 select: {
@@ -883,9 +945,26 @@ export class StudentsService {
       (student as any).session ?? null,
       now,
     );
+    const headSummary = computeInstallmentHeadBalances(rawInstallments as any[]);
+    const tuitionDiscountPct = Number(
+      (student as any).tuitionDiscountPercent ?? (student as any).discountPercent ?? 0,
+    );
+    const tuitionDiscountAmt =
+      Number((student as any).tuitionDiscountAmount || 0) ||
+      headSummary.tuitionDiscountTotal;
 
     const shapedStudent = {
       ...student,
+      tuitionDiscountPercent: tuitionDiscountPct,
+      tuitionDiscountAmount: tuitionDiscountAmt,
+      grossTuitionFee: headSummary.tuitionGrossTotal,
+      netTuitionFee: headSummary.tuitionTotalNet,
+      headBreakdown: {
+        tuitionPending: headSummary.tuitionPending,
+        hostelPending: headSummary.hostelPending,
+        messPending: headSummary.messPending,
+        otherPending: headSummary.otherPending,
+      },
       hasPreviousSessionDues: carryover.hasPreviousSessionDues,
       previousSessionDueAmount: carryover.previousSessionDueAmount,
       previousSessionDueBreakdown: carryover.previousSessionDueBreakdown,
@@ -1107,6 +1186,9 @@ export class StudentsService {
       delete dataToUpdate.skills;
       delete dataToUpdate.feeStructureIds;
       delete dataToUpdate.leadId;
+      if (dataToUpdate.discountPercent !== undefined) {
+        dataToUpdate.tuitionDiscountPercent = dataToUpdate.discountPercent;
+      }
       
       if (incomingGuardians && Array.isArray(incomingGuardians)) {
         if (incomingGuardians.length === 0) {

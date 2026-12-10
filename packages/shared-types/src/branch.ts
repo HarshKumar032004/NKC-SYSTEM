@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const CreateBranchSchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters').max(150),
+  receiptDisplayName: z.string().max(150).optional().nullable(),
   code: z.string().min(2, 'Code must be at least 2 characters').max(20),
   address: z.string().min(5, 'Address must be at least 5 characters'),
   contactPhone: z.string().min(10, 'Contact phone is required').max(20),
@@ -23,6 +24,7 @@ export type UpdateBranchDto = z.infer<typeof UpdateBranchSchema>;
 export interface BranchResponse {
   id: string;
   name: string;
+  receiptDisplayName: string | null;
   code: string;
   address: string;
   contactPhone: string;

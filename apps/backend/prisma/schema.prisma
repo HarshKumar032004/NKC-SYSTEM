@@ -99,6 +99,7 @@ enum PaymentMethod {
   CHEQUE
   CARD
   ONLINE
+  SWAP_MACHINE
   OTHER
 }
 
@@ -317,11 +318,40 @@ enum StudentFineComplaintStatus {
 }
 
 // ─── Branch ───────────────────────────────────────────────────────────────────
+enum BankAccountCategory {
+  TUITION
+  HOSTEL_MESS
+  OTHER
+  GENERAL
+}
+
+enum BankTransactionDirection {
+  CREDIT
+  DEBIT
+  MANUAL_ADJUSTMENT
+}
+
+enum BankTransactionSourceType {
+  FEE_PAYMENT
+  MAINTENANCE_EXPENSE
+  INVENTORY_PURCHASE
+  PAYROLL
+  MANUAL_BALANCE_UPDATE
+}
+
+enum FeeSplitHead {
+  TUITION
+  HOSTEL
+  MESS
+  OTHER
+}
+
 // Top-level multi-tenant isolation unit. Every domain entity links back here.
 
 model Branch {
-  id           String   @id @default(uuid()) @db.Uuid
-  name         String   @db.VarChar(150)
+  id                 String   @id @default(uuid()) @db.Uuid
+  name               String   @db.VarChar(150)
+  receiptDisplayName String?  @map("receipt_display_name") @db.VarChar(150)
   code         String   @unique @db.VarChar(20)
   address      String   @db.Text
   contactPhone String   @map("contact_phone") @db.VarChar(20)
@@ -366,6 +396,11 @@ model Branch {
   auditLogs               AuditLog[]
   studentHostelStays      StudentHostelStay[]
   studentFinesComplaints  StudentFineComplaint[]
+  receiptSequences        ReceiptSequence[]
+  bankAccounts            BankAccount[]
+  bankAccountTransactions BankAccountTransaction[]
+  feePaymentSplits        FeePaymentSplit[]
+  branchReceipts          Receipt[]                @relation("ReceiptBranch")
 
   @@map("branches")
 }
@@ -478,6 +513,9 @@ model User {
   updatedHostelStays        StudentHostelStay[]    @relation("HostelStayUpdatedBy")
   recordedFinesComplaints   StudentFineComplaint[] @relation("FineComplaintRecordedBy")
   resolvedFinesComplaints   StudentFineComplaint[] @relation("FineComplaintResolvedBy")
+  updatedBankAccounts       BankAccount[]            @relation("BankAccountUpdatedBy")
+  recordedBankTransactions  BankAccountTransaction[] @relation("BankTxRecordedBy")
+  collectedReceipts         Receipt[]                @relation("ReceiptCollector")
 
   @@index([branchId, createdAt])
   @@index([branchId, isActive])
@@ -512,9 +550,11 @@ model Student {
   aadharNumber     String?       @unique @map("aadhar_number") @db.VarChar(20)
   admissionDate    DateTime      @default(now()) @map("admission_date") @db.Date
   previousSchool   String?       @map("previous_school") @db.VarChar(255)
-  isHosteler       Boolean       @default(false) @map("is_hosteler")
-  discountPercent  Decimal       @default(0) @map("discount_percent") @db.Decimal(5, 2)
-  paymentType      PaymentType   @default(LUMP_SUM) @map("payment_type")
+  isHosteler             Boolean       @default(false) @map("is_hosteler")
+  discountPercent        Decimal       @default(0) @map("discount_percent") @db.Decimal(5, 2)
+  tuitionDiscountPercent Decimal       @default(0) @map("tuition_discount_percent") @db.Decimal(5, 2)
+  tuitionDiscountAmount  Int           @default(0) @map("tuition_discount_amount") // paise
+  paymentType            PaymentType   @default(LUMP_SUM) @map("payment_type")
   createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz
   updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz
   deletedAt        DateTime?     @map("deleted_at") @db.Timestamptz // soft delete
@@ -917,6 +957,10 @@ model FeeStructure {
   hostelAmount            Int      @default(0) @map("hostel_amount") // paise
   messAmount              Int      @default(0) @map("mess_amount") // paise
   otherAmount             Int      @default(0) @map("other_amount") // paise
+  admissionTuitionAmount  Int      @default(0) @map("admission_tuition_amount") // paise
+  admissionHostelAmount   Int      @default(0) @map("admission_hostel_amount") // paise
+  admissionMessAmount     Int      @default(0) @map("admission_mess_amount") // paise
+  admissionOtherAmount    Int      @default(0) @map("admission_other_amount") // paise
   defaultInstallments     Int      @default(1) @map("default_installments")
   installmentIntervalDays Int      @default(30) @map("installment_interval_days")
   branchId                String   @map("branch_id") @db.Uuid
@@ -957,6 +1001,8 @@ model FeeInstallment {
   tuitionComponent  Int               @default(0) @map("tuition_component") // paise
   hostelComponent   Int               @default(0) @map("hostel_component") // paise
   messComponent     Int               @default(0) @map("mess_component") // paise
+  otherComponent    Int               @default(0) @map("other_component") // paise
+  isAdmissionFee    Boolean           @default(false) @map("is_admission_fee")
   discountPercent   Decimal           @default(0) @map("discount_percent") @db.Decimal(5, 2)
   discountAmount    Int               @default(0) @map("discount_amount") // paise
   createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz
@@ -967,6 +1013,7 @@ model FeeInstallment {
   session           AcademicSession?      @relation(fields: [sessionId], references: [id], onDelete: SetNull)
   inventoryIssuance InventoryIssuance?
   fineComplaint     StudentFineComplaint?
+  paymentSplits     FeePaymentSplit[]
 
   @@index([studentId, status])
   @@index([studentId, dueDate])
@@ -985,12 +1032,15 @@ model PaymentTransaction {
   paymentMethod   PaymentMethod @map("payment_method")
   referenceNumber String?       @map("reference_number") @db.VarChar(100)
   status          PaymentStatus @default(PENDING)
+  receiptDate     DateTime?     @map("receipt_date") @db.Date
+  transactionDate DateTime?     @map("transaction_date") @db.Date
   createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz
   updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz
 
-  student Student  @relation(fields: [studentId], references: [id])
-  branch  Branch   @relation(fields: [branchId], references: [id])
+  student Student           @relation(fields: [studentId], references: [id])
+  branch  Branch            @relation(fields: [branchId], references: [id])
   receipt Receipt?
+  splits  FeePaymentSplit[]
 
   @@index([studentId, status])
   @@index([branchId, createdAt])
@@ -999,13 +1049,33 @@ model PaymentTransaction {
 }
 
 model Receipt {
-  id            String   @id @default(uuid()) @db.Uuid
-  transactionId String   @unique @map("transaction_id") @db.Uuid
-  receiptNumber String   @unique @map("receipt_number") @db.VarChar(50)
-  documentUrl   String?  @map("document_url") @db.Text
-  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
+  id                     String    @id @default(uuid()) @db.Uuid
+  transactionId          String    @unique @map("transaction_id") @db.Uuid
+  receiptNumber          String    @unique @map("receipt_number") @db.VarChar(50)
+  documentUrl            String?   @map("document_url") @db.Text
+  receiptDate            DateTime  @default(now()) @map("receipt_date") @db.Date
+  transactionDate        DateTime? @map("transaction_date") @db.Date
+  receiptBranchId        String?   @map("receipt_branch_id") @db.Uuid
+  receiptBranchName      String?   @map("receipt_branch_name") @db.VarChar(150)
+  receivedFrom           String?   @map("received_from") @db.VarChar(200)
+  studentAddressSnapshot String?   @map("student_address_snapshot") @db.Text
+  batchNameSnapshot      String?   @map("batch_name_snapshot") @db.VarChar(150)
+  sessionNameSnapshot    String?   @map("session_name_snapshot") @db.VarChar(80)
+  paymentModeLabel       String?   @map("payment_mode_label") @db.VarChar(40)
+  utrChequeNumbers       String?   @map("utr_cheque_numbers") @db.VarChar(500)
+  remainingTuitionFee    Int       @default(0) @map("remaining_tuition_fee") // paise
+  remainingHostelFee     Int       @default(0) @map("remaining_hostel_fee") // paise
+  remainingMessFee       Int       @default(0) @map("remaining_mess_fee") // paise
+  remainingOtherFee      Int       @default(0) @map("remaining_other_fee") // paise
+  collectedById          String?   @map("collected_by_id") @db.Uuid
+  collectedByName        String?   @map("collected_by_name") @db.VarChar(150)
+  remarks                String?   @db.Text
+  createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz
 
-  transaction PaymentTransaction @relation(fields: [transactionId], references: [id])
+  transaction   PaymentTransaction @relation(fields: [transactionId], references: [id])
+  receiptBranch Branch?            @relation("ReceiptBranch", fields: [receiptBranchId], references: [id], onDelete: SetNull)
+  collectedBy   User?              @relation("ReceiptCollector", fields: [collectedById], references: [id], onDelete: SetNull)
+  splits        FeePaymentSplit[]
 
   @@index([receiptNumber])
   @@map("receipts")
@@ -1249,15 +1319,18 @@ model PayrollRecord {
   year        Int           @db.SmallInt
   amountPaid  Int           @map("amount_paid") // stored in paise/cents
   bonus       Int           @default(0) // stored in paise/cents
-  deductions  Int           @default(0) // stored in paise/cents
-  status      PayrollStatus @default(PENDING)
-  paymentDate DateTime?     @map("payment_date") @db.Timestamptz
-  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt   DateTime      @updatedAt @map("updated_at") @db.Timestamptz
+  deductions         Int           @default(0) // stored in paise/cents
+  status             PayrollStatus @default(PENDING)
+  paymentDate        DateTime?     @map("payment_date") @db.Timestamptz
+  bankAccountId      String?       @map("bank_account_id") @db.Uuid
+  bankDeductedAmount Int           @default(0) @map("bank_deducted_amount") // paise
+  createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt          DateTime      @updatedAt @map("updated_at") @db.Timestamptz
 
-  teacher  TeacherProfile? @relation(fields: [teacherId], references: [id], onDelete: Cascade)
-  employee Employee?       @relation(fields: [employeeId], references: [id], onDelete: Cascade)
-  branch   Branch          @relation(fields: [branchId], references: [id])
+  teacher     TeacherProfile? @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  employee    Employee?       @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  branch      Branch          @relation(fields: [branchId], references: [id])
+  bankAccount BankAccount?    @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
 
   @@unique([teacherId, month, year])
   @@unique([employeeId, month, year])
@@ -1376,24 +1449,27 @@ model MaintenanceExpense {
   priority         MaintenancePriority   @default(MEDIUM)
   workStatus       MaintenanceWorkStatus @default(COMPLETED) @map("work_status")
   paymentStatus    ExpensePaymentStatus  @default(PAID) @map("payment_status")
-  amount           Int                   // Total amount in paise/cents
-  paidAmount       Int                   @default(0) @map("paid_amount") // Paid amount in paise
-  paymentMode      PaymentMethod?        @map("payment_mode")
-  paymentReference String?               @map("payment_reference") @db.VarChar(120)
-  expenseDate      DateTime              @default(now()) @map("expense_date") @db.Date
-  paidDate         DateTime?             @map("paid_date") @db.Timestamptz
-  vendorName       String?               @map("vendor_name") @db.VarChar(150)
-  vendorPhone      String?               @map("vendor_phone") @db.VarChar(20)
-  invoiceNumber    String?               @map("invoice_number") @db.VarChar(80)
-  status           ExpenseStatus         @default(PENDING)
-  explanation      String?               @db.Text
-  notes            String?               @db.Text
-  resolvedAt       DateTime?             @map("resolved_at") @db.Timestamptz
-  createdAt        DateTime              @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt        DateTime              @updatedAt @map("updated_at") @db.Timestamptz
+  amount             Int                   // Total amount in paise/cents
+  paidAmount         Int                   @default(0) @map("paid_amount") // Paid amount in paise
+  paymentMode        PaymentMethod?        @map("payment_mode")
+  paymentReference   String?               @map("payment_reference") @db.VarChar(120)
+  bankAccountId      String?               @map("bank_account_id") @db.Uuid
+  bankDeductedAmount Int                   @default(0) @map("bank_deducted_amount") // paise
+  expenseDate        DateTime              @default(now()) @map("expense_date") @db.Date
+  paidDate           DateTime?             @map("paid_date") @db.Timestamptz
+  vendorName         String?               @map("vendor_name") @db.VarChar(150)
+  vendorPhone        String?               @map("vendor_phone") @db.VarChar(20)
+  invoiceNumber      String?               @map("invoice_number") @db.VarChar(80)
+  status             ExpenseStatus         @default(PENDING)
+  explanation        String?               @db.Text
+  notes              String?               @db.Text
+  resolvedAt         DateTime?             @map("resolved_at") @db.Timestamptz
+  createdAt          DateTime              @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt          DateTime              @updatedAt @map("updated_at") @db.Timestamptz
 
-  branch Branch @relation(fields: [branchId], references: [id])
-  room   Room?  @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  branch      Branch       @relation(fields: [branchId], references: [id])
+  room        Room?        @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  bankAccount BankAccount? @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
 
   @@index([branchId, status])
   @@index([branchId, paymentStatus])
@@ -1494,4 +1570,94 @@ model StudentFineComplaint {
   @@index([branchId, status])
   @@index([studentId, createdAt])
   @@map("student_fines_complaints")
+}
+
+// ─── Upgrade Sprint B: Split Fees, Bank Accounts, Receipts & Rebates ──────────
+
+model ReceiptSequence {
+  id         String   @id @default(uuid()) @db.Uuid
+  branchId   String?  @map("branch_id") @db.Uuid
+  scopeKey   String   @unique @map("scope_key") @db.VarChar(60)
+  lastNumber Int      @default(1000) @map("last_number")
+  prefix     String?  @db.VarChar(20)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+
+  @@map("receipt_sequences")
+}
+
+model BankAccount {
+  id                 String              @id @default(uuid()) @db.Uuid
+  branchId           String?             @map("branch_id") @db.Uuid
+  accountNumber      String              @unique @map("account_number") @db.VarChar(60)
+  accountLabel       String              @map("account_label") @db.VarChar(150)
+  bankName           String?             @map("bank_name") @db.VarChar(150)
+  defaultFeeCategory BankAccountCategory @default(GENERAL) @map("default_fee_category")
+  currentBalance     BigInt              @default(0) @map("current_balance")
+  isActive           Boolean             @default(true) @map("is_active")
+  updatedById        String?             @map("updated_by_id") @db.Uuid
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt          DateTime            @updatedAt @map("updated_at") @db.Timestamptz
+
+  branch              Branch?                  @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  updatedBy           User?                    @relation("BankAccountUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  transactions        BankAccountTransaction[]
+  feePaymentSplits    FeePaymentSplit[]
+  maintenanceExpenses MaintenanceExpense[]
+  payrollRecords      PayrollRecord[]
+
+  @@index([branchId, isActive])
+  @@index([defaultFeeCategory, isActive])
+  @@map("bank_accounts")
+}
+
+model BankAccountTransaction {
+  id            String                    @id @default(uuid()) @db.Uuid
+  branchId      String                    @map("branch_id") @db.Uuid
+  bankAccountId String                    @map("bank_account_id") @db.Uuid
+  direction     BankTransactionDirection
+  amount        BigInt
+  balanceBefore BigInt                    @map("balance_before")
+  balanceAfter  BigInt                    @map("balance_after")
+  sourceType    BankTransactionSourceType @map("source_type")
+  sourceId      String?                   @map("source_id") @db.VarChar(80)
+  referenceNo   String?                   @map("reference_no") @db.VarChar(150)
+  remarks       String?                   @db.Text
+  recordedById  String                    @map("recorded_by_id") @db.Uuid
+  createdAt     DateTime                  @default(now()) @map("created_at") @db.Timestamptz
+
+  branch      Branch      @relation(fields: [branchId], references: [id])
+  bankAccount BankAccount @relation(fields: [bankAccountId], references: [id], onDelete: Cascade)
+  recordedBy  User        @relation("BankTxRecordedBy", fields: [recordedById], references: [id])
+
+  @@index([bankAccountId, createdAt])
+  @@index([branchId, createdAt])
+  @@index([sourceType, sourceId])
+  @@map("bank_account_transactions")
+}
+
+model FeePaymentSplit {
+  id            String       @id @default(uuid()) @db.Uuid
+  branchId      String       @map("branch_id") @db.Uuid
+  transactionId String       @map("transaction_id") @db.Uuid
+  receiptId     String       @map("receipt_id") @db.Uuid
+  feeHead       FeeSplitHead @map("fee_head")
+  amount        Int          // paise
+  bankAccountId String?      @map("bank_account_id") @db.Uuid
+  utrNumber     String?      @map("utr_number") @db.VarChar(120)
+  installmentId String?      @map("installment_id") @db.Uuid
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz
+
+  branch      Branch             @relation(fields: [branchId], references: [id])
+  transaction PaymentTransaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  receipt     Receipt            @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  bankAccount BankAccount?       @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
+  installment FeeInstallment?    @relation(fields: [installmentId], references: [id], onDelete: SetNull)
+
+  @@index([branchId, createdAt])
+  @@index([receiptId])
+  @@index([transactionId])
+  @@index([bankAccountId])
+  @@map("fee_payment_splits")
 }

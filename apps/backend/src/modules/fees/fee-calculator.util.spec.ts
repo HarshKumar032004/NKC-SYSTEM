@@ -2,7 +2,12 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { BadRequestException } from '@nestjs/common';
 import { FeeChargeType, InstallmentStatus, PaymentMethod } from '@prisma/client';
-import { calculateFeePlan, resolveEffectiveInstallmentStatus } from './fee-calculator.util';
+import {
+  calculateAdmissionFeeItem,
+  calculateFeePlan,
+  computeInstallmentHeadBalances,
+  resolveEffectiveInstallmentStatus,
+} from './fee-calculator.util';
 import { FeesService } from './fees.service';
 
 describe('Sprint 3 Fee Calculator & FeesService Partial Payment Policy', () => {
@@ -202,5 +207,75 @@ describe('Sprint 3 Fee Calculator & FeesService Partial Payment Policy', () => {
     );
     assert.strictEqual(installmentState.amountPaid, 100000);
     assert.strictEqual(installmentState.status, InstallmentStatus.PAID);
+  });
+
+  it('applies percentage discount STRICTLY to Tuition Fee ONLY while keeping Hostel, Mess & Other intact', () => {
+    const plan = calculateFeePlan({
+      tuitionAmount: 6000000, // ₹60,000
+      hostelAmount: 3600000,  // ₹36,000
+      messAmount: 2400000,    // ₹24,000
+      otherAmount: 500000,    // ₹5,000
+      isHosteler: true,
+      discountPercent: 10,    // 10% applies ONLY to ₹60,000 -> -₹6,000
+      installmentsCount: 2,
+      firstDueDate: new Date('2026-07-01T00:00:00.000Z'),
+      structureName: 'Sprint B Hostel Plan',
+    });
+
+    assert.strictEqual(plan.grossTuitionTotal, 6000000);
+    assert.strictEqual(plan.tuitionDiscountPercent, 10);
+    assert.strictEqual(plan.tuitionDiscountAmount, 600000);
+    assert.strictEqual(plan.discountAmount, 600000);
+    assert.strictEqual(plan.netTuitionTotal, 5400000);
+    assert.strictEqual(plan.hostelTotal, 3600000);
+    assert.strictEqual(plan.messTotal, 2400000);
+    assert.strictEqual(plan.otherTotal, 500000);
+    assert.strictEqual(plan.grossTotal, 12500000);
+    assert.strictEqual(plan.netTotal, 11900000);
+
+    const sumOther = plan.installments.reduce((s, i) => s + i.otherComponent, 0);
+    assert.strictEqual(sumOther, 500000);
+  });
+
+  it('builds Admission-Time Fee installment cleanly with tuition-only rebate and computes per-head balances', () => {
+    const admItem = calculateAdmissionFeeItem({
+      admissionTuitionAmount: 1000000, // ₹10,000
+      admissionHostelAmount: 500000,   // ₹5,000
+      admissionMessAmount: 200000,     // ₹2,000
+      admissionOtherAmount: 100000,    // ₹1,000
+      isHosteler: true,
+      discountPercent: 20, // 20% off ₹10,000 Tuition = ₹2,000
+      structureName: 'Class 12',
+    });
+    assert.ok(admItem);
+    assert.strictEqual(admItem!.discountAmount, 200000);
+    assert.strictEqual(admItem!.amountDue, 1600000); // ₹16,000 (₹8k + ₹5k + ₹2k + ₹1k)
+
+    const headSummary = computeInstallmentHeadBalances([
+      {
+        id: 'i1',
+        chargeType: FeeChargeType.COMBINED_INSTALLMENT,
+        status: InstallmentStatus.PARTIALLY_PAID,
+        amountDue: 4200000, // 25k T + 10k H + 5k M + 2k O
+        amountPaid: 3000000,
+        tuitionComponent: 2500000,
+        hostelComponent: 1000000,
+        messComponent: 500000,
+        otherComponent: 200000,
+        discountAmount: 0,
+        paymentSplits: [
+          { feeHead: 'TUITION', amount: 1800000 },
+          { feeHead: 'HOSTEL', amount: 800000 },
+          { feeHead: 'MESS', amount: 300000 },
+          { feeHead: 'OTHER', amount: 100000 },
+        ],
+      },
+    ]);
+
+    assert.strictEqual(headSummary.tuitionPending, 700000); // ₹7,000 left
+    assert.strictEqual(headSummary.hostelPending, 200000);  // ₹2,000 left
+    assert.strictEqual(headSummary.messPending, 200000);    // ₹2,000 left
+    assert.strictEqual(headSummary.otherPending, 100000);   // ₹1,000 left
+    assert.strictEqual(headSummary.totalPending, 1200000);  // ₹12,000 total
   });
 });

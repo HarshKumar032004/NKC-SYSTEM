@@ -25,8 +25,12 @@
 | `AuditAction` | `CREATE` `UPDATE` `DELETE` `LOGIN` `LOGOUT` `PASSWORD_CHANGE` `EXPORT` `SECURITY` `NO_DUES_CERTIFICATE_GENERATED` |
 | `LeadStatus` | `NEW` `CONTACTED` `DEMO_SCHEDULED` `COUNSELED` `ADMISSION_PENDING` `CONVERTED` `LOST` |
 | `InstallmentStatus` | `PENDING` `PARTIALLY_PAID` `PAID` `OVERDUE` `WAIVED` |
-| `PaymentMethod` | `CASH` `UPI` `BANK_TRANSFER` `CHEQUE` `CARD` `ONLINE` `OTHER` |
+| `PaymentMethod` | `CASH` `UPI` `BANK_TRANSFER` `CHEQUE` `CARD` `ONLINE` `SWAP_MACHINE` `OTHER` |
 | `PaymentStatus` | `SUCCESS` `FAILED` `PENDING` |
+| `BankAccountCategory` | `TUITION` `HOSTEL_MESS` `OTHER` `GENERAL` |
+| `BankTransactionDirection` | `CREDIT` `DEBIT` `MANUAL_ADJUSTMENT` |
+| `BankTransactionSourceType` | `FEE_PAYMENT` `MAINTENANCE_EXPENSE` `INVENTORY_PURCHASE` `PAYROLL` `MANUAL_BALANCE_UPDATE` |
+| `FeeSplitHead` | `TUITION` `HOSTEL` `MESS` `OTHER` |
 | `PaymentType` | `LUMP_SUM` `INSTALLMENT` |
 | `DayOfWeek` | `MONDAY` `TUESDAY` `WEDNESDAY` `THURSDAY` `FRIDAY` `SATURDAY` `SUNDAY` |
 | `ExamStatus` | `SCHEDULED` `MARKING` `PUBLISHED` |
@@ -62,6 +66,7 @@
 |---|---|---|
 | `id` | UUID PK | |
 | `name` | VarChar(150) | |
+| `receipt_display_name` | VarChar(150)? | Optional print label for Money Receipts (e.g. `Senior Branch`) |
 | `code` | VarChar(20) | UNIQUE |
 | `address` | Text | |
 | `contact_phone` | VarChar(20) | |
@@ -154,7 +159,9 @@
 | `admission_date` | Date | Default now() |
 | `previous_school` | VarChar(255)? | |
 | `is_hosteler` | Boolean | Default false |
-| `discount_percent` | Decimal(5,2) | Default 0 |
+| `discount_percent` | Decimal(5,2) | Default 0 (mirrored to `tuition_discount_percent`) |
+| `tuition_discount_percent` | Decimal(5,2) | Default 0 — applied strictly to Tuition Fee ONLY |
+| `tuition_discount_amount` | Int | **Paise** (computed tuition rebate total) |
 | `payment_type` | PaymentType | Default `LUMP_SUM` |
 | `created_at`, `updated_at` | Timestamptz | |
 | `deleted_at` | Timestamptz? | **Soft delete** — always filter `deletedAt: null` |
@@ -304,7 +311,11 @@
 | `hostel_amount` | Int | **Paise/cents** — included only if student `isHosteler` |
 | `mess_amount` | Int | **Paise/cents** — included only if student `isHosteler` |
 | `other_amount` | Int | **Paise/cents** |
-| `total_amount` | Int | **Paise/cents** (sum of components) |
+| `admission_tuition_amount` | Int | **Paise** — upfront admission-time tuition fee |
+| `admission_hostel_amount` | Int | **Paise** — upfront admission-time hostel fee (hostelers only) |
+| `admission_mess_amount` | Int | **Paise** — upfront admission-time mess fee (hostelers only) |
+| `admission_other_amount` | Int | **Paise** — upfront admission-time other fee |
+| `total_amount` | Int | **Paise/cents** (sum of regular components) |
 | `default_installments` | Int | Default `1` (`1..12`) |
 | `installment_interval_days` | Int | Default `30` |
 | `is_archived` | Boolean | Default false — filter `isArchived: false` in queries |
@@ -325,7 +336,9 @@
 | `tuition_component` | Int | **Paise** |
 | `hostel_component` | Int | **Paise** |
 | `mess_component` | Int | **Paise** |
-| `discount_percent` | Decimal(5,2) | Default `0` |
+| `other_component` | Int | **Paise** |
+| `is_admission_fee` | Boolean | Default false (`true` for upfront Admission-Time Fee tranches) |
+| `discount_percent` | Decimal(5,2) | Default `0` (strictly tuition rebate) |
 | `discount_amount` | Int | **Paise** |
 | `amount_due` | Int | **Paise/cents** (net payable) |
 | `amount_paid` | Int | **Paise/cents** — starts at 0 |
@@ -343,17 +356,66 @@
 | `payment_method` | PaymentMethod | |
 | `reference_number` | Text? | For UPI/cheque/online |
 | `status` | PaymentStatus | Always `SUCCESS` at creation time |
+| `receipt_date`, `transaction_date` | Date? | Printed receipt & TX-Date |
 | `created_at` | Timestamptz | |
-- Has one-to-one `receipt`
+- Has one-to-one `receipt` and `splits[]` (`FeePaymentSplit`)
 
 ### `receipts`
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | |
 | `transaction_id` | UUID FK → `payment_transactions` | UNIQUE |
-| `receipt_number` | VarChar | UNIQUE — format: `REC/<CODE>/<YEAR>/<SEQ4>` |
-| `document_url` | Text? | R2 **object key** (not a full URL); presigned URL generated on demand |
+| `receipt_number` | VarChar | UNIQUE — continuous global seq (`1001`, `1002`, ...) or legacy `REC/...` |
+| `document_url` | Text? | R2 **object key** (not a full URL); presigned URL or binary PDF stream on demand |
+| `receipt_date`, `transaction_date` | Date / Date? | Official NKC receipt dates |
+| `receipt_branch_id`, `receipt_branch_name` | UUID? / VarChar(150)? | Selected campus print label |
+| `received_from`, `student_address_snapshot` | VarChar? / Text? | Snapshot payer & address |
+| `batch_name_snapshot`, `session_name_snapshot` | VarChar? | Snapshot Batch & Session |
+| `payment_mode_label`, `utr_cheque_numbers` | VarChar? | Printed mode & combined UTR/Cheque ref(s) |
+| `remaining_tuition_fee`, `remaining_hostel_fee`, `remaining_mess_fee`, `remaining_other_fee` | Int | **Paise** post-receipt balances printed on NKC Money Receipt |
+| `collected_by_id`, `collected_by_name`, `remarks` | UUID? / VarChar? / Text? | Collector signatory & audit note |
 | `created_at` | Timestamptz | |
+
+### `receipt_sequences` (`@@map("receipt_sequences")`, RLS enabled)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID? FK → `branches` | Nullable (`NULL` = institute-wide shared continuous sequence) |
+| `scope_key` | VarChar(60) | UNIQUE (`GLOBAL`) |
+| `last_number` | Int | Default `1000` (auto-advances past higher edited receipt numbers) |
+| `prefix` | VarChar(20)? | |
+| `updated_at` | Timestamptz | |
+
+### `bank_accounts` (`@@map("bank_accounts")`, RLS enabled)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID? FK → `branches` | Nullable (`NULL` = institute-wide shared reference accounts `...025`, `...023`, `...017`) |
+| `account_number` | VarChar(60) | UNIQUE |
+| `account_label`, `bank_name` | VarChar(150) | Display label & bank name |
+| `default_fee_category` | BankAccountCategory | `TUITION` (`025`), `HOSTEL_MESS` (`023`), `OTHER` (`017`), `GENERAL` |
+| `current_balance` | BigInt | **Exact integer paise** (serialized as JSON `number`) |
+| `is_active`, `updated_by_id` | Boolean / UUID? | |
+| `created_at`, `updated_at` | Timestamptz | |
+
+### `bank_account_transactions` (`@@map("bank_account_transactions")`, RLS enabled)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id`, `bank_account_id` | UUID FKs | Strict tenant isolation on `branch_id` |
+| `direction` | BankTransactionDirection | `CREDIT` \| `DEBIT` \| `MANUAL_ADJUSTMENT` |
+| `amount`, `balance_before`, `balance_after` | BigInt | **Exact integer paise** |
+| `source_type`, `source_id` | Enum / VarChar(80)? | `FEE_PAYMENT`, `MAINTENANCE_EXPENSE`, `PAYROLL`, `MANUAL_BALANCE_UPDATE`, `INVENTORY_PURCHASE` |
+| `reference_no`, `remarks`, `recorded_by_id`, `created_at` | VarChar / Text / UUID / Timestamptz | Immutable bank passbook ledger |
+
+### `fee_payment_splits` (`@@map("fee_payment_splits")`, RLS enabled)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id`, `transaction_id`, `receipt_id` | UUID FKs | Tenant-isolated split rows |
+| `fee_head` | FeeSplitHead | `TUITION` \| `HOSTEL` \| `MESS` \| `OTHER` |
+| `amount` | Int | **Paise** applied FIFO to matching head dues |
+| `bank_account_id`, `utr_number`, `installment_id` | UUID? / VarChar? / UUID? | Linked bank credit & settled installment |
 
 ### `rooms`
 | Column | Type | Notes |
@@ -554,6 +616,8 @@
 | `bonus`, `deductions` | Int | **Paise** — manually adjusted |
 | `status` | PayrollStatus | Default `PENDING` |
 | `payment_date` | Timestamptz? | Set when status → `PAID` |
+| `bank_account_id` | UUID? FK → `bank_accounts` | Selected payout reference bank account |
+| `bank_deducted_amount` | Int | **Paise** already debited from bank account |
 - **Unique:** `(teacher_id, month, year)`, `(employee_id, month, year)`
 
 ### `inventory_items`
@@ -629,6 +693,8 @@
 | `amount`, `paid_amount` | Int | **Paise** |
 | `payment_mode` | PaymentMethod? | Required when `PARTIAL` or `PAID` |
 | `payment_reference` | VarChar(120)? | UTR / cheque ref |
+| `bank_account_id` | UUID? FK → `bank_accounts` | Reference bank account debited on payment |
+| `bank_deducted_amount` | Int | **Paise** already debited (prevents double-deduction across partial/full updates) |
 | `expense_date`, `paid_date` | Date / Timestamptz? | |
 | `vendor_name`, `vendor_phone`, `invoice_number` | VarChar? | Vendor & bill metadata |
 | `explanation`, `notes` | Text? | |
@@ -699,6 +765,7 @@ Each view has a **UNIQUE index** required for `REFRESH MATERIALIZED VIEW CONCURR
 | `prisma/migrations/20261207160000_sprint3_fee_inventory_idcard_upgrades/` | Extended `fee_structures` and `fee_installments` for tuition/hostel/mess breakdowns & percentage discounts, added `inventory_issuances` table with PostgreSQL FORCE RLS + `nkc_app` grants, and upgraded `inventory_items` & R2 ID Card metadata |
 | `prisma/migrations/20261207180000_sprint4_employees_maintenance_settings_audit/` | Added `employees`, `employee_documents`, `institute_settings` tables + backfilled teachers to `employees`, extended `payroll_records` (`employee_id`), `maintenance_expenses` (vendor/payment/work status fields), `audit_logs` (`branch_id`, `module`, `summary`, `metadata`, `SECURITY` enum), enabled FORCE RLS + `nkc_app` grants, and seeded `employees`/`settings` permissions |
 | `prisma/migrations/20261210123000_sprint_a_hostel_fines_carryover_permanent_logs/` | Added `student_hostel_stays` and `student_fines_complaints` tables (with FORCE RLS, `tenant_isolation` policies, and `nkc_app` grants), `fee_installments.session_id`, `audit_logs.student_id` + index `(branch_id, student_id, created_at)`, `WAIVED` / `FINE` / `NO_DUES_CERTIFICATE_GENERATED` enum values, and permanent retention `BEFORE DELETE` DB triggers on `leads` and `audit_logs` |
+| `prisma/migrations/20261210150000_sprint_b_split_fees_bank_accounts_tuition_rebate_receipts/` | Added `branches.receipt_display_name`, `students.tuition_discount_percent/amount`, `fee_structures.admission_*_amount`, `fee_installments.{other_component,is_admission_fee}`, `receipt_sequences`, `bank_accounts`, `bank_account_transactions`, `fee_payment_splits`, expanded `receipts` & `payment_transactions` metadata, `bank_account_id` + `bank_deducted_amount` on `maintenance_expenses`/`payroll_records`, seeded 3 reference accounts + `bank_accounts` permissions, FORCE RLS + `nkc_app` grants |
 | `prisma/migrations/materialized_views.sql` | **Manual SQL** — not a Prisma migration; must be run separately |
 
 ---

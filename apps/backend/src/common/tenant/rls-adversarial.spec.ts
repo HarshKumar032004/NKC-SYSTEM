@@ -14,6 +14,9 @@ import { AuthService } from '../../auth/auth.service';
 import { StudentsRecordsService } from '../../modules/students/students-records.service';
 import { FeesService } from '../../modules/fees/fees.service';
 import { AdmissionsService } from '../../modules/admissions/admissions.service';
+import { BankAccountsService } from '../../modules/bank-accounts/bank-accounts.service';
+import { MaintenanceService } from '../../modules/maintenance/maintenance.service';
+import { ExpenseCategory, ExpensePaymentStatus } from '@prisma/client';
 import * as argon2 from 'argon2';
 
 // Authenticate directly as the non-superuser, unprivileged runtime role nkc_app
@@ -1823,6 +1826,370 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
             }
           }
         }
+      });
+    }
+  });
+
+  it('ADV-28: Sprint B RLS isolation on bank_account_transactions & fee_payment_splits while allowing shared bank_accounts access', async () => {
+    const bankService = new BankAccountsService(prismaService, { emit: () => true } as any);
+
+    await tenantAls.run(
+      { branchId: NORTH_BRANCH_ID, bypassRls: false, requestId: 'req-adv28-north' },
+      async () => {
+        const accounts = await bankService.findAll(NORTH_BRANCH_ID);
+        assert.ok(
+          accounts.some((a) => a.accountNumber === '327102000000025'),
+          'NORTH branch must see shared reference bank accounts under nkc_app',
+        );
+      },
+    );
+
+    const adminUser = await prismaService.user.findFirst({
+      where: { branchId: MAIN_BRANCH_ID, isActive: true },
+      select: { id: true, branchId: true, email: true, name: true },
+    });
+    assert.ok(adminUser?.id);
+
+    const acc025 = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv28-setup' },
+      async () =>
+        prismaService.bankAccount.findUniqueOrThrow({
+          where: { accountNumber: '327102000000025' },
+        }),
+    );
+
+    const txRecord = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv28-insert' },
+      async () =>
+        prismaService.bankAccountTransaction.create({
+          data: {
+            branchId: MAIN_BRANCH_ID,
+            bankAccountId: acc025.id,
+            direction: 'CREDIT',
+            amount: BigInt(10000),
+            balanceBefore: acc025.currentBalance,
+            balanceAfter: acc025.currentBalance,
+            sourceType: 'FEE_PAYMENT',
+            remarks: 'ADV-28 cross-branch isolation test',
+            recordedById: adminUser!.id,
+          },
+        }),
+    );
+
+    try {
+      await tenantAls.run(
+        { branchId: NORTH_BRANCH_ID, bypassRls: false, requestId: 'req-adv28-cross' },
+        async () => {
+          const crossVisible = await prismaService.bankAccountTransaction.findMany({
+            where: { id: txRecord.id },
+          });
+          assert.strictEqual(
+            crossVisible.length,
+            0,
+            'NORTH tenant MUST NOT see MAIN branch bank_account_transactions',
+          );
+        },
+      );
+    } finally {
+      await runTestCleanup(async (tx) => {
+        await tx.bankAccountTransaction.deleteMany({ where: { id: txRecord.id } });
+      });
+    }
+  });
+
+  it('ADV-29: Unified split fee collection credits 3 reference bank accounts, maintains continuous receipts & tuition-only rebate under nkc_app', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const adminUser = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv29-actor' },
+      async () =>
+        prismaService.user.findFirst({
+          where: { role: { name: 'SUPER_ADMIN' } },
+          select: { id: true, branchId: true, email: true, name: true },
+        }),
+    );
+    assert.ok(adminUser?.id);
+    const actor = { ...adminUser, role: 'SUPER_ADMIN' } as any;
+
+    const bankService = new BankAccountsService(prismaService, { emit: () => true } as any);
+    const feesService = new FeesService(
+      prismaService,
+      { send: async () => undefined } as any,
+      { get: () => 'nkc-ims-vault' } as any,
+      { incr: async () => 1, set: async () => 'OK' } as any,
+      { sendSecurityAlert: async () => undefined } as any,
+      { emit: () => true } as any,
+      bankService,
+    );
+
+    const accounts = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv29-accs' },
+      async () => bankService.findAll(MAIN_BRANCH_ID),
+    );
+    const acc025 = accounts.find((a) => a.accountNumber === '327102000000025')!;
+    const acc023 = accounts.find((a) => a.accountNumber === '327102000000023')!;
+    const acc017 = accounts.find((a) => a.accountNumber === '327102000000017')!;
+    assert.ok(acc025 && acc023 && acc017, 'All 3 seeded reference bank accounts must exist');
+
+    const initialSeq = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv29-seq0' },
+      async () => prismaService.receiptSequence.findUnique({ where: { scopeKey: 'GLOBAL' } }),
+    );
+    const initialBal025 = BigInt(acc025.currentBalance);
+    const initialBal023 = BigInt(acc023.currentBalance);
+    const initialBal017 = BigInt(acc017.currentBalance);
+
+    let studentId: string | undefined;
+    let structureId: string | undefined;
+    let receiptId: string | undefined;
+    let transactionId: string | undefined;
+
+    try {
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv29-setup' },
+        async () => {
+          const session = await prismaService.academicSession.findFirst({
+            where: { branchId: MAIN_BRANCH_ID, isActive: true },
+          });
+          const struct = await feesService.createFeeStructure(MAIN_BRANCH_ID, {
+            name: `ADV29 Unified Plan ${suffix}`,
+            sessionId: session!.id,
+            tuitionAmount: 2500000, // ₹25,000
+            hostelAmount: 1000000,  // ₹10,000
+            messAmount: 500000,     // ₹5,000
+            otherAmount: 200000,    // ₹2,000
+            admissionTuitionAmount: 500000, // ₹5,000 admission tuition
+            defaultInstallments: 1,
+          });
+          structureId = struct.id;
+
+          const student = await prismaService.student.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              sessionId: session!.id,
+              enrollmentNumber: `ADV29-${suffix}`,
+              firstName: 'Split',
+              lastName: 'Tester',
+              dob: new Date('2008-05-12'),
+              gender: 'FEMALE',
+              isHosteler: true,
+              discountPercent: 0,
+              tuitionDiscountPercent: 0,
+              status: 'ENROLLED',
+              address: '101 Knowledge Road',
+            },
+          });
+          studentId = student.id;
+
+          // Assign with 20% tuition rebate -> ₹25,000 -> ₹20,000 Tuition + ₹5,000 Admission Tuition -> ₹4,000
+          // Total Tuition net = ₹24,000; Hostel = ₹10,000 (unchanged!); Mess = ₹5,000 (unchanged!); Other = ₹2,000 (unchanged!)
+          const assigned = await feesService.assignFeePlan(
+            MAIN_BRANCH_ID,
+            {
+              studentId: student.id,
+              feeStructureId: struct.id,
+              isHosteler: true,
+              discountPercent: 20,
+            },
+            actor,
+          );
+          assert.strictEqual(assigned.installmentsCreated, 2, 'Expected Admission Fee + Regular installment');
+        },
+      );
+
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv29-collect' },
+        async () => {
+          const ledgerBefore = await feesService.getStudentLedger(studentId!, MAIN_BRANCH_ID);
+          assert.strictEqual(ledgerBefore.headBreakdown.tuitionPending, 2400000); // ₹24,000 net tuition
+          assert.strictEqual(ledgerBefore.headBreakdown.hostelPending, 1000000);  // ₹10,000 untouched
+          assert.strictEqual(ledgerBefore.headBreakdown.messPending, 500000);     // ₹5,000 untouched
+          assert.strictEqual(ledgerBefore.headBreakdown.otherPending, 200000);    // ₹2,000 untouched
+
+          const customNo = String(Number(initialSeq?.lastNumber ?? 1000) + 250);
+          const collected = await feesService.collectUnifiedPayment(
+            MAIN_BRANCH_ID,
+            {
+              studentId: studentId!,
+              receiptNumber: customNo,
+              receiptDate: '2026-12-10',
+              transactionDate: '2026-12-09',
+              receiptBranchId: MAIN_BRANCH_ID,
+              receiptBranchName: 'Senior Branch',
+              receivedFrom: 'Parent Tester',
+              address: '101 Knowledge Road',
+              paymentMode: PaymentMethod.ONLINE,
+              splits: [
+                { feeHead: 'TUITION', amount: 1800000, bankAccountId: acc025.id, utrNumber: `UTR-${suffix}-A` },
+                { feeHead: 'HOSTEL', amount: 800000, bankAccountId: acc023.id, utrNumber: `UTR-${suffix}-B` },
+                { feeHead: 'MESS', amount: 300000, bankAccountId: acc023.id },
+                { feeHead: 'OTHER', amount: 100000, bankAccountId: acc017.id },
+              ],
+            },
+            actor,
+          );
+
+          receiptId = collected.receipt.id;
+          transactionId = collected.transaction.id;
+
+          assert.strictEqual(collected.receipt.receiptNumber, customNo);
+          assert.strictEqual(collected.receipt.receiptBranchName, 'Senior Branch');
+          assert.strictEqual(collected.receipt.remainingTuitionFee, 600000);  // ₹6,000 remaining
+          assert.strictEqual(collected.receipt.remainingHostelFee, 200000);   // ₹2,000 remaining
+          assert.strictEqual(collected.receipt.remainingMessFee, 200000);     // ₹2,000 remaining
+          assert.strictEqual(collected.receipt.remainingOtherFee, 100000);    // ₹1,000 remaining
+
+          const nextSeq = await feesService.getNextReceiptNumber();
+          assert.strictEqual(
+            Number(nextSeq.nextReceiptNumber),
+            Number(customNo) + 1,
+            'Receipt sequence must auto-advance past higher manual receipt number',
+          );
+
+          const pdfRes = await feesService.getReceiptPdfBuffer(receiptId!, MAIN_BRANCH_ID);
+          assert.strictEqual(pdfRes.buffer.subarray(0, 5).toString('utf8'), '%PDF-');
+
+          // Edit receipt number cleanly
+          const edited = await feesService.updateReceiptNumber(
+            receiptId!,
+            MAIN_BRANCH_ID,
+            { receiptNumber: `${customNo}A` },
+            actor,
+          );
+          assert.strictEqual(edited.receiptNumber, `${customNo}A`);
+
+          // Verify exact bank balance increments
+          const [after025, after023, after017] = await Promise.all([
+            prismaService.bankAccount.findUniqueOrThrow({ where: { id: acc025.id } }),
+            prismaService.bankAccount.findUniqueOrThrow({ where: { id: acc023.id } }),
+            prismaService.bankAccount.findUniqueOrThrow({ where: { id: acc017.id } }),
+          ]);
+          assert.strictEqual(BigInt(after025.currentBalance), initialBal025 + BigInt(1800000));
+          assert.strictEqual(BigInt(after023.currentBalance), initialBal023 + BigInt(1100000));
+          assert.strictEqual(BigInt(after017.currentBalance), initialBal017 + BigInt(100000));
+        },
+      );
+    } finally {
+      await runTestCleanup(async (tx) => {
+        if (studentId) {
+          await tx.auditLog.deleteMany({ where: { studentId } });
+          await tx.feePaymentSplit.deleteMany({ where: { transaction: { studentId } } });
+          if (transactionId) {
+            await tx.bankAccountTransaction.deleteMany({
+              where: { sourceType: 'FEE_PAYMENT', sourceId: transactionId },
+            });
+          }
+          await tx.receipt.deleteMany({ where: { transaction: { studentId } } });
+          await tx.paymentTransaction.deleteMany({ where: { studentId } });
+          await tx.feeInstallment.deleteMany({ where: { studentId } });
+          await tx.student.deleteMany({ where: { id: studentId } });
+        }
+        if (structureId) {
+          await tx.feeStructure.deleteMany({ where: { id: structureId } });
+        }
+        await tx.bankAccount.update({
+          where: { id: acc025.id },
+          data: { currentBalance: initialBal025 },
+        });
+        await tx.bankAccount.update({
+          where: { id: acc023.id },
+          data: { currentBalance: initialBal023 },
+        });
+        await tx.bankAccount.update({
+          where: { id: acc017.id },
+          data: { currentBalance: initialBal017 },
+        });
+        if (initialSeq) {
+          await tx.receiptSequence.update({
+            where: { scopeKey: 'GLOBAL' },
+            data: { lastNumber: initialSeq.lastNumber },
+          });
+        }
+      });
+    }
+  });
+
+  it('ADV-30: Maintenance expense partial -> full payment debits reference bank account cleanly without double-deduction', async () => {
+    const adminUser = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv30-actor' },
+      async () =>
+        prismaService.user.findFirst({
+          where: { role: { name: 'SUPER_ADMIN' } },
+          select: { id: true, branchId: true, email: true, name: true },
+        }),
+    );
+    assert.ok(adminUser?.id);
+    const actor = { ...adminUser, role: 'SUPER_ADMIN' } as any;
+
+    const bankService = new BankAccountsService(prismaService, { emit: () => true } as any);
+    const maintenanceService = new MaintenanceService(
+      prismaService,
+      { emit: () => true } as any,
+      bankService,
+    );
+
+    const acc017 = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv30-acc' },
+      async () =>
+        prismaService.bankAccount.findUniqueOrThrow({
+          where: { accountNumber: '327102000000017' },
+        }),
+    );
+    const initialBal = BigInt(acc017.currentBalance);
+    let expenseId: string | undefined;
+
+    try {
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv30-flow' },
+        async () => {
+          const created = await maintenanceService.create(
+            {
+              title: 'ADV-30 Inverter Battery',
+              category: ExpenseCategory.ELECTRICAL,
+              amount: 500000,
+              paymentStatus: ExpensePaymentStatus.PARTIAL,
+              paidAmount: 200000,
+              paymentMode: PaymentMethod.ONLINE,
+              bankAccountId: acc017.id,
+              branchId: MAIN_BRANCH_ID,
+            },
+            actor,
+          );
+          expenseId = created.id;
+
+          const midAcc = await prismaService.bankAccount.findUniqueOrThrow({
+            where: { id: acc017.id },
+          });
+          assert.strictEqual(BigInt(midAcc.currentBalance), initialBal - BigInt(200000));
+
+          await maintenanceService.recordPayment(
+            expenseId!,
+            MAIN_BRANCH_ID,
+            {
+              paymentStatus: ExpensePaymentStatus.PAID,
+              paymentMode: PaymentMethod.ONLINE,
+              bankAccountId: acc017.id,
+            },
+            actor,
+          );
+
+          const finalAcc = await prismaService.bankAccount.findUniqueOrThrow({
+            where: { id: acc017.id },
+          });
+          assert.strictEqual(BigInt(finalAcc.currentBalance), initialBal - BigInt(500000));
+        },
+      );
+    } finally {
+      await runTestCleanup(async (tx) => {
+        if (expenseId) {
+          await tx.bankAccountTransaction.deleteMany({
+            where: { sourceType: 'MAINTENANCE_EXPENSE', sourceId: expenseId },
+          });
+          await tx.maintenanceExpense.deleteMany({ where: { id: expenseId } });
+        }
+        await tx.bankAccount.update({
+          where: { id: acc017.id },
+          data: { currentBalance: initialBal },
+        });
       });
     }
   });

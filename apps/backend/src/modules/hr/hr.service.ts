@@ -10,6 +10,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { S3Client } from '@aws-sdk/client-s3';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
+  BankTransactionSourceType,
   PayrollStatus,
   DayOfWeek,
   Prisma,
@@ -20,6 +21,7 @@ import { parse, differenceInMinutes, getDaysInMonth } from 'date-fns';
 import { resolveStaffGroup, TEACHING_EMPLOYEE_CATEGORIES } from '@nkc/shared-types';
 import { checkPwnedPassword } from '../../utils/pwned-password.util';
 import { STORAGE_CLIENT } from '../storage/storage.module';
+import { BankAccountsService } from '../bank-accounts/bank-accounts.service';
 import {
   allocateEmployeeCode,
   signR2KeyUrl,
@@ -36,6 +38,7 @@ export class HrService {
     @Optional() private readonly eventEmitter?: EventEmitter2,
     @Optional() @Inject(STORAGE_CLIENT) private readonly s3Client?: S3Client,
     @Optional() private readonly configService?: ConfigService,
+    @Optional() private readonly bankAccountsService?: BankAccountsService,
   ) {
     this.bucketName = this.configService?.get<string>('R2_BUCKET_NAME') || 'nkc-ims-vault';
   }
@@ -679,7 +682,12 @@ export class HrService {
   /**
    * Update a payroll record (bonus, deductions, status)
    */
-  async updatePayrollRecord(branchId: string, id: string, data: UpdatePayrollDto) {
+  async updatePayrollRecord(
+    branchId: string,
+    id: string,
+    data: UpdatePayrollDto,
+    actorUserId?: string,
+  ) {
     const payroll = await this.prisma.payrollRecord.findFirst({
       where: { id, branchId },
     });
@@ -690,23 +698,58 @@ export class HrService {
       throw new BadRequestException('Cannot modify a payroll record that has already been PAID.');
     }
 
-    const updateData: Prisma.PayrollRecordUpdateInput = {};
-    if (data.bonus !== undefined) {
-      updateData.bonus = data.bonus;
-    }
-    if (data.deductions !== undefined) {
-      updateData.deductions = data.deductions;
-    }
-    if (data.status !== undefined) {
-      updateData.status = data.status;
-      if (data.status === PayrollStatus.PAID) {
-        updateData.paymentDate = new Date();
-      }
-    }
+    const nextBonus = data.bonus ?? payroll.bonus;
+    const nextDeductions = data.deductions ?? payroll.deductions;
+    const netPayable = Math.max(0, payroll.amountPaid + nextBonus - nextDeductions);
+    const shouldDebitBank =
+      data.status === PayrollStatus.PAID &&
+      Boolean(data.bankAccountId) &&
+      Boolean(this.bankAccountsService) &&
+      Boolean(actorUserId) &&
+      netPayable > 0;
 
-    const updated = await this.prisma.payrollRecord.update({
-      where: { id },
-      data: updateData,
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const updateData: Prisma.PayrollRecordUpdateInput = {};
+      if (data.bonus !== undefined) {
+        updateData.bonus = data.bonus;
+      }
+      if (data.deductions !== undefined) {
+        updateData.deductions = data.deductions;
+      }
+      if (data.status !== undefined) {
+        updateData.status = data.status;
+        if (data.status === PayrollStatus.PAID) {
+          updateData.paymentDate = new Date();
+        }
+      }
+      if (data.bankAccountId !== undefined) {
+        updateData.bankAccount = data.bankAccountId
+          ? { connect: { id: data.bankAccountId } }
+          : { disconnect: true };
+      }
+      if (shouldDebitBank) {
+        (updateData as any).bankDeductedAmount = netPayable;
+      }
+
+      const saved = await tx.payrollRecord.update({
+        where: { id },
+        data: updateData,
+      });
+
+      if (shouldDebitBank && data.bankAccountId && actorUserId && this.bankAccountsService) {
+        await this.bankAccountsService.recordMovementInTx(tx, {
+          branchId,
+          bankAccountId: data.bankAccountId,
+          direction: 'DEBIT',
+          amount: netPayable,
+          sourceType: BankTransactionSourceType.PAYROLL,
+          sourceId: payroll.id,
+          remarks: `Payroll payout (${String(payroll.month).padStart(2, '0')}/${payroll.year})`,
+          recordedById: actorUserId,
+        });
+      }
+
+      return saved;
     });
 
     this.eventEmitter?.emit('dashboard.kpis.invalidate', { branchId });

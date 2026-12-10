@@ -26,11 +26,16 @@ export interface CalculatedInstallmentItem {
   tuitionComponent: number;
   hostelComponent: number;
   messComponent: number;
+  otherComponent: number;
   status: InstallmentStatus;
 }
 
 export interface CalculatedFeePlan {
   tuitionTotal: number;
+  grossTuitionTotal: number;
+  tuitionDiscountPercent: number;
+  tuitionDiscountAmount: number;
+  netTuitionTotal: number;
   hostelTotal: number;
   messTotal: number;
   otherTotal: number;
@@ -40,6 +45,43 @@ export interface CalculatedFeePlan {
   netTotal: number;
   installmentsCount: number;
   installments: CalculatedInstallmentItem[];
+}
+
+export interface AdmissionFeeInput {
+  admissionTuitionAmount?: number;
+  admissionHostelAmount?: number;
+  admissionMessAmount?: number;
+  admissionOtherAmount?: number;
+  isHosteler: boolean;
+  discountPercent?: number;
+  dueDate?: Date;
+  structureName?: string;
+}
+
+export type FeeHeadKey = 'TUITION' | 'HOSTEL' | 'MESS' | 'OTHER';
+
+export interface InstallmentHeadRemaining {
+  installmentId: string;
+  tuitionRemaining: number;
+  hostelRemaining: number;
+  messRemaining: number;
+  otherRemaining: number;
+  totalRemaining: number;
+}
+
+export interface StudentHeadSummary {
+  tuitionPending: number;
+  hostelPending: number;
+  messPending: number;
+  otherPending: number;
+  totalPending: number;
+  tuitionTotalNet: number;
+  tuitionGrossTotal: number;
+  tuitionDiscountTotal: number;
+  hostelTotal: number;
+  messTotal: number;
+  otherTotal: number;
+  perInstallment: Record<string, InstallmentHeadRemaining>;
 }
 
 function splitPaiseEqually(totalPaise: number, count: number): number[] {
@@ -67,7 +109,8 @@ function addUtcDays(date: Date, days: number): Date {
  * Pure deterministic integer-paise fee calculator.
  * - Tuition and other fees apply to all students.
  * - Hostel and Mess fees apply ONLY when isHosteler is true.
- * - Percentage-only discount (0..100%) applied cleanly before installment split.
+ * - Percentage-only discount (0..100%) applies STRICTLY to Tuition Fee ONLY
+ *   (Hostel, Mess, Other, Inventory, and Fines are NEVER discounted).
  * - Rounding remainders are absorbed into the final installment so exact sums hold.
  */
 export function calculateFeePlan(input: FeePlanInput): CalculatedFeePlan {
@@ -82,8 +125,10 @@ export function calculateFeePlan(input: FeePlanInput): CalculatedFeePlan {
     ? Math.min(100, Math.max(0, Math.round(rawDiscount * 100) / 100))
     : 0;
 
-  const discountAmount = Math.round((grossTotal * discountPercent) / 100);
-  const netTotal = Math.max(0, grossTotal - discountAmount);
+  // Strictly tuition-only discount
+  const discountAmount = Math.round((tuitionTotal * discountPercent) / 100);
+  const netTuitionTotal = Math.max(0, tuitionTotal - discountAmount);
+  const netTotal = netTuitionTotal + hostelTotal + messTotal + otherTotal;
 
   const requestedCount = Math.min(12, Math.max(1, Math.round(input.installmentsCount ?? 1)));
   const intervalDays = Math.min(365, Math.max(1, Math.round(input.intervalDays ?? 30)));
@@ -96,6 +141,10 @@ export function calculateFeePlan(input: FeePlanInput): CalculatedFeePlan {
   if (grossTotal === 0) {
     return {
       tuitionTotal,
+      grossTuitionTotal: tuitionTotal,
+      tuitionDiscountPercent: discountPercent,
+      tuitionDiscountAmount: 0,
+      netTuitionTotal: 0,
       hostelTotal,
       messTotal,
       otherTotal,
@@ -111,6 +160,10 @@ export function calculateFeePlan(input: FeePlanInput): CalculatedFeePlan {
   if (netTotal === 0) {
     return {
       tuitionTotal,
+      grossTuitionTotal: tuitionTotal,
+      tuitionDiscountPercent: discountPercent,
+      tuitionDiscountAmount: tuitionTotal,
+      netTuitionTotal: 0,
       hostelTotal,
       messTotal,
       otherTotal,
@@ -125,8 +178,8 @@ export function calculateFeePlan(input: FeePlanInput): CalculatedFeePlan {
           totalInstallments: 1,
           chargeType,
           label: input.structureName
-            ? `${input.structureName} (100% Fee Waiver)`
-            : '100% Fee Waiver',
+            ? `${input.structureName} (100% Tuition Waiver)`
+            : '100% Tuition Waiver',
           dueDate: firstDueDate,
           baseAmount: grossTotal,
           discountPercent,
@@ -135,6 +188,7 @@ export function calculateFeePlan(input: FeePlanInput): CalculatedFeePlan {
           tuitionComponent: tuitionTotal,
           hostelComponent: hostelTotal,
           messComponent: messTotal,
+          otherComponent: otherTotal,
           status: InstallmentStatus.PAID,
         },
       ],
@@ -142,17 +196,24 @@ export function calculateFeePlan(input: FeePlanInput): CalculatedFeePlan {
   }
 
   const effectiveCount = netTotal < requestedCount ? 1 : requestedCount;
-  const baseSplits = splitPaiseEqually(grossTotal, effectiveCount);
-  const netSplits = splitPaiseEqually(netTotal, effectiveCount);
   const tuitionSplits = splitPaiseEqually(tuitionTotal, effectiveCount);
+  const netTuitionSplits = splitPaiseEqually(netTuitionTotal, effectiveCount);
   const hostelSplits = splitPaiseEqually(hostelTotal, effectiveCount);
   const messSplits = splitPaiseEqually(messTotal, effectiveCount);
+  const otherSplits = splitPaiseEqually(otherTotal, effectiveCount);
 
   const installments: CalculatedInstallmentItem[] = [];
   for (let i = 0; i < effectiveCount; i += 1) {
-    const baseAmount = baseSplits[i] ?? 0;
-    const amountDue = netSplits[i] ?? 0;
-    const rowDiscount = Math.max(0, baseAmount - amountDue);
+    const tuitionPart = tuitionSplits[i] ?? 0;
+    const netTuitionPart = netTuitionSplits[i] ?? 0;
+    const hostelPart = hostelSplits[i] ?? 0;
+    const messPart = messSplits[i] ?? 0;
+    const otherPart = otherSplits[i] ?? 0;
+
+    const baseAmount = tuitionPart + hostelPart + messPart + otherPart;
+    const amountDue = netTuitionPart + hostelPart + messPart + otherPart;
+    const rowDiscount = Math.max(0, tuitionPart - netTuitionPart);
+
     const labelPrefix = input.structureName ? `${input.structureName} — ` : '';
     const label =
       effectiveCount === 1
@@ -168,18 +229,23 @@ export function calculateFeePlan(input: FeePlanInput): CalculatedFeePlan {
       label,
       dueDate: addUtcDays(firstDueDate, i * intervalDays),
       baseAmount,
-      discountPercent,
+      discountPercent: tuitionTotal > 0 ? discountPercent : 0,
       discountAmount: rowDiscount,
       amountDue,
-      tuitionComponent: tuitionSplits[i] ?? 0,
-      hostelComponent: hostelSplits[i] ?? 0,
-      messComponent: messSplits[i] ?? 0,
+      tuitionComponent: tuitionPart,
+      hostelComponent: hostelPart,
+      messComponent: messPart,
+      otherComponent: otherPart,
       status: InstallmentStatus.PENDING,
     });
   }
 
   return {
     tuitionTotal,
+    grossTuitionTotal: tuitionTotal,
+    tuitionDiscountPercent: discountPercent,
+    tuitionDiscountAmount: discountAmount,
+    netTuitionTotal,
     hostelTotal,
     messTotal,
     otherTotal,
@@ -190,6 +256,222 @@ export function calculateFeePlan(input: FeePlanInput): CalculatedFeePlan {
     installmentsCount: effectiveCount,
     installments,
   };
+}
+
+/**
+ * Generates a deterministic single Admission-Time Fee installment when the
+ * selected FeeStructure configures non-zero Admission-Time charges.
+ * Tuition-only discount applies only to admissionTuitionAmount.
+ */
+export function calculateAdmissionFeeItem(
+  input: AdmissionFeeInput,
+): CalculatedInstallmentItem | null {
+  const tuitionComp = Math.max(0, Math.round(input.admissionTuitionAmount || 0));
+  const hostelComp = input.isHosteler
+    ? Math.max(0, Math.round(input.admissionHostelAmount || 0))
+    : 0;
+  const messComp = input.isHosteler
+    ? Math.max(0, Math.round(input.admissionMessAmount || 0))
+    : 0;
+  const otherComp = Math.max(0, Math.round(input.admissionOtherAmount || 0));
+
+  const baseAmount = tuitionComp + hostelComp + messComp + otherComp;
+  if (baseAmount <= 0) return null;
+
+  const rawDiscount = Number(input.discountPercent ?? 0);
+  const discountPercent = Number.isFinite(rawDiscount)
+    ? Math.min(100, Math.max(0, Math.round(rawDiscount * 100) / 100))
+    : 0;
+  const discountAmount = Math.round((tuitionComp * discountPercent) / 100);
+  const amountDue = Math.max(0, baseAmount - discountAmount);
+
+  const chargeType: FeeChargeType =
+    hostelComp > 0 || messComp > 0
+      ? FeeChargeType.COMBINED_INSTALLMENT
+      : tuitionComp > 0
+        ? FeeChargeType.TUITION_INSTALLMENT
+        : FeeChargeType.OTHER;
+
+  return {
+    installmentNumber: 0,
+    totalInstallments: 1,
+    chargeType,
+    label: input.structureName
+      ? `${input.structureName} — Admission-Time Fee`
+      : 'Admission-Time Fee',
+    dueDate: toUtcDateMidnight(input.dueDate ?? new Date()),
+    baseAmount,
+    discountPercent: tuitionComp > 0 ? discountPercent : 0,
+    discountAmount,
+    amountDue,
+    tuitionComponent: tuitionComp,
+    hostelComponent: hostelComp,
+    messComponent: messComp,
+    otherComponent: otherComp,
+    status: amountDue === 0 ? InstallmentStatus.PAID : InstallmentStatus.PENDING,
+  };
+}
+
+/**
+ * Computes exact per-head remaining dues across all non-waived installments.
+ * Guarantees sum(head remaining) === Math.max(0, amountDue - amountPaid) on every installment.
+ */
+export function computeInstallmentHeadBalances(
+  installments: Array<{
+    id: string;
+    chargeType: FeeChargeType | string;
+    status: InstallmentStatus | string;
+    amountDue: number;
+    amountPaid: number;
+    baseAmount?: number;
+    tuitionComponent?: number;
+    hostelComponent?: number;
+    messComponent?: number;
+    otherComponent?: number;
+    discountAmount?: number;
+    paymentSplits?: Array<{ feeHead: FeeHeadKey | string; amount: number }>;
+  }>,
+): StudentHeadSummary {
+  const result: StudentHeadSummary = {
+    tuitionPending: 0,
+    hostelPending: 0,
+    messPending: 0,
+    otherPending: 0,
+    totalPending: 0,
+    tuitionTotalNet: 0,
+    tuitionGrossTotal: 0,
+    tuitionDiscountTotal: 0,
+    hostelTotal: 0,
+    messTotal: 0,
+    otherTotal: 0,
+    perInstallment: {},
+  };
+
+  for (const inst of installments) {
+    if (inst.status === 'WAIVED' || inst.status === InstallmentStatus.WAIVED) {
+      result.perInstallment[inst.id] = {
+        installmentId: inst.id,
+        tuitionRemaining: 0,
+        hostelRemaining: 0,
+        messRemaining: 0,
+        otherRemaining: 0,
+        totalRemaining: 0,
+      };
+      continue;
+    }
+
+    const totalDue = Math.max(0, Number(inst.amountDue || 0));
+    const totalPaid = Math.max(0, Number(inst.amountPaid || 0));
+    const discountAmt = Math.max(0, Number(inst.discountAmount || 0));
+
+    let rawTuition = Math.max(0, Number(inst.tuitionComponent || 0));
+    let rawHostel = Math.max(0, Number(inst.hostelComponent || 0));
+    let rawMess = Math.max(0, Number(inst.messComponent || 0));
+    let rawOther = Math.max(0, Number(inst.otherComponent || 0));
+
+    // Legacy fallback when component columns were 0
+    if (rawTuition + rawHostel + rawMess + rawOther === 0 && totalDue > 0) {
+      if (
+        inst.chargeType === FeeChargeType.INVENTORY_ITEM ||
+        inst.chargeType === FeeChargeType.FINE ||
+        inst.chargeType === FeeChargeType.OTHER
+      ) {
+        rawOther = totalDue;
+      } else if (inst.chargeType === FeeChargeType.HOSTEL_MESS) {
+        rawHostel = totalDue;
+      } else {
+        rawTuition = totalDue + discountAmt;
+      }
+    }
+
+    // Deduct discount strictly from tuition first; clamp remainder only if legacy over-discount existed
+    let tuitionNet = Math.max(0, rawTuition - discountAmt);
+    let hostelNet = rawHostel;
+    let messNet = rawMess;
+    let otherNet = rawOther;
+
+    const componentSum = tuitionNet + hostelNet + messNet + otherNet;
+    if (componentSum !== totalDue) {
+      if (componentSum > totalDue) {
+        // Legacy row where discount exceeded tuition; absorb delta proportionally/safely
+        let excess = componentSum - totalDue;
+        const takeH = Math.min(hostelNet, excess);
+        hostelNet -= takeH;
+        excess -= takeH;
+        const takeM = Math.min(messNet, excess);
+        messNet -= takeM;
+        excess -= takeM;
+        const takeO = Math.min(otherNet, excess);
+        otherNet -= takeO;
+      } else {
+        // Remaining unclassified portion goes to other or tuition depending on chargeType
+        const diff = totalDue - componentSum;
+        if (
+          inst.chargeType === FeeChargeType.INVENTORY_ITEM ||
+          inst.chargeType === FeeChargeType.FINE ||
+          inst.chargeType === FeeChargeType.OTHER
+        ) {
+          otherNet += diff;
+        } else {
+          tuitionNet += diff;
+        }
+      }
+    }
+
+    result.tuitionGrossTotal += rawTuition;
+    result.tuitionDiscountTotal += Math.min(rawTuition, discountAmt);
+    result.tuitionTotalNet += tuitionNet;
+    result.hostelTotal += hostelNet;
+    result.messTotal += messNet;
+    result.otherTotal += otherNet;
+
+    // Subtract recorded FeePaymentSplits for this installment first
+    const splits = inst.paymentSplits ?? [];
+    let trackedPaid = 0;
+    for (const split of splits) {
+      const amt = Math.max(0, Number(split.amount || 0));
+      trackedPaid += amt;
+      if (split.feeHead === 'TUITION') tuitionNet = Math.max(0, tuitionNet - amt);
+      else if (split.feeHead === 'HOSTEL') hostelNet = Math.max(0, hostelNet - amt);
+      else if (split.feeHead === 'MESS') messNet = Math.max(0, messNet - amt);
+      else otherNet = Math.max(0, otherNet - amt);
+    }
+
+    // Subtract any legacy untracked payments (before Sprint B splits) FIFO
+    let untrackedPaid = Math.max(0, totalPaid - trackedPaid);
+    if (untrackedPaid > 0) {
+      const dT = Math.min(tuitionNet, untrackedPaid);
+      tuitionNet -= dT;
+      untrackedPaid -= dT;
+      const dH = Math.min(hostelNet, untrackedPaid);
+      hostelNet -= dH;
+      untrackedPaid -= dH;
+      const dM = Math.min(messNet, untrackedPaid);
+      messNet -= dM;
+      untrackedPaid -= dM;
+      const dO = Math.min(otherNet, untrackedPaid);
+      otherNet -= dO;
+    }
+
+    const totalRemaining = tuitionNet + hostelNet + messNet + otherNet;
+
+    result.tuitionPending += tuitionNet;
+    result.hostelPending += hostelNet;
+    result.messPending += messNet;
+    result.otherPending += otherNet;
+    result.totalPending += totalRemaining;
+
+    result.perInstallment[inst.id] = {
+      installmentId: inst.id,
+      tuitionRemaining: tuitionNet,
+      hostelRemaining: hostelNet,
+      messRemaining: messNet,
+      otherRemaining: otherNet,
+      totalRemaining,
+    };
+  }
+
+  return result;
 }
 
 /**

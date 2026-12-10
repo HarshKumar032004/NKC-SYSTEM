@@ -125,4 +125,13 @@
   3. **Dynamic cross-session carryover dues (`computeStudentCarryoverSummary`) & No-Dues gate:** Instead of duplicating or mutating prior-session installments when a student advances to a new session, fee ledgers, defaulters, student profiles, and No-Dues eligibility checks aggregate unpaid non-`WAIVED` installments across ALL prior sessions dynamically on read—preserving original session receipts and blocking No-Dues Certificates (`400`) until combined dues across every session equal zero.
 - **Reason:** Retaining leads and audit logs at the PostgreSQL trigger layer guarantees compliance even under `SUPER_ADMIN` RLS bypass without breaking automated `nkc_test` cleanup. Modeling fines inside `fee_installments` ensures partial payments, receipts, defaulters, dashboard cashflow, and No-Dues clearance operate from one ledger source of truth without duplicate balance tables.
 
+## 25. Why BigInt Paise Reference Bank Accounts, Shared NULL-Branch Reference RLS, Tuition-Only Rebates, and Incremental `bank_deducted_amount` Tracking?
+- **Decision:**
+  1. **Tuition-Only Rebates & Admission-Time Installments:** Percentage discounts (`tuitionDiscountPercent` / `discountPercent`) deduct strictly from Tuition Fee ONLY while keeping Hostel, Mess, Other, Inventory, and Fines intact; Fee Structures optionally store upfront `admission*Amount` components materialized as `isAdmissionFee: true` installments on enrollment/assignment.
+  2. **Institute-Wide Reference Bank Accounts (`bank_accounts`) + Passbook Ledger (`bank_account_transactions`):** Stored account balances in `BigInt` integer paise (`...025` Tuition, `...023` Hostel & Mess, `...017` Other/Fine/Inventory) with `branch_id = NULL` shared read/update RLS for institute accounts and strict per-branch RLS on `bank_account_transactions` and `fee_payment_splits`.
+  3. **Delta Expense/Payroll Deductions (`bank_deducted_amount`):** Maintenance expenses and HR payroll track exact cumulative paise already debited from `bank_account_id` and deduct ONLY `delta = Math.max(0, newPaid - bankDeductedAmount)` inside the same Prisma transaction.
+  4. **PostgreSQL Row-Locked Continuous Receipt Sequence (`receipt_sequences`):** Replaced arbitrary strings for unified collections with a globally locked sequential counter (`1001`, `1002`, ...) that supports editable overrides and auto-advances past higher manually entered receipt numbers.
+- **Reason:** Using `BigInt` paise prevents ₹2.14 Cr 32-bit integer overflow on live institute bank balances without introducing float drift; row-level `FOR UPDATE` locking + delta deduction guarantees idempotent bank accounting even across partial bill settlements and subsequent metadata edits.
+
+
 

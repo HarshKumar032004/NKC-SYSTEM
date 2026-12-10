@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Patch, Body, Param, Query, UseGuards, ParseUUIDPipe } from '@nestjs/common';
+import { Controller, Get, Post, Put, Patch, Body, Param, Query, Req, UseGuards, ParseUUIDPipe } from '@nestjs/common';
 import { EmployeeCategory } from '@prisma/client';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { HrService } from './hr.service';
@@ -147,7 +147,8 @@ export class HrController {
     @ActiveBranch() branchId: string,
     @Param('id') id: string,
     @Body() data: UpdatePayrollDto,
+    @Req() req: any,
   ) {
-    return this.hrService.updatePayrollRecord(branchId, id, data);
+    return this.hrService.updatePayrollRecord(branchId, id, data, req.user?.id);
   }
 }

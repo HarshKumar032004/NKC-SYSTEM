@@ -5,6 +5,7 @@ import {
   ConflictException,
   Inject,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AlertsService } from '../alerts/alerts.service';
@@ -16,10 +17,11 @@ import {
   PaymentType,
   InstallmentStatus,
   FeeChargeType,
+  FeeSplitHead,
+  BankTransactionSourceType,
   AuditAction,
   User,
 } from '@prisma/client';
-import PDFDocument from 'pdfkit';
 import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { STORAGE_CLIENT } from '../storage/storage.module';
@@ -30,13 +32,19 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
   AssignFeePlanDto,
   CreateFeeStructureDto,
+  UnifiedCollectFeeDto,
   UpdateFeeStructureDto,
+  UpdateReceiptNumberDto,
 } from './dto/fees.dto';
 import {
+  calculateAdmissionFeeItem,
   calculateFeePlan,
+  computeInstallmentHeadBalances,
   resolveEffectiveInstallmentStatus,
 } from './fee-calculator.util';
 import { computeStudentCarryoverSummary } from './carryover-dues.util';
+import { buildNkcMoneyReceiptPdf } from './nkc-receipt-pdf.util';
+import { BankAccountsService } from '../bank-accounts/bank-accounts.service';
 
 @Injectable()
 export class FeesService {
@@ -50,6 +58,7 @@ export class FeesService {
     @Inject('REDIS_CLIENT') private readonly redis: Redis,
     private readonly alertsService: AlertsService,
     private readonly eventEmitter: EventEmitter2,
+    @Optional() private readonly bankAccountsService?: BankAccountsService,
   ) {
     this.bucketName = this.configService.get('R2_BUCKET_NAME') || 'nkc-ims-vault';
   }
@@ -117,8 +126,20 @@ export class FeesService {
     const otherAmount = data.otherAmount ?? 0;
     const totalAmount = tuitionAmount + hostelAmount + messAmount + otherAmount;
 
-    if (totalAmount <= 0) {
-      throw new BadRequestException('Fee structure total amount must be greater than 0');
+    const admissionTuitionAmount = data.admissionTuitionAmount ?? 0;
+    const admissionHostelAmount = data.admissionHostelAmount ?? 0;
+    const admissionMessAmount = data.admissionMessAmount ?? 0;
+    const admissionOtherAmount = data.admissionOtherAmount ?? 0;
+    const admissionTotal =
+      admissionTuitionAmount +
+      admissionHostelAmount +
+      admissionMessAmount +
+      admissionOtherAmount;
+
+    if (totalAmount <= 0 && admissionTotal <= 0) {
+      throw new BadRequestException(
+        'Fee structure must have a regular or admission-time amount greater than 0',
+      );
     }
 
     return this.prisma.feeStructure.create({
@@ -129,6 +150,10 @@ export class FeesService {
         hostelAmount,
         messAmount,
         otherAmount,
+        admissionTuitionAmount,
+        admissionHostelAmount,
+        admissionMessAmount,
+        admissionOtherAmount,
         defaultInstallments: data.defaultInstallments ?? 1,
         installmentIntervalDays: data.installmentIntervalDays ?? 30,
         courseId: data.courseId || null,
@@ -200,8 +225,24 @@ export class FeesService {
     const otherAmount = data.otherAmount ?? existing.otherAmount;
     const totalAmount = tuitionAmount + hostelAmount + messAmount + otherAmount;
 
-    if (totalAmount <= 0) {
-      throw new BadRequestException('Fee structure total amount must be greater than 0');
+    const admissionTuitionAmount =
+      data.admissionTuitionAmount ?? existing.admissionTuitionAmount ?? 0;
+    const admissionHostelAmount =
+      data.admissionHostelAmount ?? existing.admissionHostelAmount ?? 0;
+    const admissionMessAmount =
+      data.admissionMessAmount ?? existing.admissionMessAmount ?? 0;
+    const admissionOtherAmount =
+      data.admissionOtherAmount ?? existing.admissionOtherAmount ?? 0;
+    const admissionTotal =
+      admissionTuitionAmount +
+      admissionHostelAmount +
+      admissionMessAmount +
+      admissionOtherAmount;
+
+    if (totalAmount <= 0 && admissionTotal <= 0) {
+      throw new BadRequestException(
+        'Fee structure must have a regular or admission-time amount greater than 0',
+      );
     }
 
     return this.prisma.feeStructure.update({
@@ -220,6 +261,10 @@ export class FeesService {
         hostelAmount,
         messAmount,
         otherAmount,
+        admissionTuitionAmount,
+        admissionHostelAmount,
+        admissionMessAmount,
+        admissionOtherAmount,
         totalAmount,
       },
       include: {
@@ -291,18 +336,37 @@ export class FeesService {
       structureName: feeStructure.name,
     });
 
+    const admissionFeeItem =
+      dto.includeAdmissionFee !== false
+        ? calculateAdmissionFeeItem({
+            admissionTuitionAmount: (feeStructure as any).admissionTuitionAmount ?? 0,
+            admissionHostelAmount: (feeStructure as any).admissionHostelAmount ?? 0,
+            admissionMessAmount: (feeStructure as any).admissionMessAmount ?? 0,
+            admissionOtherAmount: (feeStructure as any).admissionOtherAmount ?? 0,
+            isHosteler: effectiveIsHosteler,
+            discountPercent: effectiveDiscount,
+            dueDate: dto.firstDueDate ? new Date(dto.firstDueDate) : new Date(),
+            structureName: feeStructure.name,
+          })
+        : null;
+
     const created = await this.prisma.$transaction(async (tx) => {
       if (dto.replaceUnpaid) {
         const planInstallments = await tx.feeInstallment.findMany({
           where: {
             studentId: student.id,
-            chargeType: {
-              in: [
-                FeeChargeType.TUITION_INSTALLMENT,
-                FeeChargeType.HOSTEL_MESS,
-                FeeChargeType.COMBINED_INSTALLMENT,
-              ],
-            },
+            OR: [
+              {
+                chargeType: {
+                  in: [
+                    FeeChargeType.TUITION_INSTALLMENT,
+                    FeeChargeType.HOSTEL_MESS,
+                    FeeChargeType.COMBINED_INSTALLMENT,
+                  ],
+                },
+              },
+              { isAdmissionFee: true },
+            ],
           },
           select: { id: true, amountPaid: true },
         });
@@ -320,25 +384,53 @@ export class FeesService {
         }
       }
 
+      const totalTuitionRebate =
+        plan.discountAmount + (admissionFeeItem?.discountAmount ?? 0);
+
       if (dto.isHosteler !== undefined || dto.discountPercent !== undefined) {
         await tx.student.update({
           where: { id: student.id },
           data: {
             ...(dto.isHosteler !== undefined ? { isHosteler: dto.isHosteler } : {}),
             ...(dto.discountPercent !== undefined
-              ? { discountPercent: dto.discountPercent }
+              ? {
+                  discountPercent: dto.discountPercent,
+                  tuitionDiscountPercent: dto.discountPercent,
+                }
               : {}),
+            tuitionDiscountAmount: totalTuitionRebate,
             paymentType: effectiveInstallmentsCount > 1 ? PaymentType.INSTALLMENT : PaymentType.LUMP_SUM,
           },
         });
       }
 
-      if (plan.installments.length === 0) {
-        return [];
-      }
-
-      await tx.feeInstallment.createMany({
-        data: plan.installments.map((item) => ({
+      const allInstallmentsToInsert = [
+        ...(admissionFeeItem
+          ? [
+              {
+                studentId: student.id,
+                feeStructureId: feeStructure.id,
+                sessionId: resolvedSessionId,
+                dueDate: admissionFeeItem.dueDate,
+                amountDue: admissionFeeItem.amountDue,
+                amountPaid: 0,
+                status: admissionFeeItem.status,
+                chargeType: admissionFeeItem.chargeType,
+                installmentNumber: admissionFeeItem.installmentNumber,
+                totalInstallments: admissionFeeItem.totalInstallments,
+                label: admissionFeeItem.label,
+                baseAmount: admissionFeeItem.baseAmount,
+                tuitionComponent: admissionFeeItem.tuitionComponent,
+                hostelComponent: admissionFeeItem.hostelComponent,
+                messComponent: admissionFeeItem.messComponent,
+                otherComponent: admissionFeeItem.otherComponent,
+                isAdmissionFee: true,
+                discountPercent: admissionFeeItem.discountPercent,
+                discountAmount: admissionFeeItem.discountAmount,
+              },
+            ]
+          : []),
+        ...plan.installments.map((item) => ({
           studentId: student.id,
           feeStructureId: feeStructure.id,
           sessionId: resolvedSessionId,
@@ -354,9 +446,19 @@ export class FeesService {
           tuitionComponent: item.tuitionComponent,
           hostelComponent: item.hostelComponent,
           messComponent: item.messComponent,
+          otherComponent: item.otherComponent,
+          isAdmissionFee: false,
           discountPercent: item.discountPercent,
           discountAmount: item.discountAmount,
         })),
+      ];
+
+      if (allInstallmentsToInsert.length === 0) {
+        return [];
+      }
+
+      await tx.feeInstallment.createMany({
+        data: allInstallmentsToInsert,
       });
 
       const createdInstallments = await tx.feeInstallment.findMany({
@@ -376,15 +478,16 @@ export class FeesService {
             action: AuditAction.CREATE,
             entity: 'FeeInstallment',
             entityId: student.id,
-            summary: `Assigned fee plan "${feeStructure.name}" (${plan.installments.length} installments, ₹${(plan.netTotal / 100).toLocaleString('en-IN')})`,
+            summary: `Assigned fee plan "${feeStructure.name}" (${allInstallmentsToInsert.length} installments, ₹${((plan.netTotal + (admissionFeeItem?.amountDue ?? 0)) / 100).toLocaleString('en-IN')})`,
             newData: {
               structureId: feeStructure.id,
               structureName: feeStructure.name,
               sessionId: resolvedSessionId,
-              installmentsCreated: plan.installments.length,
-              grossTotal: plan.grossTotal,
-              discountPercent: effectiveDiscount,
-              netTotal: plan.netTotal,
+              installmentsCreated: allInstallmentsToInsert.length,
+              grossTotal: plan.grossTotal + (admissionFeeItem?.baseAmount ?? 0),
+              tuitionDiscountPercent: effectiveDiscount,
+              tuitionDiscountAmount: totalTuitionRebate,
+              netTotal: plan.netTotal + (admissionFeeItem?.amountDue ?? 0),
               isHosteler: effectiveIsHosteler,
             },
             ipAddress: auditContext?.ip || null,
@@ -398,6 +501,7 @@ export class FeesService {
 
     return {
       plan,
+      admissionFeeItem,
       installmentsCreated: created.length,
       installments: created,
     };
@@ -445,6 +549,8 @@ export class FeesService {
           phone: true,
           isHosteler: true,
           discountPercent: true,
+          tuitionDiscountPercent: true,
+          tuitionDiscountAmount: true,
           sessionId: true,
           session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
           enrollments: {
@@ -471,7 +577,15 @@ export class FeesService {
               totalInstallments: true,
               label: true,
               baseAmount: true,
+              tuitionComponent: true,
+              hostelComponent: true,
+              messComponent: true,
+              otherComponent: true,
+              isAdmissionFee: true,
               discountAmount: true,
+              paymentSplits: {
+                select: { feeHead: true, amount: true },
+              },
               session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
               feeStructure: {
                 select: {
@@ -508,9 +622,26 @@ export class FeesService {
         student.session ?? null,
         now,
       );
+      const headSummary = computeInstallmentHeadBalances(shapedInstallments);
+      const tuitionDiscountPct = Number(
+        (student as any).tuitionDiscountPercent ?? student.discountPercent ?? 0,
+      );
+      const tuitionDiscountAmt =
+        Number((student as any).tuitionDiscountAmount || 0) ||
+        headSummary.tuitionDiscountTotal;
       return {
         ...student,
         feeInstallments: shapedInstallments,
+        tuitionDiscountPercent: tuitionDiscountPct,
+        tuitionDiscountAmount: tuitionDiscountAmt,
+        grossTuitionFee: headSummary.tuitionGrossTotal,
+        netTuitionFee: headSummary.tuitionTotalNet,
+        headBreakdown: {
+          tuitionPending: headSummary.tuitionPending,
+          hostelPending: headSummary.hostelPending,
+          messPending: headSummary.messPending,
+          otherPending: headSummary.otherPending,
+        },
         hasPreviousSessionDues: carryover.hasPreviousSessionDues,
         previousSessionDueAmount: carryover.previousSessionDueAmount,
         previousSessionDueBreakdown: carryover.previousSessionDueBreakdown,
@@ -541,6 +672,9 @@ export class FeesService {
           phone: true,
           status: true,
           isHosteler: true,
+          discountPercent: true,
+          tuitionDiscountPercent: true,
+          tuitionDiscountAmount: true,
           sessionId: true,
           session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
           enrollments: {
@@ -626,8 +760,19 @@ export class FeesService {
           status: true,
           isHosteler: true,
           discountPercent: true,
+          tuitionDiscountPercent: true,
+          tuitionDiscountAmount: true,
           paymentType: true,
+          address: true,
+          city: true,
+          state: true,
+          pincode: true,
           branchId: true,
+          branch: { select: { id: true, name: true, receiptDisplayName: true, address: true } },
+          guardians: {
+            orderBy: { isPrimary: 'desc' },
+            select: { id: true, name: true, relationship: true, phone: true, isPrimary: true },
+          },
           sessionId: true,
           session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
           enrollments: {
@@ -665,8 +810,19 @@ export class FeesService {
           tuitionComponent: true,
           hostelComponent: true,
           messComponent: true,
+          otherComponent: true,
+          isAdmissionFee: true,
           discountPercent: true,
           discountAmount: true,
+          paymentSplits: {
+            select: {
+              id: true,
+              feeHead: true,
+              amount: true,
+              bankAccountId: true,
+              utrNumber: true,
+            },
+          },
           createdAt: true,
           updatedAt: true,
           session: {
@@ -682,6 +838,10 @@ export class FeesService {
               hostelAmount: true,
               messAmount: true,
               otherAmount: true,
+              admissionTuitionAmount: true,
+              admissionHostelAmount: true,
+              admissionMessAmount: true,
+              admissionOtherAmount: true,
               defaultInstallments: true,
               session: {
                 select: { id: true, name: true, startDate: true, isCurrent: true },
@@ -713,6 +873,8 @@ export class FeesService {
           amount: true,
           paymentMethod: true,
           referenceNumber: true,
+          receiptDate: true,
+          transactionDate: true,
           status: true,
           createdAt: true,
           receipt: {
@@ -720,7 +882,32 @@ export class FeesService {
               id: true,
               receiptNumber: true,
               documentUrl: true,
+              receiptDate: true,
+              transactionDate: true,
+              receiptBranchId: true,
+              receiptBranchName: true,
+              receivedFrom: true,
+              paymentModeLabel: true,
+              utrChequeNumbers: true,
+              remainingTuitionFee: true,
+              remainingHostelFee: true,
+              remainingMessFee: true,
+              remainingOtherFee: true,
+              collectedByName: true,
+              remarks: true,
               createdAt: true,
+              splits: {
+                select: {
+                  id: true,
+                  feeHead: true,
+                  amount: true,
+                  bankAccountId: true,
+                  utrNumber: true,
+                  bankAccount: {
+                    select: { id: true, accountNumber: true, accountLabel: true },
+                  },
+                },
+              },
             },
           },
         },
@@ -755,6 +942,7 @@ export class FeesService {
       now,
     );
 
+    const headSummary = computeInstallmentHeadBalances(feeInstallments);
     const summary = feeInstallments.reduce(
       (acc, inst) => {
         if (inst.status === ('WAIVED' as InstallmentStatus)) {
@@ -768,6 +956,7 @@ export class FeesService {
         acc.tuitionTotal += inst.tuitionComponent;
         acc.hostelTotal += inst.hostelComponent;
         acc.messTotal += inst.messComponent;
+        acc.otherTotal += (inst as any).otherComponent ?? 0;
         if (inst.chargeType === FeeChargeType.INVENTORY_ITEM) {
           acc.inventoryChargesTotal += inst.amountDue;
         }
@@ -786,8 +975,17 @@ export class FeesService {
         totalPaid: 0,
         balanceDue: 0,
         tuitionTotal: 0,
+        grossTuitionFee: headSummary.tuitionGrossTotal,
+        netTuitionFee: headSummary.tuitionTotalNet,
+        tuitionDiscountPercent: Number(
+          (student as any).tuitionDiscountPercent ?? student.discountPercent ?? 0,
+        ),
+        tuitionDiscountAmount:
+          Number((student as any).tuitionDiscountAmount || 0) ||
+          headSummary.tuitionDiscountTotal,
         hostelTotal: 0,
         messTotal: 0,
+        otherTotal: 0,
         inventoryChargesTotal: 0,
         finesTotal: 0,
         overdueCount: 0,
@@ -802,6 +1000,17 @@ export class FeesService {
 
     return {
       ...student,
+      tuitionDiscountPercent: summary.tuitionDiscountPercent,
+      tuitionDiscountAmount: summary.tuitionDiscountAmount,
+      grossTuitionFee: summary.grossTuitionFee,
+      netTuitionFee: summary.netTuitionFee,
+      headBreakdown: {
+        tuitionPending: headSummary.tuitionPending,
+        hostelPending: headSummary.hostelPending,
+        messPending: headSummary.messPending,
+        otherPending: headSummary.otherPending,
+        perInstallment: headSummary.perInstallment,
+      },
       summary,
       hasPreviousSessionDues: carryover.hasPreviousSessionDues,
       previousSessionDueAmount: carryover.previousSessionDueAmount,
@@ -1014,14 +1223,752 @@ export class FeesService {
     throw new Error('Unreachable');
   }
 
+  async getNextReceiptNumber() {
+    const seq = await (this.prisma as any).receiptSequence?.findUnique?.({
+      where: { scopeKey: 'GLOBAL' },
+    });
+    const lastNumber = Number(seq?.lastNumber ?? 1000);
+    return {
+      lastNumber,
+      nextReceiptNumber: String(lastNumber + 1),
+    };
+  }
+
+  private async allocateOrValidateReceiptNumberInTx(
+    tx: any,
+    requestedNumber?: string | null,
+  ): Promise<string> {
+    let currentLastNumber = 1000;
+
+    if (typeof tx.$queryRaw === 'function') {
+      const seqRows = await tx.$queryRaw<Array<{ id: string; last_number: number }>>`
+        SELECT "id", "last_number"
+        FROM "receipt_sequences"
+        WHERE "scope_key" = 'GLOBAL'
+        FOR UPDATE
+      `;
+      if (Array.isArray(seqRows) && seqRows.length > 0) {
+        currentLastNumber = Number(seqRows[0].last_number ?? 1000);
+      } else if (typeof tx.receiptSequence?.upsert === 'function') {
+        const upserted = await tx.receiptSequence.upsert({
+          where: { scopeKey: 'GLOBAL' },
+          create: { scopeKey: 'GLOBAL', lastNumber: 1000 },
+          update: {},
+        });
+        currentLastNumber = Number(upserted.lastNumber ?? 1000);
+      }
+    } else if (typeof tx.receiptSequence?.findUnique === 'function') {
+      const seq = await tx.receiptSequence.findUnique({ where: { scopeKey: 'GLOBAL' } });
+      currentLastNumber = Number(seq?.lastNumber ?? 1000);
+    }
+
+    const trimmed = requestedNumber?.trim();
+    if (trimmed) {
+      const duplicate = await tx.receipt.findUnique({
+        where: { receiptNumber: trimmed },
+        select: { id: true },
+      });
+      if (duplicate) {
+        throw new ConflictException(
+          `Receipt number "${trimmed}" is already in use. Please enter a unique receipt number.`,
+        );
+      }
+      if (/^\d+$/.test(trimmed)) {
+        const parsed = parseInt(trimmed, 10);
+        if (parsed > currentLastNumber && typeof tx.receiptSequence?.upsert === 'function') {
+          await tx.receiptSequence.upsert({
+            where: { scopeKey: 'GLOBAL' },
+            create: { scopeKey: 'GLOBAL', lastNumber: parsed },
+            update: { lastNumber: parsed },
+          });
+        }
+      }
+      return trimmed;
+    }
+
+    let candidate = currentLastNumber + 1;
+    // Skip past any manually-claimed higher receipt numbers cleanly
+    while (candidate < currentLastNumber + 100) {
+      const collision = await tx.receipt.findUnique({
+        where: { receiptNumber: String(candidate) },
+        select: { id: true },
+      });
+      if (!collision) break;
+      candidate += 1;
+    }
+
+    if (typeof tx.receiptSequence?.upsert === 'function') {
+      await tx.receiptSequence.upsert({
+        where: { scopeKey: 'GLOBAL' },
+        create: { scopeKey: 'GLOBAL', lastNumber: candidate },
+        update: { lastNumber: candidate },
+      });
+    }
+
+    return String(candidate);
+  }
+
+  async collectUnifiedPayment(
+    branchId: string,
+    dto: UnifiedCollectFeeDto,
+    user: User,
+    auditContext?: { ip?: string; userAgent?: string },
+  ) {
+    const activeSplits = (dto.splits ?? [])
+      .map((s) => ({
+        feeHead: s.feeHead,
+        amount: Math.round(Number(s.amount || 0)),
+        bankAccountId: s.bankAccountId?.trim() || null,
+        utrNumber: s.utrNumber?.trim() || null,
+      }))
+      .filter((s) => s.amount > 0);
+
+    if (activeSplits.length === 0) {
+      throw new BadRequestException('Enter at least one positive split fee amount to collect.');
+    }
+
+    const totalCollected = activeSplits.reduce((sum, s) => sum + s.amount, 0);
+    const receiptDate = new Date(dto.receiptDate);
+    if (Number.isNaN(receiptDate.getTime())) {
+      throw new BadRequestException('Invalid receiptDate');
+    }
+    const transactionDate = dto.transactionDate ? new Date(dto.transactionDate) : null;
+    if (transactionDate && Number.isNaN(transactionDate.getTime())) {
+      throw new BadRequestException('Invalid transactionDate');
+    }
+
+    let retries = 3;
+    while (retries > 0) {
+      try {
+        const result = await this.prisma.$transaction(
+          async (tx) => {
+            const student = await tx.student.findFirst({
+              where: { id: dto.studentId, branchId, deletedAt: null },
+              include: {
+                branch: {
+                  select: { id: true, name: true, receiptDisplayName: true, address: true },
+                },
+                session: { select: { id: true, name: true } },
+                enrollments: {
+                  where: { status: 'ACTIVE', deletedAt: null },
+                  take: 1,
+                  include: {
+                    batch: { select: { id: true, name: true } },
+                    session: { select: { id: true, name: true } },
+                  },
+                },
+                guardians: {
+                  orderBy: { isPrimary: 'desc' },
+                  take: 1,
+                },
+              },
+            });
+
+            if (!student) {
+              throw new NotFoundException('Student not found in this branch');
+            }
+
+            const unpaidInstallments = await tx.feeInstallment.findMany({
+              where: {
+                studentId: student.id,
+                status: { in: ['PENDING', 'PARTIALLY_PAID', 'OVERDUE'] },
+              },
+              include: {
+                paymentSplits: {
+                  select: { feeHead: true, amount: true },
+                },
+              },
+              orderBy: [
+                { dueDate: 'asc' },
+                { isAdmissionFee: 'desc' },
+                { createdAt: 'asc' },
+              ],
+            });
+
+            const headSummaryBefore = computeInstallmentHeadBalances(unpaidInstallments);
+
+            const requestedByHead: Record<FeeSplitHead, number> = {
+              TUITION: 0,
+              HOSTEL: 0,
+              MESS: 0,
+              OTHER: 0,
+            };
+            for (const split of activeSplits) {
+              requestedByHead[split.feeHead] += split.amount;
+            }
+
+            const headChecks: Array<{ head: FeeSplitHead; label: string; pending: number }> = [
+              { head: FeeSplitHead.TUITION, label: 'Tuition Fee', pending: headSummaryBefore.tuitionPending },
+              { head: FeeSplitHead.HOSTEL, label: 'Hostel Fee', pending: headSummaryBefore.hostelPending },
+              { head: FeeSplitHead.MESS, label: 'Mess Fee', pending: headSummaryBefore.messPending },
+              { head: FeeSplitHead.OTHER, label: 'Other Fee', pending: headSummaryBefore.otherPending },
+            ];
+            for (const chk of headChecks) {
+              if (requestedByHead[chk.head] > chk.pending) {
+                throw new BadRequestException(
+                  `Entered ${chk.label} payment (₹${(requestedByHead[chk.head] / 100).toLocaleString('en-IN')}) exceeds remaining ${chk.label} due (₹${(chk.pending / 100).toLocaleString('en-IN')}).`,
+                );
+              }
+            }
+
+            // Track mutable remaining balances per installment for FIFO allocation
+            const mutablePerInst = new Map<
+              string,
+              {
+                inst: (typeof unpaidInstallments)[number];
+                TUITION: number;
+                HOSTEL: number;
+                MESS: number;
+                OTHER: number;
+                addedPaid: number;
+              }
+            >();
+            for (const inst of unpaidInstallments) {
+              const rem = headSummaryBefore.perInstallment[inst.id];
+              mutablePerInst.set(inst.id, {
+                inst,
+                TUITION: rem?.tuitionRemaining ?? 0,
+                HOSTEL: rem?.hostelRemaining ?? 0,
+                MESS: rem?.messRemaining ?? 0,
+                OTHER: rem?.otherRemaining ?? 0,
+                addedPaid: 0,
+              });
+            }
+
+            const splitRecordsToInsert: Array<{
+              branchId: string;
+              feeHead: FeeSplitHead;
+              amount: number;
+              bankAccountId: string | null;
+              utrNumber: string | null;
+              installmentId: string;
+            }> = [];
+
+            for (const split of activeSplits) {
+              let remainingToAllocate = split.amount;
+              for (const inst of unpaidInstallments) {
+                if (remainingToAllocate <= 0) break;
+                const tracker = mutablePerInst.get(inst.id)!;
+                const availableInHead = tracker[split.feeHead];
+                if (availableInHead <= 0) continue;
+
+                const take = Math.min(availableInHead, remainingToAllocate);
+                tracker[split.feeHead] -= take;
+                tracker.addedPaid += take;
+                remainingToAllocate -= take;
+
+                splitRecordsToInsert.push({
+                  branchId,
+                  feeHead: split.feeHead,
+                  amount: take,
+                  bankAccountId: split.bankAccountId,
+                  utrNumber: split.utrNumber,
+                  installmentId: inst.id,
+                });
+              }
+              if (remainingToAllocate > 0) {
+                throw new BadRequestException(
+                  `Unable to allocate full ${split.feeHead} amount across pending installments.`,
+                );
+              }
+            }
+
+            // Resolve Receipt Branch Name cleanly
+            let resolvedReceiptBranchId = dto.receiptBranchId || branchId;
+            let resolvedReceiptBranchName = dto.receiptBranchName?.trim() || null;
+            if (!resolvedReceiptBranchName) {
+              const selectedBranch =
+                resolvedReceiptBranchId === student.branch.id
+                  ? student.branch
+                  : await tx.branch.findUnique({
+                      where: { id: resolvedReceiptBranchId },
+                      select: { id: true, name: true, receiptDisplayName: true },
+                    });
+              if (!selectedBranch) {
+                resolvedReceiptBranchId = branchId;
+                resolvedReceiptBranchName =
+                  student.branch.receiptDisplayName || student.branch.name;
+              } else {
+                resolvedReceiptBranchName =
+                  (selectedBranch as any).receiptDisplayName || selectedBranch.name;
+              }
+            }
+
+            const receiptNumber = await this.allocateOrValidateReceiptNumberInTx(
+              tx,
+              dto.receiptNumber,
+            );
+
+            // Build combined UTR/Cheque summary
+            const utrParts = new Set<string>();
+            if (dto.utrChequeNumbers?.trim()) {
+              utrParts.add(dto.utrChequeNumbers.trim());
+            }
+            for (const split of activeSplits) {
+              if (split.utrNumber) utrParts.add(split.utrNumber);
+            }
+            const combinedReferenceNo = Array.from(utrParts).join(', ') || null;
+
+            const transaction = await tx.paymentTransaction.create({
+              data: {
+                studentId: student.id,
+                branchId,
+                amount: totalCollected,
+                paymentMethod: dto.paymentMode,
+                referenceNumber: combinedReferenceNo,
+                status: PaymentStatus.SUCCESS,
+                receiptDate,
+                transactionDate,
+              },
+            });
+
+            // Persist installment updates + sync fines
+            const touchedFineInstallmentIds: string[] = [];
+            for (const tracker of mutablePerInst.values()) {
+              if (tracker.addedPaid <= 0) continue;
+              const newPaid = tracker.inst.amountPaid + tracker.addedPaid;
+              const newStatus =
+                newPaid >= tracker.inst.amountDue
+                  ? InstallmentStatus.PAID
+                  : InstallmentStatus.PARTIALLY_PAID;
+
+              await tx.feeInstallment.update({
+                where: { id: tracker.inst.id },
+                data: {
+                  amountPaid: newPaid,
+                  status: newStatus,
+                },
+              });
+
+              if (
+                newStatus === InstallmentStatus.PAID &&
+                tracker.inst.chargeType === ('FINE' as FeeChargeType)
+              ) {
+                touchedFineInstallmentIds.push(tracker.inst.id);
+              }
+            }
+
+            if (
+              touchedFineInstallmentIds.length > 0 &&
+              typeof (tx as any).studentFineComplaint?.updateMany === 'function'
+            ) {
+              await (tx as any).studentFineComplaint.updateMany({
+                where: { feeInstallmentId: { in: touchedFineInstallmentIds } },
+                data: {
+                  status: 'PAID',
+                  resolvedById: user.id,
+                  resolvedAt: new Date(),
+                  resolutionRemarks: `Paid via receipt ${receiptNumber}`,
+                },
+              });
+            }
+
+            const remainingTuitionFee = Math.max(
+              0,
+              headSummaryBefore.tuitionPending - requestedByHead.TUITION,
+            );
+            const remainingHostelFee = Math.max(
+              0,
+              headSummaryBefore.hostelPending - requestedByHead.HOSTEL,
+            );
+            const remainingMessFee = Math.max(
+              0,
+              headSummaryBefore.messPending - requestedByHead.MESS,
+            );
+            const remainingOtherFee = Math.max(
+              0,
+              headSummaryBefore.otherPending - requestedByHead.OTHER,
+            );
+
+            const activeEnrollment = student.enrollments?.[0];
+            const batchNameSnapshot = activeEnrollment?.batch?.name || null;
+            const sessionNameSnapshot =
+              activeEnrollment?.session?.name || student.session?.name || null;
+            const primaryGuardian = student.guardians?.[0];
+            const defaultReceivedFrom = primaryGuardian?.name
+              ? `${primaryGuardian.name} (${student.firstName} ${student.lastName})`
+              : `${student.firstName} ${student.lastName}`;
+            const defaultAddress = [
+              student.address,
+              student.city,
+              student.state,
+              student.pincode,
+            ]
+              .filter(Boolean)
+              .join(', ');
+            const collectorName = (user as any).name || user.email || 'Accounts Officer';
+
+            const receipt = await tx.receipt.create({
+              data: {
+                transactionId: transaction.id,
+                receiptNumber,
+                receiptDate,
+                transactionDate,
+                receiptBranchId: resolvedReceiptBranchId,
+                receiptBranchName: resolvedReceiptBranchName,
+                receivedFrom: dto.receivedFrom?.trim() || defaultReceivedFrom,
+                studentAddressSnapshot: dto.address?.trim() || defaultAddress || null,
+                batchNameSnapshot,
+                sessionNameSnapshot,
+                paymentModeLabel: dto.paymentMode,
+                utrChequeNumbers: combinedReferenceNo,
+                remainingTuitionFee,
+                remainingHostelFee,
+                remainingMessFee,
+                remainingOtherFee,
+                collectedById: user.id,
+                collectedByName: collectorName,
+                remarks: dto.remarks?.trim() || null,
+              },
+            });
+
+            await (tx as any).feePaymentSplit.createMany({
+              data: splitRecordsToInsert.map((row) => ({
+                ...row,
+                transactionId: transaction.id,
+                receiptId: receipt.id,
+              })),
+            });
+
+            // Credit selected Bank Accounts atomically
+            const bankCreditedSummary: Array<{
+              bankAccountId: string;
+              accountNumber: string;
+              accountLabel: string;
+              amount: number;
+              feeHead: string;
+            }> = [];
+            if (this.bankAccountsService) {
+              for (const split of activeSplits) {
+                if (!split.bankAccountId) continue;
+                const moved = await this.bankAccountsService.recordMovementInTx(tx, {
+                  branchId,
+                  bankAccountId: split.bankAccountId,
+                  direction: 'CREDIT',
+                  amount: split.amount,
+                  sourceType: BankTransactionSourceType.FEE_PAYMENT,
+                  sourceId: transaction.id,
+                  referenceNo: split.utrNumber || combinedReferenceNo || receiptNumber,
+                  remarks: `Receipt #${receiptNumber} (${split.feeHead}) — ${student.firstName} ${student.lastName}`,
+                  recordedById: user.id,
+                });
+                bankCreditedSummary.push({
+                  bankAccountId: moved.account.id,
+                  accountNumber: moved.account.accountNumber,
+                  accountLabel: moved.account.accountLabel,
+                  amount: split.amount,
+                  feeHead: split.feeHead,
+                });
+              }
+            }
+
+            const totalRemainingAfter =
+              remainingTuitionFee +
+              remainingHostelFee +
+              remainingMessFee +
+              remainingOtherFee;
+
+            await tx.auditLog.create({
+              data: {
+                userId: user.id,
+                branchId,
+                studentId: student.id,
+                actorName: collectorName,
+                actorRole: (user as any).role || null,
+                module: 'FEES',
+                action: AuditAction.PAYMENT,
+                entity: 'Receipt',
+                entityId: receipt.id,
+                summary: `Collected ₹${(totalCollected / 100).toLocaleString('en-IN')} via Receipt #${receiptNumber} (${resolvedReceiptBranchName}) — Remaining ₹${(totalRemainingAfter / 100).toLocaleString('en-IN')}`,
+                oldData: {
+                  totalPendingBefore: headSummaryBefore.totalPending,
+                  tuitionPendingBefore: headSummaryBefore.tuitionPending,
+                  hostelPendingBefore: headSummaryBefore.hostelPending,
+                  messPendingBefore: headSummaryBefore.messPending,
+                  otherPendingBefore: headSummaryBefore.otherPending,
+                },
+                newData: {
+                  receiptId: receipt.id,
+                  receiptNumber,
+                  receiptBranchName: resolvedReceiptBranchName,
+                  collectedAmount: totalCollected,
+                  totalRequiredAmount: headSummaryBefore.totalPending,
+                  remainingDue: totalRemainingAfter,
+                  remainingTuitionFee,
+                  remainingHostelFee,
+                  remainingMessFee,
+                  remainingOtherFee,
+                  paymentMethod: dto.paymentMode,
+                  referenceNumber: combinedReferenceNo,
+                  splits: requestedByHead,
+                  bankAccountsCredited: bankCreditedSummary,
+                },
+                metadata: {
+                  receiptNumber,
+                  collectedAmount: totalCollected,
+                  remainingDue: totalRemainingAfter,
+                  paymentMethod: dto.paymentMode,
+                },
+                ipAddress: auditContext?.ip || null,
+                userAgent: auditContext?.userAgent || null,
+              },
+            });
+
+            const savedSplits = await (tx as any).feePaymentSplit.findMany({
+              where: { receiptId: receipt.id },
+              include: {
+                bankAccount: {
+                  select: { id: true, accountNumber: true, accountLabel: true },
+                },
+              },
+            });
+
+            return {
+              transaction,
+              receipt: {
+                ...receipt,
+                splits: savedSplits.map((s: any) => ({
+                  id: s.id,
+                  feeHead: s.feeHead,
+                  amount: s.amount,
+                  bankAccountId: s.bankAccountId ?? null,
+                  accountNumber: s.bankAccount?.accountNumber ?? null,
+                  accountLabel: s.bankAccount?.accountLabel ?? null,
+                  utrNumber: s.utrNumber ?? null,
+                  installmentId: s.installmentId ?? null,
+                })),
+              },
+              headBreakdownAfter: {
+                tuitionPending: remainingTuitionFee,
+                hostelPending: remainingHostelFee,
+                messPending: remainingMessFee,
+                otherPending: remainingOtherFee,
+              },
+            };
+          },
+          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+        );
+
+        try {
+          this.eventEmitter.emit('dashboard.kpis.invalidate', { branchId });
+        } catch {
+          // Non-fatal
+        }
+
+        let documentUrl: string | null = null;
+        try {
+          documentUrl = await this.generateAndUploadReceiptPdf(
+            result.receipt.id,
+            dto.studentId,
+          );
+        } catch (pdfErr: any) {
+          this.logger.warn(
+            `Non-fatal receipt R2 upload skipped for #${result.receipt.receiptNumber}: ${pdfErr?.message}`,
+          );
+        }
+
+        return {
+          transaction: result.transaction,
+          receipt: {
+            ...result.receipt,
+            documentUrl,
+          },
+          headBreakdownAfter: result.headBreakdownAfter,
+        };
+      } catch (error: any) {
+        if (error?.code === 'P2034' || error?.code === 'P2002') {
+          retries -= 1;
+          if (retries === 0) {
+            throw new ConflictException(
+              'Concurrent payment or duplicate receipt number detected. Please verify receipt number and retry.',
+            );
+          }
+        } else {
+          throw error;
+        }
+      }
+    }
+    throw new Error('Unreachable');
+  }
+
+  async updateReceiptNumber(
+    receiptId: string,
+    branchId: string,
+    dto: UpdateReceiptNumberDto,
+    user: User,
+    auditContext?: { ip?: string; userAgent?: string },
+  ) {
+    const newNumber = dto.receiptNumber.trim();
+    if (!newNumber) {
+      throw new BadRequestException('Receipt number cannot be empty');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.receipt.findFirst({
+        where: {
+          id: receiptId,
+          transaction: { branchId },
+        },
+        include: {
+          transaction: { select: { studentId: true, branchId: true } },
+        },
+      });
+      if (!existing) {
+        throw new NotFoundException('Receipt not found in this branch');
+      }
+      if (existing.receiptNumber === newNumber) {
+        return existing;
+      }
+
+      const collision = await tx.receipt.findFirst({
+        where: {
+          receiptNumber: newNumber,
+          id: { not: receiptId },
+        },
+        select: { id: true },
+      });
+      if (collision) {
+        throw new ConflictException(`Receipt number "${newNumber}" is already assigned to another receipt.`);
+      }
+
+      const updated = await tx.receipt.update({
+        where: { id: receiptId },
+        data: {
+          receiptNumber: newNumber,
+          documentUrl: null, // Invalidate stale PDF object key
+        },
+      });
+
+      if (/^\d+$/.test(newNumber) && typeof (tx as any).receiptSequence?.findUnique === 'function') {
+        const parsed = parseInt(newNumber, 10);
+        const seq = await (tx as any).receiptSequence.findUnique({
+          where: { scopeKey: 'GLOBAL' },
+        });
+        if (!seq || parsed > Number(seq.lastNumber ?? 0)) {
+          await (tx as any).receiptSequence.upsert({
+            where: { scopeKey: 'GLOBAL' },
+            create: { scopeKey: 'GLOBAL', lastNumber: parsed },
+            update: { lastNumber: parsed },
+          });
+        }
+      }
+
+      await tx.auditLog.create({
+        data: {
+          userId: user.id,
+          branchId,
+          studentId: existing.transaction.studentId,
+          actorName: (user as any).name || user.email || null,
+          actorRole: (user as any).role || null,
+          module: 'FEES',
+          action: AuditAction.UPDATE,
+          entity: 'Receipt',
+          entityId: receiptId,
+          summary: `Edited receipt number from ${existing.receiptNumber} to ${newNumber}`,
+          oldData: { receiptNumber: existing.receiptNumber },
+          newData: { receiptNumber: newNumber },
+          ipAddress: auditContext?.ip || null,
+          userAgent: auditContext?.userAgent || null,
+        },
+      });
+
+      return updated;
+    });
+  }
+
+  async getReceiptPdfBuffer(receiptId: string, branchId: string) {
+    const receipt = await this.prisma.receipt.findFirst({
+      where: {
+        id: receiptId,
+        transaction: { branchId },
+      },
+      include: {
+        receiptBranch: {
+          select: { id: true, name: true, receiptDisplayName: true, address: true },
+        },
+        splits: {
+          include: {
+            bankAccount: { select: { id: true, accountNumber: true, accountLabel: true } },
+          },
+        },
+        transaction: {
+          include: {
+            student: {
+              include: {
+                session: { select: { id: true, name: true } },
+                enrollments: {
+                  where: { status: 'ACTIVE', deletedAt: null },
+                  take: 1,
+                  include: {
+                    batch: { select: { id: true, name: true } },
+                    session: { select: { id: true, name: true } },
+                  },
+                },
+                guardians: {
+                  orderBy: { isPrimary: 'desc' },
+                  take: 1,
+                },
+              },
+            },
+            branch: true,
+          },
+        },
+      },
+    });
+
+    if (!receipt) {
+      throw new NotFoundException('Receipt not found in this branch');
+    }
+
+    const instituteSettings =
+      (await (this.prisma as any).instituteSettings
+        ?.findUnique?.({ where: { branchId: receipt.transaction.branchId } })
+        .catch(() => null)) ?? null;
+
+    const buffer = await this.buildPdfBuffer(receipt, instituteSettings);
+    const sanitizedNum = receipt.receiptNumber.replace(/[^a-zA-Z0-9_-]/g, '_');
+    return {
+      buffer,
+      receiptNumber: receipt.receiptNumber,
+      fileName: `NKC-Receipt-${sanitizedNum}.pdf`,
+    };
+  }
+
   async generateAndUploadReceiptPdf(receiptId: string, studentId: string) {
     const receipt = await this.prisma.receipt.findUnique({
       where: { id: receiptId },
       include: {
+        receiptBranch: {
+          select: { id: true, name: true, receiptDisplayName: true, address: true },
+        },
+        splits: {
+          include: {
+            bankAccount: { select: { id: true, accountNumber: true, accountLabel: true } },
+          },
+        },
         transaction: {
-          include: { student: true, branch: true }
-        }
-      }
+          include: {
+            student: {
+              include: {
+                session: { select: { id: true, name: true } },
+                enrollments: {
+                  where: { status: 'ACTIVE', deletedAt: null },
+                  take: 1,
+                  include: {
+                    batch: { select: { id: true, name: true } },
+                    session: { select: { id: true, name: true } },
+                  },
+                },
+                guardians: {
+                  orderBy: { isPrimary: 'desc' },
+                  take: 1,
+                },
+              },
+            },
+            branch: true,
+          },
+        },
+      },
     });
 
     if (!receipt) throw new NotFoundException('Receipt not found');
@@ -1032,18 +1979,19 @@ export class FeesService {
         .catch(() => null)) ?? null;
 
     const pdfBuffer = await this.buildPdfBuffer(receipt, instituteSettings);
-    
-    // Upload to S3
-    const fileKey = `receipts/${receipt.transaction.branchId}/${new Date().getFullYear()}/${receipt.receiptNumber.split('/').join('_')}.pdf`;
-    
-    await this.s3Client.send(new PutObjectCommand({
-      Bucket: this.bucketName,
-      Key: fileKey,
-      Body: pdfBuffer,
-      ContentType: 'application/pdf'
-    }));
 
-    // Save only the key to the DB and generate a 1-hour presigned URL concurrently
+    // Upload to R2/S3
+    const fileKey = `receipts/${receipt.transaction.branchId}/${new Date().getFullYear()}/${receipt.receiptNumber.split('/').join('_')}.pdf`;
+
+    await this.s3Client.send(
+      new PutObjectCommand({
+        Bucket: this.bucketName,
+        Key: fileKey,
+        Body: pdfBuffer,
+        ContentType: 'application/pdf',
+      }),
+    );
+
     const documentUrl = fileKey;
 
     const [, presignedUrl] = await Promise.all([
@@ -1065,62 +2013,65 @@ export class FeesService {
   }
 
   private buildPdfBuffer(receipt: any, instituteSettings?: any): Promise<Buffer> {
-    return new Promise((resolve, reject) => {
-      try {
-        const doc = new PDFDocument({ margin: 50 });
-        const buffers: Buffer[] = [];
-        doc.on('data', buffers.push.bind(buffers));
-        doc.on('end', () => resolve(Buffer.concat(buffers)));
+    const student = receipt.transaction?.student ?? {};
+    const branch = receipt.receiptBranch || receipt.transaction?.branch || {};
+    const enrollment = student.enrollments?.[0];
+    const guardian = student.guardians?.[0];
 
-        // Header
-        const headerTitle =
-          instituteSettings?.displayName || receipt.transaction.branch?.name || 'NKC INSTITUTE';
-        doc.fontSize(18).text(headerTitle, { align: 'center' });
-        if (instituteSettings?.tagline) {
-          doc.fontSize(10).text(instituteSettings.tagline, { align: 'center' });
-        }
-        const contactLine = [
-          instituteSettings?.address,
-          instituteSettings?.supportPhone,
-          instituteSettings?.supportEmail,
-        ]
-          .filter(Boolean)
-          .join(' • ');
-        if (contactLine) {
-          doc.fontSize(9).text(contactLine, { align: 'center' });
-        }
-        doc.moveDown(0.5);
-        doc.fontSize(16).text('FEE RECEIPT', { align: 'center' });
-        doc.moveDown();
+    const fallbackAddress = [
+      student.address,
+      student.city,
+      student.state,
+      student.pincode,
+    ]
+      .filter(Boolean)
+      .join(', ');
 
-        // Branch Info
-        doc.fontSize(12).text(`Branch: ${receipt.transaction.branch.name}`);
-        doc.text(`Date: ${new Date(receipt.createdAt).toLocaleString()}`);
-        doc.text(`Receipt No: ${receipt.receiptNumber}`);
-        doc.moveDown();
+    const splits = Array.isArray(receipt.splits)
+      ? receipt.splits.map((s: any) => ({
+          feeHead: s.feeHead,
+          amount: s.amount,
+          accountNumber: s.bankAccount?.accountNumber ?? null,
+          accountLabel: s.bankAccount?.accountLabel ?? null,
+          utrNumber: s.utrNumber ?? null,
+        }))
+      : [];
 
-        // Student Info
-        doc.text(`Student Name: ${receipt.transaction.student.firstName} ${receipt.transaction.student.lastName}`);
-        doc.text(`Enrollment No: ${receipt.transaction.student.enrollmentNumber}`);
-        doc.moveDown();
-
-        // Transaction Details
-        doc.text('Payment Details:', { underline: true });
-        // amount is in cents, convert to display format
-        const displayAmount = (receipt.transaction.amount / 100).toFixed(2);
-        doc.text(`Amount Paid: Rs. ${displayAmount}`);
-        doc.text(`Payment Method: ${receipt.transaction.paymentMethod}`);
-        if (receipt.transaction.referenceNumber) {
-          doc.text(`Reference: ${receipt.transaction.referenceNumber}`);
-        }
-        
-        doc.moveDown(4);
-        doc.fontSize(10).text('This is a computer-generated receipt and requires no physical signature.', { align: 'center' });
-
-        doc.end();
-      } catch (err) {
-        reject(err);
-      }
+    return buildNkcMoneyReceiptPdf({
+      receiptNumber: receipt.receiptNumber,
+      receiptDate: receipt.receiptDate || receipt.createdAt || new Date(),
+      transactionDate: receipt.transactionDate || receipt.transaction?.transactionDate || null,
+      branchName:
+        receipt.receiptBranchName ||
+        branch.receiptDisplayName ||
+        branch.name ||
+        'Main Campus',
+      receivedFrom:
+        receipt.receivedFrom ||
+        (guardian?.name
+          ? `${guardian.name} (${student.firstName || ''} ${student.lastName || ''})`.trim()
+          : `${student.firstName || ''} ${student.lastName || ''}`.trim() || 'Student'),
+      studentName: `${student.firstName || ''} ${student.lastName || ''}`.trim() || 'Student',
+      enrollmentNumber: student.enrollmentNumber || 'N/A',
+      batchName: receipt.batchNameSnapshot || enrollment?.batch?.name || null,
+      sessionName:
+        receipt.sessionNameSnapshot ||
+        enrollment?.session?.name ||
+        student.session?.name ||
+        null,
+      address: receipt.studentAddressSnapshot || fallbackAddress || null,
+      totalAmountPaise: receipt.transaction?.amount ?? 0,
+      paymentMode: receipt.paymentModeLabel || receipt.transaction?.paymentMethod || 'CASH',
+      utrChequeNumbers: receipt.utrChequeNumbers || receipt.transaction?.referenceNumber || null,
+      splits,
+      remainingTuitionFee: receipt.remainingTuitionFee ?? 0,
+      remainingHostelFee: receipt.remainingHostelFee ?? 0,
+      remainingMessFee: receipt.remainingMessFee ?? 0,
+      remainingOtherFee: receipt.remainingOtherFee ?? 0,
+      collectedByName: receipt.collectedByName || null,
+      remarks: receipt.remarks || null,
+      instituteSettings,
+      logoBuffer: null,
     });
   }
 }

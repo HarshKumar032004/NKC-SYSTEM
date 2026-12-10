@@ -98,12 +98,12 @@ Standard email-submission / token-consumption pages (`app/forgot-password/page.t
 
 ### `/students/new`
 
-5-step zero-skip validated admission wizard (`Personal`, `Guardians`, `Enrollment & Session`, `Fee Setup`, `Review`) → `POST /students` with strict Academic Session (`sessionId`, defaulted to current session) & Batch Allocation (`batchId`, filtered by selected session), fee structures filtered by selected session + batch, and full per-step Zod `trigger()` gating. After `POST /students` succeeds, photo and document R2 uploads execute concurrently via `Promise.allSettled`; if any upload fails, a warning toast is shown and navigation still proceeds to `/students/[id]`.
+5-step zero-skip validated admission wizard (`Personal`, `Guardians`, `Enrollment & Session`, `Fee Setup` with **Tuition Fee Rebate (%)** strictly on tuition & admission-time totals, `Review`) → `POST /students` with strict Academic Session (`sessionId`) & Batch Allocation (`batchId`), fee structures filtered by selected session + batch, and parallel R2 photo/document uploads (`Promise.allSettled`). On completion, displays a prompt offering **Collect Admission Fee Now** (`UnifiedCollectFeeDialog`) or **Go to Student Profile**.
 
 ### `/students/[id]`
 
-**Data:** `GET /students/:id` (includes full personal/address/emergency profile, `session`, primary/secondary `guardians` with email/occupation/isPrimary, enrollments+batch+session, documents, enriched `examResults`, grouped `examHistory`, `performanceSummary`, `issuedInventory` synced with fee payment status, last 20 audit logs), `GET /students/:id/performance`, and `GET /students/:id/inventory`.  
-**Actions:** View demographic details & expandable exam report cards (`ExamsTab`), Hostel Check-In/Leave-to-Day-Scholar timeline (`StudentHostelTab`), Fines & Complaints management with auto-synced Fee Ledger installments (`StudentFinesComplaintsTab`), No-Dues Clearance PDF download/blocking breakdown (`NoDuesCertificateButton`), Cross-Session Carryover Dues alerts, distributed materials (`IssuedItemsTab`), enriched Student Audit Trail with field-change diffs (`StudentAuditTab`), Edit (`PATCH /students/:id`), Transfer Batch (`POST /students/:id/transfer-batch`), Change Status (`PATCH /students/:id/status`), upload docs to R2, and link to `/fees/[studentId]`.
+**Data:** `GET /students/:id` (includes full personal/address/emergency profile, `session`, primary/secondary `guardians`, `tuitionDiscountPercent`/`tuitionDiscountAmount`/`headBreakdown`, enrollments+batch+session, documents, enriched `examResults`, grouped `examHistory`, `performanceSummary`, `issuedInventory`, last 30 audit logs), `GET /students/:id/performance`, and `GET /students/:id/inventory`.  
+**Actions:** Direct **Collect Fee** CTA (`UnifiedCollectFeeDialog`), view Tuition Rebate & pending breakdown by head, view demographic details & exam report cards (`ExamsTab`), Hostel Check-In/Leave-to-Day-Scholar timeline (`StudentHostelTab`), Fines & Complaints management (`StudentFinesComplaintsTab`), No-Dues Clearance PDF download (`NoDuesCertificateButton`), Cross-Session Carryover Dues alerts, distributed materials (`IssuedItemsTab`), enriched Student Audit Trail (`StudentAuditTab`), Edit, Transfer Batch, Change Status, upload docs to R2, and link to `/fees/[studentId]`.
 **Errors:** Malformed IDs are rejected as `400` by the route validation and valid but missing students return `404`; the profile renders separate controlled messages for each.
 **Decimal display:** The frontend formats the Prisma `discountPercent` Decimal representation with the shared lossless decimal formatter before rendering or editing it.
 **Lifecycle & Transfer UI:** Action buttons in the header open modals for Transfer Batch and Change Status with live validation, status badge display in `EnrollmentsTab` (including `TRANSFERRED`), and prompt updates.
@@ -122,8 +122,8 @@ List (filterable by status & `?sessionId=`, showing Batch, Session, and optional
 
 ### `/fees` + `/fees/[studentId]`
 
-Branch-wide ledger, **Defaulters** queue (`GET /fees/defaulters`, highlighting both overdue accounts and unpaid prior-session carryover dues with session breakdown), and smart fee templates filterable by Academic Session (`?sessionId=`). Create/Edit Fee Structure (`POST /fees/structures`, `PATCH /fees/structures/:id`) with Tuition/Hostel/Mess/Other paise breakdown, optional Batch scoping under Academic Session, default installments, and Day Scholar vs Hosteler preview. Assign customized plans (`POST /fees/assign-plan`) auto-matched by Session + Batch with Hosteler toggle, percentage discounts, and installment splits; collect partial or full installment payments (`PaymentModal`) including auto-billed `Inventory Charge` & `Fine / Penalty` items (`WAIVED` installments excluded from dues), and generate **No-Dues Certificate PDFs** from `/fees/[studentId]`.  
-**Payment must include `Idempotency-Key` header** (UUID) — enforced by controller.
+Branch-wide ledger (showing **Tuition Rebate %** badges & quick **Collect Fee** action), **Defaulters** queue (`GET /fees/defaulters`, highlighting both overdue accounts and unpaid prior-session carryover dues), **Bank Accounts** tab (`BankAccountsTab` displaying live reference account balances `...025`/`...023`/`...017`, manual passbook **Update Balance** modal, and **View Ledger** drawer), and smart fee templates filterable by Academic Session (`?sessionId=`). Create/Edit Fee Structure (`POST /fees/structures`, `PATCH /fees/structures/:id`) with Regular + **Admission-Time Fee** Tuition/Hostel/Mess/Other paise breakdowns. Assign customized plans (`POST /fees/assign-plan`) with **Tuition-Only Rebate %**; collect unified multi-head split payments (`UnifiedCollectFeeDialog` → `POST /fees/collect-unified`) auto-crediting bank accounts, edit sequential receipt numbers (`EditReceiptNumberDialog`), stream NKC Money Receipt PDFs (`/fees/receipts/:id/pdf`), and generate **No-Dues Certificate PDFs**.  
+**Payments must include `Idempotency-Key` header** (UUIDv4).
 
 ### `/timetable`
 
@@ -369,15 +369,29 @@ Reads lead data → creates Student (forwarding/validating `sessionId` and creat
 
 ### Fees — `GET /fees/structures`, `POST /fees/structures`, `PATCH /fees/structures/:id`, `POST /fees/assign-plan`
 
-Get/create/update non-archived fee structures (`?sessionId=&batchId=`) with component breakdown (`tuitionAmount`, `hostelAmount`, `messAmount`, `otherAmount`, `defaultInstallments`, `installmentIntervalDays`, optional `batchId`, required `sessionId`, optional legacy `courseId`). `POST /fees/assign-plan` runs `calculateFeePlan` to assign custom Hosteler/Day Scholar + percentage-discounted installments (`1..12` tranches, with `replaceUnpaid` support when `amountPaid === 0`).
+Get/create/update non-archived fee structures (`?sessionId=&batchId=`) with Regular + Admission-Time breakdowns (`tuitionAmount`, `hostelAmount`, `messAmount`, `otherAmount`, `admissionTuitionAmount`, `admissionHostelAmount`, `admissionMessAmount`, `admissionOtherAmount`, `defaultInstallments`, `installmentIntervalDays`, optional `batchId`, required `sessionId`). `POST /fees/assign-plan` runs `calculateFeePlan` + `calculateAdmissionFeeItem` with **Tuition-Only discount** (`1..12` tranches, `includeAdmissionFee`, `replaceUnpaid`).
 
 ### Fees — `GET /fees`, `GET /fees/ledger`, & `GET /fees/defaulters`
 
-Branch fee ledger (`GET /fees`, `GET /fees/ledger`) and cross-session Defaulters queue (`GET /fees/defaulters`) computing dynamic `OVERDUE` status (`WAIVED` excluded) alongside `hasPreviousSessionDues`, `previousSessionDueAmount`, `previousSessionDueBreakdown`, and `totalCombinedDueAmount` across all prior academic sessions. Supports `?sessionId=`.
+Branch fee ledger (`GET /fees`, `GET /fees/ledger`) and cross-session Defaulters queue (`GET /fees/defaulters`) computing dynamic `OVERDUE` status (`WAIVED` excluded), `tuitionDiscountPercent`, `tuitionDiscountAmount`, `grossTuitionFee`, `netTuitionFee`, `headBreakdown` (`tuitionPending`, `hostelPending`, `messPending`, `otherPending`), and cross-session carryover dues across prior sessions. Supports `?sessionId=`.
 
 ### Fees — `GET /fees/student/:studentId`
 
-Student ledger with `summary` totals, active batch `enrollments`, `session`, itemized `feeInstallments` (including `chargeType`, `discountAmount`, component breakdown, `inventoryIssuance` link, dynamic `OVERDUE` status), and `paymentTransactions` (+ receipt).
+Student ledger with `summary` totals, `headBreakdown`, `tuitionDiscountPercent`/`tuitionDiscountAmount`, active batch `enrollments`, `session`, `branch`, `guardians`, itemized `feeInstallments` (including `otherComponent`, `isAdmissionFee`, `paymentSplits`, `inventoryIssuance`), and `paymentTransactions` (+ rich receipt & split details).
+
+### Fees — `POST /fees/collect-unified`, `GET /fees/receipts/next-number`, `PATCH /fees/receipts/:receiptId/number`, `GET /fees/receipts/:receiptId/pdf`
+
+- `GET /fees/receipts/next-number` — returns next continuous global receipt number (`receipt_sequences`).
+- `POST /fees/collect-unified` — Serializable FIFO split collection across `TUITION`, `HOSTEL`, `MESS`, `OTHER`, syncing linked `StudentFineComplaint` (`PAID`), crediting selected `bank_accounts` + recording `CREDIT` ledger transactions, advancing continuous `receipt_sequences`, persisting consolidated `Receipt` + `FeePaymentSplit` snapshots, generating NKC Money Receipt PDF, and logging student-linked `AuditLog` + dashboard KPI invalidation.
+- `PATCH /fees/receipts/:receiptId/number` — authorized edit of receipt serial number with uniqueness check, sequence auto-advance, stale PDF key clear, and audit entry.
+- `GET /fees/receipts/:receiptId/pdf` — streams crisp A4 NKC **MONEY RECEIPT** PDF (`buildNkcMoneyReceiptPdf`) with Indian Rupees in words, selected branch name, dates (`Date` & optional `TX-Date`), mode checkboxes, 4-head checkboxes, UTRs, and post-receipt remaining balances.
+
+### Bank Accounts — `/bank-accounts`
+
+- `GET /bank-accounts` — lists shared institute reference accounts (`...025` Tuition, `...023` Hostel & Mess, `...017` Other/Fine/Inventory) + branch accounts with live integer-paise `currentBalance`.
+- `POST /bank-accounts` & `PATCH /bank-accounts/:id` — create/edit account metadata.
+- `PATCH /bank-accounts/:id/balance` — manual passbook reconciliation updating `currentBalance`, inserting `MANUAL_ADJUSTMENT` transaction row, and logging `AuditLog`.
+- `GET /bank-accounts/:id/transactions` — paginated ledger (`CREDIT`, `DEBIT`, `MANUAL_ADJUSTMENT`).
 
 ### Fees — `POST /fees/student/:studentId/installments/:installmentId/pay`
 
@@ -525,7 +539,7 @@ For each active teacher:
 
 ### HR — `PUT /hr/payroll/:id`
 
-**Request:** `UpdatePayrollDto` (`{ bonus?, deductions?, status? }`) — Rejects updates if record is already `PAID`. If status → `PAID`, sets `paymentDate = now()`.
+**Request:** `UpdatePayrollDto` (`{ bonus?, deductions?, status?, bankAccountId? }`) — Rejects updates if record is already `PAID`. If status → `PAID`, sets `paymentDate = now()` and atomically debits `bankAccountId` (`DEBIT` transaction in `bank_account_transactions`) when provided.
 
 ---
 
@@ -586,7 +600,7 @@ Requires active branch (`@ActiveBranch()`). `GET` supports `?sessionId=` filter 
 ### Maintenance — `/maintenance`
 
 - `GET /maintenance` (`?search=`, `?status=`, `?paymentStatus=`, `?workStatus=`, `?category=`, `?roomId=`), `GET /maintenance/summary`
-- `POST /maintenance`, `PATCH /maintenance/:id`, `POST /maintenance/:id/mark-paid`, `PATCH /maintenance/:id/payment`, `PATCH /maintenance/:id/resolve`
+- `POST /maintenance`, `PATCH /maintenance/:id`, `POST /maintenance/:id/mark-paid`, `PATCH /maintenance/:id/payment`, `PATCH /maintenance/:id/resolve` — optional `bankAccountId` atomically debits only incremental `delta = paidAmount - bankDeductedAmount` (`DEBIT` ledger row), preventing double-deduction across partial settlements and edits.
 - Restricted to `SUPER_ADMIN`, `BRANCH_ADMIN`, `ACCOUNTANT`; emits `dashboard.kpis.invalidate` on all mutations.
 
 ### Settings & Audit Logs — `/settings/institute`, `/audit-logs`
@@ -686,13 +700,14 @@ Queues a BullMQ `data-export` job. Requests are validated via `ZodValidationPipe
 ### Fee Installment Calculation (`fee-calculator.util.ts`)
 
 1. Tuition + Other apply to all students; Hostel & Mess apply ONLY when `isHosteler: true`.
-2. `discountAmount = Math.round(grossTotal × discountPercent / 100)`, `netTotal = grossTotal - discountAmount` (percentage-only `0..100%`).
-3. Splits evenly across `1..12` due-dated installments (`intervalDays` spacing) with final-tranche remainder absorption so exact sums hold (`baseAmount - discountAmount === amountDue`). Unpaid structures without Sprint 3 boarding components continue falling back safely to `ensureBoardingInstallments` (`Branch.hostelFee`/`messFee`). All amounts in integer paise.
+2. **Tuition-Only Rebate:** `discountAmount = Math.round(tuitionTotal × discountPercent / 100)`, `netTotal = Math.max(0, tuitionTotal - discountAmount) + hostelTotal + messTotal + otherTotal` (Hostel, Mess, Other, Inventory, and Fines are NEVER discounted).
+3. `calculateAdmissionFeeItem` creates an upfront `isAdmissionFee: true` tranche when `admission*Amount > 0` on the Fee Structure.
+4. Splits evenly across `1..12` due-dated installments (`intervalDays` spacing) tracking `tuitionComponent`, `hostelComponent`, `messComponent`, `otherComponent` with final-tranche remainder absorption. `computeInstallmentHeadBalances` tracks exact per-head remaining balances (`TUITION`, `HOSTEL`, `MESS`, `OTHER`) using `FeePaymentSplit` + FIFO legacy fallback so sum of remaining heads always equals `amountDue - amountPaid`.
 
 ### Payment Validation
 
-- Accepts `0 < amount <= (installment.amountDue - installment.amountPaid)` (partial payments → `PARTIALLY_PAID`; full balance → `PAID`).
-- Overpayments (`amount > remainingDue`) trigger a security alert email + 400 error.
+- Accepts `0 < amount <= (installment.amountDue - installment.amountPaid)` on single-installment `processPayment` AND multi-head split allocations (`0 < splitAmount <= remainingHeadPending`) on `collectUnifiedPayment`.
+- Overpayments trigger a security alert / 400 validation error.
 - Uses `Prisma.TransactionIsolationLevel.Serializable` with 3 retries on `P2034` (serialization failure) or `P2002` (unique violation).
 
 ### Enrollment Number Generation
@@ -703,8 +718,8 @@ Queues a BullMQ `data-export` job. Requests are validated via `ZodValidationPipe
 
 ### Receipt Number Generation
 
-Same Redis counter pattern: `seq:receipt:<branchId>:<year>` → `REC/<BRANCH_CODE_UPPER>/<YEAR>/<seq4>`  
-Branch code = first 4 chars of `branchId` UUID, uppercased.
+- **Unified split receipts (`POST /fees/collect-unified`):** PostgreSQL row-locked continuous counter in `receipt_sequences` (`scope_key = 'GLOBAL'`, seeded at `1000` → suggests `1001`, `1002`, ...) with authorized editable receipt numbers (`PATCH /fees/receipts/:id/number`) that auto-advance the sequence past higher custom entries.
+- **Legacy single-installment (`processPayment`):** `REC/<BRANCH_CODE_UPPER>/<YEAR>/<seq4>`.
 
 ### Lead State Machine (enforced in `lead-state-machine.ts`)
 

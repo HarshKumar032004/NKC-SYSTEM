@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
+  BankTransactionSourceType,
   ExpenseCategory,
   ExpensePaymentStatus,
   ExpenseStatus,
@@ -30,6 +31,7 @@ import {
 } from 'class-validator';
 import { PrismaService } from '../../prisma/prisma.service';
 import { EmptyToUndefined, TrimString } from '../../common/dto/trim.decorator';
+import { BankAccountsService } from '../bank-accounts/bank-accounts.service';
 
 export class CreateExpenseDto {
   @TrimString()
@@ -74,6 +76,11 @@ export class CreateExpenseDto {
   @IsString()
   @MaxLength(120)
   paymentReference?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid bankAccountId format' })
+  bankAccountId?: string;
 
   @IsOptional()
   @EmptyToUndefined()
@@ -175,6 +182,11 @@ export class UpdateExpenseDto {
 
   @IsOptional()
   @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid bankAccountId format' })
+  bankAccountId?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
   @IsDateString()
   expenseDate?: string;
 
@@ -243,6 +255,11 @@ export class RecordMaintenancePaymentDto {
 
   @IsOptional()
   @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid bankAccountId format' })
+  bankAccountId?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
   @IsDateString()
   paidDate?: string;
 
@@ -262,12 +279,27 @@ const EXPENSE_ROOM_SELECT = {
   isActive: true,
 } as const;
 
+const EXPENSE_BANK_SELECT = {
+  id: true,
+  accountNumber: true,
+  accountLabel: true,
+  defaultFeeCategory: true,
+} as const;
+
 @Injectable()
 export class MaintenanceService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly eventEmitter?: EventEmitter2,
+    @Optional() private readonly bankAccountsService?: BankAccountsService,
   ) {}
+
+  private async runInTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+    if (typeof (this.prisma as any).$transaction === 'function') {
+      return (this.prisma as any).$transaction((tx: any) => fn(tx));
+    }
+    return fn(this.prisma);
+  }
 
   private assertAdminRole(user: any, message: string): void {
     if (
@@ -368,6 +400,7 @@ export class MaintenanceService {
       where,
       include: {
         room: { select: EXPENSE_ROOM_SELECT },
+        bankAccount: { select: EXPENSE_BANK_SELECT },
       },
       orderBy: [{ expenseDate: 'desc' }, { createdAt: 'desc' }],
       take: 200,
@@ -473,32 +506,56 @@ export class MaintenanceService {
       paidDate: dto.paidDate,
     });
 
-    const created = await this.prisma.maintenanceExpense.create({
-      data: {
-        title: dto.title,
-        category: dto.category,
-        priority: dto.priority ?? MaintenancePriority.MEDIUM,
-        workStatus,
-        paymentStatus,
-        amount: dto.amount,
-        paidAmount: paymentState.paidAmount,
-        paymentMode: paymentState.paymentMode,
-        paymentReference: dto.paymentReference || null,
-        expenseDate: dto.expenseDate ? new Date(dto.expenseDate) : new Date(),
-        paidDate: paymentState.paidDate,
-        vendorName: dto.vendorName || null,
-        vendorPhone: dto.vendorPhone || null,
-        invoiceNumber: dto.invoiceNumber || null,
-        status: paymentState.status,
-        explanation: dto.explanation || null,
-        notes: dto.notes || null,
-        resolvedAt: paymentState.resolvedAt,
-        roomId: dto.roomId || null,
-        branchId: activeBranchId,
-      },
-      include: {
-        room: { select: EXPENSE_ROOM_SELECT },
-      },
+    const created = await this.runInTx(async (tx) => {
+      const expense = await tx.maintenanceExpense.create({
+        data: {
+          title: dto.title,
+          category: dto.category,
+          priority: dto.priority ?? MaintenancePriority.MEDIUM,
+          workStatus,
+          paymentStatus,
+          amount: dto.amount,
+          paidAmount: paymentState.paidAmount,
+          paymentMode: paymentState.paymentMode,
+          paymentReference: dto.paymentReference || null,
+          bankAccountId: dto.bankAccountId || null,
+          bankDeductedAmount:
+            dto.bankAccountId && this.bankAccountsService && paymentState.paidAmount > 0
+              ? paymentState.paidAmount
+              : 0,
+          expenseDate: dto.expenseDate ? new Date(dto.expenseDate) : new Date(),
+          paidDate: paymentState.paidDate,
+          vendorName: dto.vendorName || null,
+          vendorPhone: dto.vendorPhone || null,
+          invoiceNumber: dto.invoiceNumber || null,
+          status: paymentState.status,
+          explanation: dto.explanation || null,
+          notes: dto.notes || null,
+          resolvedAt: paymentState.resolvedAt,
+          roomId: dto.roomId || null,
+          branchId: activeBranchId,
+        },
+        include: {
+          room: { select: EXPENSE_ROOM_SELECT },
+          bankAccount: { select: EXPENSE_BANK_SELECT },
+        },
+      });
+
+      if (dto.bankAccountId && this.bankAccountsService && paymentState.paidAmount > 0) {
+        await this.bankAccountsService.recordMovementInTx(tx, {
+          branchId: activeBranchId,
+          bankAccountId: dto.bankAccountId,
+          direction: 'DEBIT',
+          amount: paymentState.paidAmount,
+          sourceType: BankTransactionSourceType.MAINTENANCE_EXPENSE,
+          sourceId: expense.id,
+          referenceNo: dto.paymentReference || dto.invoiceNumber || null,
+          remarks: `Expense: ${dto.title}${dto.vendorName ? ` (${dto.vendorName})` : ''}`,
+          recordedById: user.id,
+        });
+      }
+
+      return expense;
     });
 
     this.eventEmitter?.emit('dashboard.kpis.invalidate', { branchId: activeBranchId });
@@ -540,36 +597,67 @@ export class MaintenanceService {
       existingResolvedAt: existing.resolvedAt,
     });
 
-    const updated = await this.prisma.maintenanceExpense.update({
-      where: { id: existing.id },
-      data: {
-        ...(dto.title !== undefined ? { title: dto.title } : {}),
-        ...(dto.category !== undefined ? { category: dto.category } : {}),
-        ...(dto.priority !== undefined ? { priority: dto.priority } : {}),
-        workStatus: nextWorkStatus,
-        paymentStatus: nextPaymentStatus,
-        amount: nextAmount,
-        paidAmount: paymentState.paidAmount,
-        paymentMode: paymentState.paymentMode,
-        ...(dto.paymentReference !== undefined
-          ? { paymentReference: dto.paymentReference || null }
-          : {}),
-        ...(dto.expenseDate !== undefined
-          ? { expenseDate: dto.expenseDate ? new Date(dto.expenseDate) : existing.expenseDate }
-          : {}),
-        paidDate: paymentState.paidDate,
-        ...(dto.vendorName !== undefined ? { vendorName: dto.vendorName || null } : {}),
-        ...(dto.vendorPhone !== undefined ? { vendorPhone: dto.vendorPhone || null } : {}),
-        ...(dto.invoiceNumber !== undefined ? { invoiceNumber: dto.invoiceNumber || null } : {}),
-        ...(dto.explanation !== undefined ? { explanation: dto.explanation || null } : {}),
-        ...(dto.notes !== undefined ? { notes: dto.notes || null } : {}),
-        ...(dto.roomId !== undefined ? { roomId: dto.roomId || null } : {}),
-        status: paymentState.status,
-        resolvedAt: paymentState.resolvedAt,
-      },
-      include: {
-        room: { select: EXPENSE_ROOM_SELECT },
-      },
+    const effectiveBankAccountId =
+      dto.bankAccountId !== undefined ? dto.bankAccountId : existing.bankAccountId;
+    const previouslyDeducted = Number((existing as any).bankDeductedAmount ?? 0);
+    const deltaToDeduct =
+      effectiveBankAccountId && this.bankAccountsService
+        ? Math.max(0, paymentState.paidAmount - previouslyDeducted)
+        : 0;
+
+    const updated = await this.runInTx(async (tx) => {
+      const expense = await tx.maintenanceExpense.update({
+        where: { id: existing.id },
+        data: {
+          ...(dto.title !== undefined ? { title: dto.title } : {}),
+          ...(dto.category !== undefined ? { category: dto.category } : {}),
+          ...(dto.priority !== undefined ? { priority: dto.priority } : {}),
+          workStatus: nextWorkStatus,
+          paymentStatus: nextPaymentStatus,
+          amount: nextAmount,
+          paidAmount: paymentState.paidAmount,
+          paymentMode: paymentState.paymentMode,
+          ...(dto.paymentReference !== undefined
+            ? { paymentReference: dto.paymentReference || null }
+            : {}),
+          ...(dto.bankAccountId !== undefined
+            ? { bankAccountId: dto.bankAccountId || null }
+            : {}),
+          bankDeductedAmount: previouslyDeducted + deltaToDeduct,
+          ...(dto.expenseDate !== undefined
+            ? { expenseDate: dto.expenseDate ? new Date(dto.expenseDate) : existing.expenseDate }
+            : {}),
+          paidDate: paymentState.paidDate,
+          ...(dto.vendorName !== undefined ? { vendorName: dto.vendorName || null } : {}),
+          ...(dto.vendorPhone !== undefined ? { vendorPhone: dto.vendorPhone || null } : {}),
+          ...(dto.invoiceNumber !== undefined ? { invoiceNumber: dto.invoiceNumber || null } : {}),
+          ...(dto.explanation !== undefined ? { explanation: dto.explanation || null } : {}),
+          ...(dto.notes !== undefined ? { notes: dto.notes || null } : {}),
+          ...(dto.roomId !== undefined ? { roomId: dto.roomId || null } : {}),
+          status: paymentState.status,
+          resolvedAt: paymentState.resolvedAt,
+        },
+        include: {
+          room: { select: EXPENSE_ROOM_SELECT },
+          bankAccount: { select: EXPENSE_BANK_SELECT },
+        },
+      });
+
+      if (effectiveBankAccountId && this.bankAccountsService && deltaToDeduct > 0) {
+        await this.bankAccountsService.recordMovementInTx(tx, {
+          branchId,
+          bankAccountId: effectiveBankAccountId,
+          direction: 'DEBIT',
+          amount: deltaToDeduct,
+          sourceType: BankTransactionSourceType.MAINTENANCE_EXPENSE,
+          sourceId: expense.id,
+          referenceNo: dto.paymentReference || existing.paymentReference || existing.invoiceNumber || null,
+          remarks: `Expense payment: ${expense.title}`,
+          recordedById: user.id,
+        });
+      }
+
+      return expense;
     });
 
     this.eventEmitter?.emit('dashboard.kpis.invalidate', { branchId });
@@ -601,23 +689,54 @@ export class MaintenanceService {
       existingResolvedAt: existing.resolvedAt,
     });
 
-    const updated = await this.prisma.maintenanceExpense.update({
-      where: { id: existing.id },
-      data: {
-        paymentStatus: dto.paymentStatus,
-        paidAmount: paymentState.paidAmount,
-        paymentMode: paymentState.paymentMode,
-        paidDate: paymentState.paidDate,
-        ...(dto.paymentReference !== undefined
-          ? { paymentReference: dto.paymentReference || null }
-          : {}),
-        ...(dto.notes !== undefined ? { notes: dto.notes || null } : {}),
-        status: paymentState.status,
-        resolvedAt: paymentState.resolvedAt,
-      },
-      include: {
-        room: { select: EXPENSE_ROOM_SELECT },
-      },
+    const effectiveBankAccountId =
+      dto.bankAccountId !== undefined ? dto.bankAccountId : existing.bankAccountId;
+    const previouslyDeducted = Number((existing as any).bankDeductedAmount ?? 0);
+    const deltaToDeduct =
+      effectiveBankAccountId && this.bankAccountsService
+        ? Math.max(0, paymentState.paidAmount - previouslyDeducted)
+        : 0;
+
+    const updated = await this.runInTx(async (tx) => {
+      const expense = await tx.maintenanceExpense.update({
+        where: { id: existing.id },
+        data: {
+          paymentStatus: dto.paymentStatus,
+          paidAmount: paymentState.paidAmount,
+          paymentMode: paymentState.paymentMode,
+          paidDate: paymentState.paidDate,
+          ...(dto.bankAccountId !== undefined
+            ? { bankAccountId: dto.bankAccountId || null }
+            : {}),
+          bankDeductedAmount: previouslyDeducted + deltaToDeduct,
+          ...(dto.paymentReference !== undefined
+            ? { paymentReference: dto.paymentReference || null }
+            : {}),
+          ...(dto.notes !== undefined ? { notes: dto.notes || null } : {}),
+          status: paymentState.status,
+          resolvedAt: paymentState.resolvedAt,
+        },
+        include: {
+          room: { select: EXPENSE_ROOM_SELECT },
+          bankAccount: { select: EXPENSE_BANK_SELECT },
+        },
+      });
+
+      if (effectiveBankAccountId && this.bankAccountsService && deltaToDeduct > 0) {
+        await this.bankAccountsService.recordMovementInTx(tx, {
+          branchId,
+          bankAccountId: effectiveBankAccountId,
+          direction: 'DEBIT',
+          amount: deltaToDeduct,
+          sourceType: BankTransactionSourceType.MAINTENANCE_EXPENSE,
+          sourceId: expense.id,
+          referenceNo: dto.paymentReference || existing.paymentReference || existing.invoiceNumber || null,
+          remarks: `Expense settlement: ${existing.title}${existing.vendorName ? ` (${existing.vendorName})` : ''}`,
+          recordedById: user.id,
+        });
+      }
+
+      return expense;
     });
 
     this.eventEmitter?.emit('dashboard.kpis.invalidate', { branchId });
@@ -635,20 +754,46 @@ export class MaintenanceService {
       throw new NotFoundException('Expense not found');
     }
 
-    const updated = await this.prisma.maintenanceExpense.update({
-      where: { id: expense.id },
-      data: {
-        workStatus: MaintenanceWorkStatus.COMPLETED,
-        paymentStatus: ExpensePaymentStatus.PAID,
-        paidAmount: expense.amount,
-        paidDate: expense.paidDate ?? new Date(),
-        paymentMode: expense.paymentMode ?? PaymentMethod.CASH,
-        status: ExpenseStatus.RESOLVED,
-        resolvedAt: new Date(),
-      },
-      include: {
-        room: { select: EXPENSE_ROOM_SELECT },
-      },
+    const previouslyDeducted = Number((expense as any).bankDeductedAmount ?? 0);
+    const deltaToDeduct =
+      expense.bankAccountId && this.bankAccountsService
+        ? Math.max(0, expense.amount - previouslyDeducted)
+        : 0;
+
+    const updated = await this.runInTx(async (tx) => {
+      const saved = await tx.maintenanceExpense.update({
+        where: { id: expense.id },
+        data: {
+          workStatus: MaintenanceWorkStatus.COMPLETED,
+          paymentStatus: ExpensePaymentStatus.PAID,
+          paidAmount: expense.amount,
+          bankDeductedAmount: previouslyDeducted + deltaToDeduct,
+          paidDate: expense.paidDate ?? new Date(),
+          paymentMode: expense.paymentMode ?? PaymentMethod.CASH,
+          status: ExpenseStatus.RESOLVED,
+          resolvedAt: new Date(),
+        },
+        include: {
+          room: { select: EXPENSE_ROOM_SELECT },
+          bankAccount: { select: EXPENSE_BANK_SELECT },
+        },
+      });
+
+      if (expense.bankAccountId && this.bankAccountsService && deltaToDeduct > 0) {
+        await this.bankAccountsService.recordMovementInTx(tx, {
+          branchId,
+          bankAccountId: expense.bankAccountId,
+          direction: 'DEBIT',
+          amount: deltaToDeduct,
+          sourceType: BankTransactionSourceType.MAINTENANCE_EXPENSE,
+          sourceId: expense.id,
+          referenceNo: expense.paymentReference || expense.invoiceNumber || null,
+          remarks: `Resolved expense: ${expense.title}`,
+          recordedById: user.id,
+        });
+      }
+
+      return saved;
     });
 
     this.eventEmitter?.emit('dashboard.kpis.invalidate', { branchId });

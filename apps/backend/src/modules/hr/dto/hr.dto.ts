@@ -8,6 +8,7 @@ import {
   IsOptional,
   IsString,
   IsStrongPassword,
+  IsUUID,
   Matches,
   Max,
   MaxLength,
@@ -172,4 +173,9 @@ export class UpdatePayrollDto {
   @IsOptional()
   @IsEnum(PayrollStatus)
   status?: PayrollStatus;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid bankAccountId format' })
+  bankAccountId?: string;
 }

@@ -40,6 +40,7 @@ const StrictCreateBranchSchema = CreateBranchSchema.extend({
   state: trimmedNullableString(),
   zipCode: trimmedNullableString(),
   managerName: trimmedNullableString(),
+  receiptDisplayName: trimmedNullableString(),
 });
 
 const StrictUpdateBranchSchema = StrictCreateBranchSchema.partial();

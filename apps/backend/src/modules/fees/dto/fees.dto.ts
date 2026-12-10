@@ -1,5 +1,7 @@
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMinSize,
+  IsArray,
   IsBoolean,
   IsEnum,
   IsInt,
@@ -12,8 +14,9 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
-import { PaymentMethod } from '@prisma/client';
+import { FeeSplitHead, PaymentMethod } from '@prisma/client';
 import { EmptyToUndefined, TrimString } from '../../../common/dto/trim.decorator';
 
 export class CreateFeeStructureDto {
@@ -52,6 +55,30 @@ export class CreateFeeStructureDto {
   @IsInt()
   @Min(0)
   otherAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  admissionTuitionAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  admissionHostelAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  admissionMessAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  admissionOtherAmount?: number;
 
   @IsOptional()
   @Type(() => Number)
@@ -112,6 +139,30 @@ export class UpdateFeeStructureDto {
   @IsInt()
   @Min(0)
   otherAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  admissionTuitionAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  admissionHostelAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  admissionMessAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  admissionOtherAmount?: number;
 
   @IsOptional()
   @Type(() => Number)
@@ -196,6 +247,13 @@ export class AssignFeePlanDto {
   @Transform(({ value }) => value === true || value === 'true')
   @IsBoolean()
   replaceUnpaid?: boolean;
+
+  @IsOptional()
+  @Transform(({ value }) =>
+    value === undefined ? undefined : value === true || value === 'true',
+  )
+  @IsBoolean()
+  includeAdmissionFee?: boolean;
 }
 
 export class ProcessPaymentDto {
@@ -212,4 +270,96 @@ export class ProcessPaymentDto {
   @IsString()
   @MaxLength(100)
   referenceNumber?: string;
+}
+
+export class FeeSplitRowDto {
+  @IsEnum(FeeSplitHead)
+  feeHead!: FeeSplitHead;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  amount!: number;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid bankAccountId format' })
+  bankAccountId?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsString()
+  @MaxLength(120)
+  utrNumber?: string;
+}
+
+export class UnifiedCollectFeeDto {
+  @IsUUID('4', { message: 'Valid studentId is required' })
+  studentId!: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsString()
+  @MaxLength(50)
+  receiptNumber?: string;
+
+  @IsISO8601({}, { message: 'receiptDate must be a valid ISO date' })
+  receiptDate!: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsISO8601({}, { message: 'transactionDate must be a valid ISO date' })
+  transactionDate?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid receiptBranchId format' })
+  receiptBranchId?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsString()
+  @MaxLength(150)
+  receiptBranchName?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsString()
+  @MaxLength(200)
+  receivedFrom?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsString()
+  @MaxLength(1000)
+  address?: string;
+
+  @IsEnum(PaymentMethod)
+  paymentMode!: PaymentMethod;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsString()
+  @MaxLength(500)
+  utrChequeNumbers?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsString()
+  @MaxLength(1000)
+  remarks?: string;
+
+  @IsArray()
+  @ArrayMinSize(1, { message: 'At least one fee split row is required' })
+  @ValidateNested({ each: true })
+  @Type(() => FeeSplitRowDto)
+  splits!: FeeSplitRowDto[];
+}
+
+export class UpdateReceiptNumberDto {
+  @TrimString()
+  @IsString()
+  @IsNotEmpty({ message: 'Receipt number cannot be empty' })
+  @MaxLength(50)
+  receiptNumber!: string;
 }

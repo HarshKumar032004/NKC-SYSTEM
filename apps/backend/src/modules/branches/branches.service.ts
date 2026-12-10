@@ -113,6 +113,7 @@ export class BranchesService {
         const branch = await tx.branch.create({
           data: {
             name: normalizedName,
+            receiptDisplayName: createBranchDto.receiptDisplayName ?? null,
             code: normalizedCode,
             address: createBranchDto.address.trim(),
             contactPhone: createBranchDto.contactPhone.trim(),

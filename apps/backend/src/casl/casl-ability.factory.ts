@@ -41,6 +41,10 @@ type AppSubjects =
   FeeInstallment: Prisma.FeeInstallmentDelegate;
   PaymentTransaction: Prisma.PaymentTransactionDelegate;
   Receipt: Prisma.ReceiptDelegate;
+  ReceiptSequence: Prisma.ReceiptSequenceDelegate;
+  BankAccount: Prisma.BankAccountDelegate;
+  BankAccountTransaction: Prisma.BankAccountTransactionDelegate;
+  FeePaymentSplit: Prisma.FeePaymentSplitDelegate;
   Room: Prisma.RoomDelegate;
   TimetableSession: Prisma.TimetableSessionDelegate;
   Notice: Prisma.NoticeDelegate;
@@ -120,8 +124,9 @@ export class CaslAbilityFactory {
             'attendance': 'AttendanceRecord',
             'exams': 'Exam',
             'grades': 'ExamResult',
-            'fees': ['FeeInvoice', 'FeeStructure', 'FeeInstallment', 'PaymentTransaction', 'Receipt'],
-            'payments': 'PaymentTransaction',
+            'fees': ['FeeInvoice', 'FeeStructure', 'FeeInstallment', 'PaymentTransaction', 'Receipt', 'FeePaymentSplit', 'ReceiptSequence'],
+            'payments': ['PaymentTransaction', 'Receipt', 'FeePaymentSplit'],
+            'bank_accounts': ['BankAccount', 'BankAccountTransaction'],
             'rooms': 'Room',
             'timetable': 'TimetableSession',
             'notices': 'Notice',
@@ -148,6 +153,9 @@ export class CaslAbilityFactory {
             const resource = res as Exclude<AppSubjects, 'all'>;
             if (resource === 'Branch') {
               can(action, resource, { id: user.branchId } as any);
+            } else if (resource === 'BankAccount' || resource === 'ReceiptSequence') {
+              can(action, resource, { branchId: user.branchId } as any);
+              can(action, resource, { branchId: null } as any);
             } else {
               can(action, resource, { branchId: user.branchId } as any);
             }
