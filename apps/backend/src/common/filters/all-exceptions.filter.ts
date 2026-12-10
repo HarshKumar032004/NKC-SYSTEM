@@ -276,13 +276,19 @@ export class AllExceptionsFilter implements ExceptionFilter {
     } else if (isRlsPermissionError(exception)) {
       status = HttpStatus.FORBIDDEN;
       errorName = HTTP_ERROR_NAMES[HttpStatus.FORBIDDEN];
-      message = 'You do not have permission to perform this action in this branch.';
       const errObj = exception as {
         code?: unknown;
         message?: unknown;
         meta?: { code?: unknown; message?: unknown; table?: unknown; constraint?: unknown };
       };
       const rawMsg = String(errObj?.meta?.message ?? errObj?.message ?? '42501');
+      if (/permanently retained and cannot be deleted/i.test(rawMsg)) {
+        message = /leads/i.test(rawMsg)
+          ? 'Leads are permanently retained and cannot be deleted.'
+          : 'Audit logs are immutable and permanently retained and cannot be deleted.';
+      } else {
+        message = 'You do not have permission to perform this action in this branch.';
+      }
       const extractedTable = rawMsg.match(/for (?:table|relation) "([^"]+)"/i)?.[1];
       this.logger.warn(
         `PostgreSQL permission/RLS violation blocked [${request.method ?? 'HTTP'} ${request.url}] code=${String(errObj?.meta?.code ?? errObj?.code ?? '42501')} table=${String(errObj?.meta?.table ?? extractedTable ?? 'unknown')} constraint=${String(errObj?.meta?.constraint ?? 'none')} message=${rawMsg}`,

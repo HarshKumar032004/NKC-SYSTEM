@@ -729,7 +729,12 @@ export class OperationsController {
     @Req() req: any,
     @Body() data: IssueInventoryDto,
   ) {
-    return this.inventoryService.issueInventory(branchId, req.user.id, id, data);
+    return this.inventoryService.issueInventory(branchId, req.user.id, id, data, {
+      actorName: req.user?.name || req.user?.email || null,
+      actorRole: req.user?.role || null,
+      ip: req.ip,
+      userAgent: req.headers?.['user-agent'],
+    });
   }
 
   @Post('inventory/:id/restock')

@@ -3,7 +3,13 @@ import { ConvertLeadDto, CreateLeadDto, UpdateLeadDto } from './dto/admissions.d
 import { LeadStatus, User, AuditAction } from '@prisma/client';
 import { LeadStateMachine } from './lead-state-machine';
 
-import { Inject, Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { Redis } from 'ioredis';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
@@ -272,6 +278,10 @@ export class AdmissionsService {
     });
   }
 
+  blockLeadDeletion(): never {
+    throw new ForbiddenException('Leads are permanently retained and cannot be deleted.');
+  }
+
   async convertLeadToStudent(leadId: string, dto: ConvertLeadDto, user: User, auditContext?: { ip?: string; userAgent?: string }, activeBranchId?: string) {
     const effectiveBranchId = activeBranchId || user.branchId;
     if (!effectiveBranchId) throw new BadRequestException('Branch ID is required');
@@ -358,6 +368,9 @@ export class AdmissionsService {
             data: {
               userId: user.id,
               branchId: effectiveBranchId,
+              studentId: student.id,
+              actorName: (user as any).name || user.email || null,
+              actorRole: (user as any).role || null,
               module: 'ADMISSIONS',
               action: AuditAction.CREATE,
               entity: 'Student',

@@ -9,49 +9,15 @@ export class PrivacyService {
   constructor(private readonly prisma: PrismaService) {}
 
   /**
-   * DPDP Right to Erasure / Data Retention Limit.
-   * Runs monthly to hard-delete or anonymize records that have been 
-   * soft-deleted for more than 3 years.
+   * DPDP Compliance / Data Retention Inspection.
+   * NOTE: Per non-negotiable institute policy, `leads` and `audit_logs` are
+   * permanently retained and MUST NEVER be purged or hard-deleted by any cron job.
    */
   @Cron('0 0 1 * *') // Run at midnight on the first day of every month
   async enforceDataRetentionPolicy() {
-    this.logger.log('Starting DPDP Data Retention Enforcement...');
-
-    const threeYearsAgo = new Date();
-    threeYearsAgo.setFullYear(threeYearsAgo.getFullYear() - 3);
-
-    try {
-      // 1. Delete old Lead data
-      const leadResult = await this.prisma.lead.deleteMany({
-        where: {
-          status: 'LOST',
-          updatedAt: {
-            lt: threeYearsAgo
-          }
-        }
-      });
-      this.logger.log(`Hard deleted ${leadResult.count} old leads.`);
-
-      // 2. Anonymize or Delete old Student data (if soft deletes were implemented)
-      // Since student model doesn't explicitly have deletedAt right now, 
-      // we'll assume we are targeting students who graduated > 3 years ago if we had a status field.
-      // Example implementation for generic anonymization:
-      /*
-      await this.prisma.student.updateMany({
-        where: { deletedAt: { lt: threeYearsAgo } },
-        data: {
-          firstName: 'Anonymized',
-          lastName: 'User',
-          dateOfBirth: null,
-          gender: null,
-          bloodGroup: null,
-        }
-      });
-      */
-
-    } catch (err) {
-      this.logger.error('Failed to enforce DPDP data retention policy.', err);
-    }
+    this.logger.log(
+      'Running monthly retention check (leads and audit_logs are permanently retained; 0 rows deleted).',
+    );
   }
 
   /**

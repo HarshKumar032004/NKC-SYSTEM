@@ -36,6 +36,7 @@ import {
   calculateFeePlan,
   resolveEffectiveInstallmentStatus,
 } from './fee-calculator.util';
+import { computeStudentCarryoverSummary } from './carryover-dues.util';
 
 @Injectable()
 export class FeesService {
@@ -228,12 +229,20 @@ export class FeesService {
     });
   }
 
-  async assignFeePlan(branchId: string, dto: AssignFeePlanDto) {
+  async assignFeePlan(
+    branchId: string,
+    dto: AssignFeePlanDto,
+    user?: User,
+    auditContext?: { ip?: string; userAgent?: string },
+  ) {
     const [student, feeStructure] = await Promise.all([
       this.prisma.student.findFirst({
         where: { id: dto.studentId, branchId, deletedAt: null },
         select: {
           id: true,
+          firstName: true,
+          lastName: true,
+          sessionId: true,
           isHosteler: true,
           discountPercent: true,
         },
@@ -259,6 +268,7 @@ export class FeesService {
       dto.installmentsCount ?? feeStructure.defaultInstallments ?? 1;
     const effectiveIntervalDays =
       dto.intervalDays ?? feeStructure.installmentIntervalDays ?? 30;
+    const resolvedSessionId = feeStructure.sessionId ?? student.sessionId ?? null;
 
     const tuitionBase =
       feeStructure.tuitionAmount > 0 ||
@@ -331,6 +341,7 @@ export class FeesService {
         data: plan.installments.map((item) => ({
           studentId: student.id,
           feeStructureId: feeStructure.id,
+          sessionId: resolvedSessionId,
           dueDate: item.dueDate,
           amountDue: item.amountDue,
           amountPaid: 0,
@@ -348,10 +359,41 @@ export class FeesService {
         })),
       });
 
-      return tx.feeInstallment.findMany({
+      const createdInstallments = await tx.feeInstallment.findMany({
         where: { studentId: student.id, feeStructureId: feeStructure.id },
         orderBy: { dueDate: 'asc' },
       });
+
+      if (user?.id && typeof (tx as any).auditLog?.create === 'function') {
+        await (tx as any).auditLog.create({
+          data: {
+            userId: user.id,
+            branchId,
+            studentId: student.id,
+            actorName: (user as any).name || user.email || null,
+            actorRole: (user as any).role || null,
+            module: 'FEES',
+            action: AuditAction.CREATE,
+            entity: 'FeeInstallment',
+            entityId: student.id,
+            summary: `Assigned fee plan "${feeStructure.name}" (${plan.installments.length} installments, ₹${(plan.netTotal / 100).toLocaleString('en-IN')})`,
+            newData: {
+              structureId: feeStructure.id,
+              structureName: feeStructure.name,
+              sessionId: resolvedSessionId,
+              installmentsCreated: plan.installments.length,
+              grossTotal: plan.grossTotal,
+              discountPercent: effectiveDiscount,
+              netTotal: plan.netTotal,
+              isHosteler: effectiveIsHosteler,
+            },
+            ipAddress: auditContext?.ip || null,
+            userAgent: auditContext?.userAgent || null,
+          },
+        });
+      }
+
+      return createdInstallments;
     });
 
     return {
@@ -361,59 +403,96 @@ export class FeesService {
     };
   }
 
-  async getFeeLedger(branchId: string, sessionId?: string) {
-    // Lean select: fetch only the fields required by the branch fee ledger
-    const students = await this.prisma.student.findMany({
-      where: {
-        branchId,
-        deletedAt: null,
-        ...(sessionId ? { sessionId } : {}),
-      },
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        enrollmentNumber: true,
-        phone: true,
-        isHosteler: true,
-        discountPercent: true,
-        session: { select: { id: true, name: true, isCurrent: true } },
-        enrollments: {
-          where: { status: 'ACTIVE', deletedAt: null },
-          take: 1,
-          select: {
-            id: true,
-            batchId: true,
-            sessionId: true,
-            batch: { select: { id: true, name: true } },
-          },
-        },
-        feeInstallments: {
-          select: {
-            id: true,
-            feeStructureId: true,
-            amountDue: true,
-            amountPaid: true,
-            dueDate: true,
-            status: true,
-            chargeType: true,
-            installmentNumber: true,
-            totalInstallments: true,
-            label: true,
-            baseAmount: true,
-            discountAmount: true,
-          },
-          orderBy: { dueDate: 'asc' },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 100,
+  private async resolveBranchSessions(branchId: string, sessionId?: string) {
+    const sessions = await this.prisma.academicSession.findMany({
+      where: { branchId },
+      select: { id: true, name: true, startDate: true, isCurrent: true },
+      orderBy: { startDate: 'desc' },
     });
+    const selectedSession = sessionId
+      ? sessions.find((s) => s.id === sessionId) ?? null
+      : null;
+    const currentSession = sessions.find((s) => s.isCurrent) ?? sessions[0] ?? null;
+    return {
+      referenceSession: selectedSession ?? currentSession,
+      selectedSession,
+      currentSession,
+    };
+  }
+
+  async getFeeLedger(branchId: string, sessionId?: string) {
+    const [{ referenceSession }, students] = await Promise.all([
+      this.resolveBranchSessions(branchId, sessionId),
+      this.prisma.student.findMany({
+        where: {
+          branchId,
+          deletedAt: null,
+          ...(sessionId
+            ? {
+                OR: [
+                  { sessionId },
+                  { enrollments: { some: { sessionId, deletedAt: null } } },
+                  { feeInstallments: { some: { sessionId } } },
+                ],
+              }
+            : {}),
+        },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          enrollmentNumber: true,
+          phone: true,
+          isHosteler: true,
+          discountPercent: true,
+          sessionId: true,
+          session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
+          enrollments: {
+            where: { status: 'ACTIVE', deletedAt: null },
+            take: 1,
+            select: {
+              id: true,
+              batchId: true,
+              sessionId: true,
+              batch: { select: { id: true, name: true } },
+            },
+          },
+          feeInstallments: {
+            select: {
+              id: true,
+              feeStructureId: true,
+              sessionId: true,
+              amountDue: true,
+              amountPaid: true,
+              dueDate: true,
+              status: true,
+              chargeType: true,
+              installmentNumber: true,
+              totalInstallments: true,
+              label: true,
+              baseAmount: true,
+              discountAmount: true,
+              session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
+              feeStructure: {
+                select: {
+                  id: true,
+                  name: true,
+                  sessionId: true,
+                  session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
+                },
+              },
+            },
+            orderBy: { dueDate: 'asc' },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
+    ]);
 
     const now = new Date();
-    return students.map((student) => ({
-      ...student,
-      feeInstallments: student.feeInstallments.map((inst) => ({
+    return students.map((student) => {
+      const shapedInstallments = student.feeInstallments.map((inst) => ({
         ...inst,
         status: resolveEffectiveInstallmentStatus(
           inst.status,
@@ -422,12 +501,119 @@ export class FeesService {
           inst.amountPaid,
           now,
         ),
-      })),
-    }));
+      }));
+      const carryover = computeStudentCarryoverSummary(
+        shapedInstallments,
+        referenceSession ?? student.session ?? null,
+        student.session ?? null,
+        now,
+      );
+      return {
+        ...student,
+        feeInstallments: shapedInstallments,
+        hasPreviousSessionDues: carryover.hasPreviousSessionDues,
+        previousSessionDueAmount: carryover.previousSessionDueAmount,
+        previousSessionDueBreakdown: carryover.previousSessionDueBreakdown,
+        currentSessionDueAmount: carryover.currentSessionDueAmount,
+        totalCombinedDueAmount: carryover.totalCombinedDueAmount,
+      };
+    });
+  }
+
+  async getDefaulters(branchId: string, sessionId?: string) {
+    const [{ referenceSession }, students] = await Promise.all([
+      this.resolveBranchSessions(branchId, sessionId),
+      this.prisma.student.findMany({
+        where: {
+          branchId,
+          deletedAt: null,
+          feeInstallments: {
+            some: {
+              status: { in: ['PENDING', 'PARTIALLY_PAID', 'OVERDUE'] },
+            },
+          },
+        },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          enrollmentNumber: true,
+          phone: true,
+          status: true,
+          isHosteler: true,
+          sessionId: true,
+          session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
+          enrollments: {
+            where: { status: 'ACTIVE', deletedAt: null },
+            take: 1,
+            select: {
+              id: true,
+              batchId: true,
+              sessionId: true,
+              batch: { select: { id: true, name: true } },
+            },
+          },
+          feeInstallments: {
+            select: {
+              id: true,
+              feeStructureId: true,
+              sessionId: true,
+              amountDue: true,
+              amountPaid: true,
+              dueDate: true,
+              status: true,
+              chargeType: true,
+              label: true,
+              session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
+              feeStructure: {
+                select: {
+                  id: true,
+                  name: true,
+                  sessionId: true,
+                  session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
+                },
+              },
+            },
+            orderBy: { dueDate: 'asc' },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 250,
+      }),
+    ]);
+
+    const now = new Date();
+    return students
+      .map((student) => {
+        const shapedInstallments = student.feeInstallments.map((inst) => ({
+          ...inst,
+          status: resolveEffectiveInstallmentStatus(
+            inst.status,
+            inst.dueDate,
+            inst.amountDue,
+            inst.amountPaid,
+            now,
+          ),
+        }));
+        const carryover = computeStudentCarryoverSummary(
+          shapedInstallments,
+          referenceSession ?? student.session ?? null,
+          student.session ?? null,
+          now,
+        );
+        return {
+          ...student,
+          feeInstallments: shapedInstallments,
+          ...carryover,
+          isCarryoverDefaulter: carryover.hasPreviousSessionDues,
+        };
+      })
+      .filter((entry) => entry.hasOverdue || entry.hasPreviousSessionDues)
+      .sort((a, b) => b.totalCombinedDueAmount - a.totalCombinedDueAmount);
   }
 
   async getStudentLedger(studentId: string, branchId: string) {
-    const [student, rawInstallments, paymentTransactions] = await Promise.all([
+    const [student, rawInstallments, paymentTransactions, branchSessions] = await Promise.all([
       this.prisma.student.findFirst({
         where: { id: studentId, branchId, deletedAt: null },
         select: {
@@ -443,7 +629,7 @@ export class FeesService {
           paymentType: true,
           branchId: true,
           sessionId: true,
-          session: { select: { id: true, name: true, isCurrent: true } },
+          session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
           enrollments: {
             where: { status: 'ACTIVE', deletedAt: null },
             take: 1,
@@ -466,6 +652,7 @@ export class FeesService {
           id: true,
           studentId: true,
           feeStructureId: true,
+          sessionId: true,
           dueDate: true,
           amountDue: true,
           amountPaid: true,
@@ -482,16 +669,23 @@ export class FeesService {
           discountAmount: true,
           createdAt: true,
           updatedAt: true,
+          session: {
+            select: { id: true, name: true, startDate: true, isCurrent: true },
+          },
           feeStructure: {
             select: {
               id: true,
               name: true,
+              sessionId: true,
               totalAmount: true,
               tuitionAmount: true,
               hostelAmount: true,
               messAmount: true,
               otherAmount: true,
               defaultInstallments: true,
+              session: {
+                select: { id: true, name: true, startDate: true, isCurrent: true },
+              },
             },
           },
           inventoryIssuance: {
@@ -532,6 +726,12 @@ export class FeesService {
         },
         orderBy: { createdAt: 'desc' },
       }),
+      typeof (this.prisma as any).academicSession?.findFirst === 'function'
+        ? this.prisma.academicSession.findFirst({
+            where: { branchId, isCurrent: true },
+            select: { id: true, name: true, startDate: true, isCurrent: true },
+          })
+        : Promise.resolve(null),
     ]);
 
     if (!student) throw new NotFoundException('Student not found');
@@ -548,8 +748,18 @@ export class FeesService {
       ),
     }));
 
+    const carryover = computeStudentCarryoverSummary(
+      feeInstallments,
+      branchSessions ?? student.session ?? null,
+      student.session ?? null,
+      now,
+    );
+
     const summary = feeInstallments.reduce(
       (acc, inst) => {
+        if (inst.status === ('WAIVED' as InstallmentStatus)) {
+          return acc;
+        }
         const gross = inst.baseAmount > 0 ? inst.baseAmount : inst.amountDue;
         acc.grossTotal += gross;
         acc.discountTotal += inst.discountAmount;
@@ -560,6 +770,9 @@ export class FeesService {
         acc.messTotal += inst.messComponent;
         if (inst.chargeType === FeeChargeType.INVENTORY_ITEM) {
           acc.inventoryChargesTotal += inst.amountDue;
+        }
+        if (inst.chargeType === ('FINE' as FeeChargeType)) {
+          acc.finesTotal += inst.amountDue;
         }
         if (inst.status === InstallmentStatus.OVERDUE) {
           acc.overdueCount += 1;
@@ -576,7 +789,13 @@ export class FeesService {
         hostelTotal: 0,
         messTotal: 0,
         inventoryChargesTotal: 0,
+        finesTotal: 0,
         overdueCount: 0,
+        hasPreviousSessionDues: carryover.hasPreviousSessionDues,
+        previousSessionDueAmount: carryover.previousSessionDueAmount,
+        previousSessionDueBreakdown: carryover.previousSessionDueBreakdown,
+        currentSessionDueAmount: carryover.currentSessionDueAmount,
+        totalCombinedDueAmount: carryover.totalCombinedDueAmount,
       },
     );
     summary.balanceDue = Math.max(0, summary.netTotal - summary.totalPaid);
@@ -584,6 +803,11 @@ export class FeesService {
     return {
       ...student,
       summary,
+      hasPreviousSessionDues: carryover.hasPreviousSessionDues,
+      previousSessionDueAmount: carryover.previousSessionDueAmount,
+      previousSessionDueBreakdown: carryover.previousSessionDueBreakdown,
+      currentSessionDueAmount: carryover.currentSessionDueAmount,
+      totalCombinedDueAmount: carryover.totalCombinedDueAmount,
       feeInstallments,
       paymentTransactions,
     };
@@ -620,6 +844,10 @@ export class FeesService {
           });
 
           if (!installment) throw new NotFoundException('Fee Installment not found');
+
+          if (installment.status === ('WAIVED' as InstallmentStatus)) {
+            throw new BadRequestException('This installment has been waived and cannot be collected.');
+          }
 
           // 2. Validate Amount (allow partial or full payments up to remaining due)
           const remainingDue = installment.amountDue - installment.amountPaid;
@@ -691,7 +919,22 @@ export class FeesService {
           const branchCode = effectiveBranchId.substring(0, 4).toUpperCase();
           const receiptNumber = `REC/${branchCode}/${currentYear}/${seq}`;
 
-          // 6 & 7. Create Receipt DB entry and Audit Log concurrently
+          // 6 & 7. Create Receipt DB entry, sync linked Fine record (if any), and write Student-linked Audit Log concurrently
+          const nextRemainingDue = Math.max(0, installment.amountDue - newPaidAmount);
+          const syncFinePromise =
+            newStatus === InstallmentStatus.PAID &&
+            typeof (tx as any).studentFineComplaint?.updateMany === 'function'
+              ? (tx as any).studentFineComplaint.updateMany({
+                  where: { feeInstallmentId: installmentId },
+                  data: {
+                    status: 'PAID',
+                    resolvedById: user.id,
+                    resolvedAt: new Date(),
+                    resolutionRemarks: `Paid via receipt ${receiptNumber}`,
+                  },
+                })
+              : Promise.resolve();
+
           const [receipt] = await Promise.all([
             tx.receipt.create({
               data: {
@@ -699,17 +942,46 @@ export class FeesService {
                 receiptNumber,
               },
             }),
+            syncFinePromise,
             tx.auditLog.create({
               data: {
                 userId: user.id,
                 branchId: effectiveBranchId,
+                studentId,
                 actorName: (user as any).name || user.email || null,
+                actorRole: (user as any).role || null,
                 module: 'FEES',
                 action: AuditAction.PAYMENT,
                 entity: 'PaymentTransaction',
                 entityId: transaction.id,
-                summary: `Collected ₹${(amount / 100).toLocaleString('en-IN')} fee payment (${receiptNumber})`,
-                newData: JSON.stringify({ amount, receiptNumber, branchId: effectiveBranchId, method }),
+                summary: `Collected ₹${(amount / 100).toLocaleString('en-IN')} (${receiptNumber}) for ${installment.label || 'Fee Installment'} — Remaining ₹${(nextRemainingDue / 100).toLocaleString('en-IN')}`,
+                oldData: {
+                  amountPaid: installment.amountPaid,
+                  status: installment.status,
+                  remainingDue,
+                },
+                newData: {
+                  collectedAmount: amount,
+                  totalRequiredAmount: installment.amountDue,
+                  previouslyPaid: installment.amountPaid,
+                  newTotalPaid: newPaidAmount,
+                  remainingDue: nextRemainingDue,
+                  status: newStatus,
+                  installmentId: installment.id,
+                  installmentLabel: installment.label || 'Fee Installment',
+                  chargeType: installment.chargeType,
+                  receiptNumber,
+                  branchId: effectiveBranchId,
+                  paymentMethod: method,
+                  referenceNumber,
+                },
+                metadata: {
+                  collectedAmount: amount,
+                  requiredAmount: installment.amountDue,
+                  remainingDue: nextRemainingDue,
+                  paymentMethod: method,
+                  receiptNumber,
+                },
                 ipAddress: auditContext?.ip || null,
                 userAgent: auditContext?.userAgent || null,
               },

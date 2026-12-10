@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Controller,
+  Delete,
   Get,
   Query,
   Req,
@@ -29,6 +30,8 @@ export class AuditController {
     module?: string,
     action?: string,
     actorId?: string,
+    studentId?: string,
+    entity?: string,
     fromDate?: string,
     toDate?: string,
     search?: string,
@@ -42,6 +45,10 @@ export class AuditController {
     const cleanActorId = actorId?.trim();
     if (cleanActorId && !UUID_REGEX.test(cleanActorId)) {
       throw new BadRequestException('Invalid actorId filter; expected UUID');
+    }
+    const cleanStudentId = studentId?.trim();
+    if (cleanStudentId && !UUID_REGEX.test(cleanStudentId)) {
+      throw new BadRequestException('Invalid studentId filter; expected UUID');
     }
 
     let parsedAction: AuditAction | undefined;
@@ -58,6 +65,8 @@ export class AuditController {
       module: module?.trim() || undefined,
       action: parsedAction,
       actorId: cleanActorId || undefined,
+      studentId: cleanStudentId || undefined,
+      entity: entity?.trim() && entity.trim() !== 'ALL' ? entity.trim() : undefined,
       fromDate: fromDate?.trim() || undefined,
       toDate: toDate?.trim() || undefined,
       search: search?.trim() || undefined,
@@ -74,6 +83,8 @@ export class AuditController {
     @Query('module') module?: string,
     @Query('action') action?: string,
     @Query('actorId') actorId?: string,
+    @Query('studentId') studentId?: string,
+    @Query('entity') entity?: string,
     @Query('fromDate') fromDate?: string,
     @Query('toDate') toDate?: string,
     @Query('search') search?: string,
@@ -85,6 +96,8 @@ export class AuditController {
       module,
       action,
       actorId,
+      studentId,
+      entity,
       fromDate,
       toDate,
       search,
@@ -106,6 +119,8 @@ export class AuditController {
     @Query('module') module?: string,
     @Query('action') action?: string,
     @Query('actorId') actorId?: string,
+    @Query('studentId') studentId?: string,
+    @Query('entity') entity?: string,
     @Query('fromDate') fromDate?: string,
     @Query('toDate') toDate?: string,
     @Query('search') search?: string,
@@ -115,6 +130,8 @@ export class AuditController {
       module,
       action,
       actorId,
+      studentId,
+      entity,
       fromDate,
       toDate,
       search,
@@ -123,5 +140,15 @@ export class AuditController {
     res.header('Content-Type', 'text/csv; charset=utf-8');
     res.header('Content-Disposition', 'attachment; filename="nkc-audit-logs.csv"');
     res.send(csv);
+  }
+
+  @Delete()
+  blockCollectionDelete() {
+    return this.auditService.blockDeletion();
+  }
+
+  @Delete(':id')
+  blockItemDelete() {
+    return this.auditService.blockDeletion();
   }
 }

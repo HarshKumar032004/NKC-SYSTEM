@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
+  AuditAction,
   FeeChargeType,
   InstallmentStatus,
   InventoryCategory,
@@ -233,7 +234,13 @@ export class InventoryService {
     issuerId: string,
     itemId: string,
     dto: IssueInventoryDto,
-    options?: { skipIssuableFlagCheck?: boolean },
+    options?: {
+      skipIssuableFlagCheck?: boolean;
+      actorName?: string | null;
+      actorRole?: string | null;
+      ip?: string | null;
+      userAgent?: string | null;
+    },
   ) {
     if (!Number.isInteger(dto.quantity) || dto.quantity <= 0) {
       throw new BadRequestException('Quantity must be a positive whole number greater than zero.');
@@ -385,6 +392,7 @@ export class InventoryService {
           data: {
             studentId: student.id,
             feeStructureId: sysStructure.id,
+            sessionId: resolvedSessionId,
             dueDate,
             amountDue: totalAmount,
             amountPaid: 0,
@@ -435,6 +443,51 @@ export class InventoryService {
           },
         },
       });
+
+      if (typeof (tx as any).auditLog?.create === 'function') {
+        const studentDisplay = issuance.student
+          ? `${issuance.student.firstName} ${issuance.student.lastName}`.trim()
+          : null;
+        await (tx as any).auditLog.create({
+          data: {
+            userId: issuerId,
+            branchId,
+            studentId: student?.id ?? null,
+            actorName: options?.actorName ?? issuance.issuedBy?.name ?? issuance.issuedBy?.email ?? null,
+            actorRole: options?.actorRole ?? null,
+            module: 'INVENTORY',
+            action: AuditAction.ISSUE,
+            entity: 'InventoryIssuance',
+            entityId: issuance.id,
+            summary:
+              dto.issueType === InventoryIssueType.STUDENT_ISSUE && studentDisplay
+                ? `Issued ${dto.quantity} ${item.unit} of "${item.name}" to ${studentDisplay}${
+                    isPaid && totalAmount > 0
+                      ? ` (Billed ₹${(totalAmount / 100).toLocaleString('en-IN')})`
+                      : ' (Free Issue)'
+                  }`
+                : `Inventory ${dto.issueType.toLowerCase()} for "${item.name}" (Qty: ${dto.quantity})`,
+            newData: {
+              issuanceId: issuance.id,
+              itemId: item.id,
+              itemName: item.name,
+              sku: item.sku,
+              issueType: dto.issueType,
+              quantity: dto.quantity,
+              unit: item.unit,
+              studentId: student?.id ?? null,
+              studentName: studentDisplay,
+              isPaid,
+              unitPrice,
+              totalAmount,
+              feeInstallmentId: createdInstallment?.id ?? null,
+              note: effectiveNote ?? null,
+            },
+            ipAddress: options?.ip ?? null,
+            userAgent: options?.userAgent ?? null,
+          },
+        });
+      }
 
       if (updatedItem) {
         this.checkLowStock(updatedItem).catch((err) =>

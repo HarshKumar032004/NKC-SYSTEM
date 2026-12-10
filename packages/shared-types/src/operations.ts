@@ -84,6 +84,7 @@ export const FEE_CHARGE_TYPES = [
   'HOSTEL_MESS',
   'COMBINED_INSTALLMENT',
   'INVENTORY_ITEM',
+  'FINE',
   'OTHER',
 ] as const;
 
@@ -94,5 +95,6 @@ export const FEE_CHARGE_TYPE_LABELS: Record<FeeChargeType, string> = {
   HOSTEL_MESS: 'Hostel & Mess',
   COMBINED_INSTALLMENT: 'Combined Installment',
   INVENTORY_ITEM: 'Inventory Charge',
+  FINE: 'Fine / Penalty',
   OTHER: 'Other Charge',
 };

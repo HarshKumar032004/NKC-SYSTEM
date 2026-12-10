@@ -1,7 +1,9 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, Query, UseGuards, Req, BadRequestException, ParseUUIDPipe } from '@nestjs/common';
+import { Controller, Get, Post, Body, Patch, Param, Query, UseGuards, Req, Res, ParseUUIDPipe } from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
 import { ActiveBranch } from '../../common/decorators/active-branch.decorator';
 import { AllowGlobalBranchAccess } from '../../common/decorators/allow-global-branch-access.decorator';
 import { StudentsService } from './students.service';
+import { StudentsRecordsService } from './students-records.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PoliciesGuard } from '../../casl/policies.guard';
 import { CheckPolicies } from '../../casl/check-policies.decorator';
@@ -26,10 +28,21 @@ import {
   UploadIntentDto,
 } from './dto/students.dto';
 
+import {
+  CreateFineComplaintDto,
+  HostelCheckInDto,
+  HostelLeaveDto,
+  UpdateFineComplaintDto,
+  UpdateHostelStayDto,
+} from './dto/student-records.dto';
+
 @Controller('students')
 @UseGuards(JwtAuthGuard, PoliciesGuard)
 export class StudentsController {
-  constructor(private readonly studentsService: StudentsService) {}
+  constructor(
+    private readonly studentsService: StudentsService,
+    private readonly studentRecordsService: StudentsRecordsService,
+  ) {}
 
   @Post()
   @CheckPolicies((ability) => ability.can(Action.Create, 'Student'))
@@ -141,6 +154,165 @@ export class StudentsController {
     @ActiveBranch() branchId: string
   ) {
     return this.studentsService.generatePresignedDownloadUrl(id, documentId, branchId);
+  }
+
+  // --- Hostel History Tracking (#3) --- //
+
+  @Get(':id/hostel-history')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
+  getHostelHistory(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @ActiveBranch() branchId: string,
+  ) {
+    return this.studentRecordsService.getHostelHistory(id, branchId);
+  }
+
+  @Post(':id/hostel-history/check-in')
+  @CheckPolicies((ability) => ability.can(Action.Update, 'Student'))
+  recordHostelCheckIn(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: HostelCheckInDto,
+    @Req() req: any,
+    @ActiveBranch() branchId: string,
+  ) {
+    const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
+    return this.studentRecordsService.recordHostelCheckIn(id, branchId, body, req.user, auditContext);
+  }
+
+  @Patch(':id/hostel-history/:stayId/leave')
+  @CheckPolicies((ability) => ability.can(Action.Update, 'Student'))
+  markHostelLeave(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('stayId', new ParseUUIDPipe()) stayId: string,
+    @Body() body: HostelLeaveDto,
+    @Req() req: any,
+    @ActiveBranch() branchId: string,
+  ) {
+    const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
+    return this.studentRecordsService.markHostelLeave(id, stayId, branchId, body, req.user, auditContext);
+  }
+
+  @Patch(':id/hostel-history/:stayId')
+  @CheckPolicies((ability) => ability.can(Action.Update, 'Student'))
+  updateHostelStay(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('stayId', new ParseUUIDPipe()) stayId: string,
+    @Body() body: UpdateHostelStayDto,
+    @Req() req: any,
+    @ActiveBranch() branchId: string,
+  ) {
+    const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
+    return this.studentRecordsService.updateHostelStay(id, stayId, branchId, body, req.user, auditContext);
+  }
+
+  // --- Fines & Complaints (#10) --- //
+
+  @Get(':id/fines-complaints')
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'Student') || ability.can(Action.Read, 'FeeInstallment'),
+  )
+  getFinesComplaints(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @ActiveBranch() branchId: string,
+  ) {
+    return this.studentRecordsService.getFinesComplaints(id, branchId);
+  }
+
+  @Post(':id/fines-complaints')
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Update, 'Student') || ability.can(Action.Update, 'FeeInstallment'),
+  )
+  createFineComplaint(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: CreateFineComplaintDto,
+    @Req() req: any,
+    @ActiveBranch() branchId: string,
+  ) {
+    const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
+    return this.studentRecordsService.createFineComplaint(id, branchId, body, req.user, auditContext);
+  }
+
+  @Patch(':id/fines-complaints/:recordId')
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Update, 'Student') || ability.can(Action.Update, 'FeeInstallment'),
+  )
+  updateFineComplaint(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('recordId', new ParseUUIDPipe()) recordId: string,
+    @Body() body: UpdateFineComplaintDto,
+    @Req() req: any,
+    @ActiveBranch() branchId: string,
+  ) {
+    const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
+    return this.studentRecordsService.updateFineComplaint(
+      id,
+      recordId,
+      branchId,
+      body,
+      req.user,
+      auditContext,
+    );
+  }
+
+  // --- No-Dues Eligibility & Certificate PDF (#4) --- //
+
+  @Get(':id/no-dues-eligibility')
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'Student') || ability.can(Action.Read, 'FeeInstallment'),
+  )
+  getNoDuesEligibility(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @ActiveBranch() branchId: string,
+  ) {
+    return this.studentRecordsService.getNoDuesEligibility(id, branchId);
+  }
+
+  @Get(':id/no-dues-certificate')
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'Student') || ability.can(Action.Read, 'FeeInstallment'),
+  )
+  async downloadNoDuesCertificate(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() req: any,
+    @Res() res: FastifyReply,
+    @ActiveBranch() branchId: string,
+  ) {
+    const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
+    const { buffer, filename } = await this.studentRecordsService.generateNoDuesCertificatePdf(
+      id,
+      branchId,
+      req.user,
+      auditContext,
+    );
+    res.header('Content-Type', 'application/pdf');
+    res.header('Content-Disposition', `attachment; filename="${filename}"`);
+    res.header('Content-Length', buffer.length.toString());
+    res.send(buffer);
+  }
+
+  // --- Permanent Student Audit Log (#16) --- //
+
+  @Get(':id/audit-logs')
+  @CheckPolicies(
+    (ability) => ability.can(Action.Read, 'Student') || ability.can(Action.Read, 'AuditLog'),
+  )
+  getStudentAuditLogs(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @ActiveBranch() branchId: string,
+    @Query('action') action?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.studentRecordsService.getStudentAuditLogs(id, branchId, {
+      action: action?.trim() || undefined,
+      page: page ? Number.parseInt(page, 10) || 1 : 1,
+      limit: limit ? Number.parseInt(limit, 10) || 25 : 25,
+    });
   }
 
   // --- Enrollments (for attendance & allocation) --- //

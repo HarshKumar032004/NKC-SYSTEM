@@ -18,6 +18,8 @@ import {
   setCachedPresignedUrl,
 } from '../../common/cache/hot-lookup-cache';
 import { calculateFeePlan, resolveEffectiveInstallmentStatus } from '../fees/fee-calculator.util';
+import { computeStudentCarryoverSummary } from '../fees/carryover-dues.util';
+import { buildAuditFieldChanges } from '../audit/audit.sanitizer';
 import * as crypto from 'crypto';
 import {
   ALLOWED_UPLOAD_MIMES,
@@ -104,13 +106,17 @@ export class StudentsService {
 
   private async logAudit(
     tx: any,
-    userId: string,
+    user: User | string,
     action: AuditAction,
     entityId: string,
     oldData: any,
     newData: any,
     auditContext?: { ip?: string; userAgent?: string; branchId?: string },
   ) {
+    const userId = typeof user === 'string' ? user : user.id;
+    const actorName =
+      typeof user === 'string' ? null : (user as any).name || user.email || null;
+    const actorRole = typeof user === 'string' ? null : (user as any).role || null;
     const resolvedBranchId =
       auditContext?.branchId || newData?.branchId || oldData?.branchId || null;
     const studentName =
@@ -126,10 +132,57 @@ export class StudentsService {
             ? `Updated student lifecycle status to ${newData.newStatus}`
             : `Updated student profile ${studentName || entityId}`;
 
+    const changes =
+      action === AuditAction.UPDATE &&
+      newData?.operation !== 'TRANSFER_BATCH' &&
+      newData?.operation !== 'STATUS_UPDATE'
+        ? buildAuditFieldChanges(oldData, newData, [
+            { key: 'firstName', label: 'First Name' },
+            { key: 'lastName', label: 'Last Name' },
+            { key: 'phone', label: 'Phone Number' },
+            { key: 'email', label: 'Email' },
+            { key: 'gender', label: 'Gender' },
+            { key: 'dob', label: 'Date of Birth' },
+            { key: 'address', label: 'Address' },
+            { key: 'city', label: 'City' },
+            { key: 'state', label: 'State' },
+            { key: 'pincode', label: 'Pincode' },
+            { key: 'isHosteler', label: 'Hosteler' },
+            { key: 'paymentType', label: 'Payment Type' },
+            { key: 'discountPercent', label: 'Discount %' },
+            { key: 'sessionId', label: 'Academic Session' },
+            { key: 'status', label: 'Status' },
+          ])
+        : newData?.operation === 'STATUS_UPDATE'
+          ? [
+              {
+                field: 'status',
+                label: 'Student Status',
+                before: oldData?.previousStatus ?? null,
+                after: newData?.newStatus ?? null,
+              },
+            ]
+          : newData?.operation === 'TRANSFER_BATCH'
+            ? [
+                {
+                  field: 'batchId',
+                  label: 'Batch Transfer',
+                  before: oldData?.previousBatchId ?? null,
+                  after: newData?.targetBatchId ?? null,
+                },
+              ]
+            : [];
+
+    const isUuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entityId);
+
     await tx.auditLog.create({
       data: {
         userId,
         branchId: resolvedBranchId,
+        ...(isUuid ? { studentId: entityId } : {}),
+        ...(actorName ? { actorName } : {}),
+        ...(actorRole ? { actorRole } : {}),
         module: 'STUDENTS',
         action,
         entity: 'Student',
@@ -137,6 +190,7 @@ export class StudentsService {
         summary,
         oldData: oldData ? JSON.stringify(oldData) : null,
         newData: newData ? JSON.stringify(newData) : null,
+        ...(changes.length > 0 ? { metadata: { changes } } : {}),
         ipAddress: auditContext?.ip || null,
         userAgent: auditContext?.userAgent || null,
       },
@@ -290,6 +344,7 @@ export class StudentsService {
               installmentsToCreate.push({
                 studentId: student.id,
                 feeStructureId: struct.id,
+                sessionId: (struct as any).sessionId ?? dto.sessionId ?? null,
                 dueDate: item.dueDate,
                 amountDue: item.amountDue,
                 amountPaid: 0,
@@ -319,6 +374,7 @@ export class StudentsService {
               installmentsToCreate.push({
                 studentId: student.id,
                 feeStructureId: struct.id,
+                sessionId: (struct as any).sessionId ?? dto.sessionId ?? null,
                 amountDue: halfFee,
                 dueDate: addMonthsClamped(now, 1),
                 chargeType: 'TUITION_INSTALLMENT',
@@ -333,6 +389,7 @@ export class StudentsService {
               installmentsToCreate.push({
                 studentId: student.id,
                 feeStructureId: struct.id,
+                sessionId: (struct as any).sessionId ?? dto.sessionId ?? null,
                 amountDue: discountedAmount - halfFee,
                 dueDate: addMonthsClamped(now, 4),
                 chargeType: 'TUITION_INSTALLMENT',
@@ -351,6 +408,7 @@ export class StudentsService {
               installmentsToCreate.push({
                 studentId: student.id,
                 feeStructureId: struct.id,
+                sessionId: (struct as any).sessionId ?? dto.sessionId ?? null,
                 amountDue: discountedAmount,
                 dueDate: lumpDueDate, // 15 days from now
                 chargeType: 'TUITION_INSTALLMENT',
@@ -390,8 +448,22 @@ export class StudentsService {
         });
       }
 
+      if (dto.isHosteler && typeof (tx as any).studentHostelStay?.create === 'function') {
+        await (tx as any).studentHostelStay.create({
+          data: {
+            branchId: activeBranchId,
+            studentId: student.id,
+            sessionId: dto.sessionId ?? null,
+            checkInDate: dto.admissionDate ?? new Date(),
+            status: 'ACTIVE_HOSTELER',
+            remarks: 'Checked in at admission',
+            recordedById: user.id,
+          },
+        });
+      }
+
       const [, signedPhotoUrl] = await Promise.all([
-        this.logAudit(tx, user.id, 'CREATE', student.id, null, student, auditContext),
+        this.logAudit(tx, user, 'CREATE', student.id, null, student, auditContext),
         this.signPhotoUrl(student.photoUrl),
       ]);
       student.photoUrl = signedPhotoUrl;
@@ -454,55 +526,121 @@ export class StudentsService {
     }
 
     const takeLimit = query.take ? Number(query.take) : 100;
+    const sessionDelegate = (this.prisma as any).academicSession;
+    const installmentDelegate = (this.prisma as any).feeInstallment;
 
-    const students = await this.prisma.student.findMany({
-      where,
-      take: takeLimit + 1, // Fetch one extra to determine if there are more
-      ...(query.cursor ? { skip: 1, cursor: { id: query.cursor } } : {}),
-      orderBy: [
-        { createdAt: 'desc' },
-        { id: 'asc' }
-      ],
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        email: true,
-        enrollmentNumber: true,
-        phone: true,
-        gender: true,
-        bloodGroup: true,
-        category: true,
-        nationality: true,
-        address: true,
-        city: true,
-        state: true,
-        pincode: true,
-        status: true,
-        courseId: true,
-        sessionId: true,
-        createdAt: true,
-        course: { select: { id: true, name: true, code: true } },
-        session: { select: { id: true, name: true, isCurrent: true } },
-        guardians: {
-          where: { isPrimary: true },
-          take: 1,
-          select: { name: true, phone: true, relationship: true },
-        },
-        enrollments: {
-          select: {
-            id: true,
-            status: true,
-            sessionId: true,
-            batch: { select: { id: true, name: true } },
+    const [students, branchCurrentSession] = await Promise.all([
+      this.prisma.student.findMany({
+        where,
+        take: takeLimit + 1, // Fetch one extra to determine if there are more
+        ...(query.cursor ? { skip: 1, cursor: { id: query.cursor } } : {}),
+        orderBy: [
+          { createdAt: 'desc' },
+          { id: 'asc' }
+        ],
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          email: true,
+          enrollmentNumber: true,
+          phone: true,
+          gender: true,
+          bloodGroup: true,
+          category: true,
+          nationality: true,
+          address: true,
+          city: true,
+          state: true,
+          pincode: true,
+          status: true,
+          isHosteler: true,
+          courseId: true,
+          sessionId: true,
+          createdAt: true,
+          course: { select: { id: true, name: true, code: true } },
+          session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
+          guardians: {
+            where: { isPrimary: true },
+            take: 1,
+            select: { name: true, phone: true, relationship: true },
+          },
+          enrollments: {
+            select: {
+              id: true,
+              status: true,
+              sessionId: true,
+              batch: { select: { id: true, name: true } },
+            },
           },
         },
-      },
-    });
+      }),
+      sessionDelegate?.findFirst
+        ? sessionDelegate
+            .findFirst({
+              where: { branchId: activeBranchId, isCurrent: true },
+              select: { id: true, name: true, startDate: true, isCurrent: true },
+            })
+            .catch(() => null)
+        : Promise.resolve(null),
+    ]);
 
     const hasMore = students.length > takeLimit;
-    const data = hasMore ? students.slice(0, -1) : students;
-    const nextCursor = hasMore ? data[data.length - 1].id : null;
+    const pageRows = hasMore ? students.slice(0, -1) : students;
+    const nextCursor = hasMore ? pageRows[pageRows.length - 1].id : null;
+
+    let installmentsByStudent = new Map<string, any[]>();
+    if (pageRows.length > 0 && installmentDelegate?.findMany) {
+      const studentIds = pageRows.map((s) => s.id);
+      const rawInstallments = await installmentDelegate.findMany({
+        where: {
+          studentId: { in: studentIds },
+          status: { in: ['PENDING', 'PARTIALLY_PAID', 'OVERDUE'] },
+        },
+        select: {
+          id: true,
+          studentId: true,
+          amountDue: true,
+          amountPaid: true,
+          dueDate: true,
+          status: true,
+          chargeType: true,
+          sessionId: true,
+          session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
+          feeStructure: {
+            select: {
+              id: true,
+              name: true,
+              sessionId: true,
+              session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
+            },
+          },
+        },
+      });
+      installmentsByStudent = new Map<string, any[]>();
+      for (const inst of rawInstallments) {
+        const list = installmentsByStudent.get(inst.studentId) ?? [];
+        list.push(inst);
+        installmentsByStudent.set(inst.studentId, list);
+      }
+    }
+
+    const now = new Date();
+    const data = pageRows.map((student) => {
+      const carryover = computeStudentCarryoverSummary(
+        installmentsByStudent.get(student.id) ?? [],
+        branchCurrentSession ?? (student as any).session ?? null,
+        (student as any).session ?? null,
+        now,
+      );
+      return {
+        ...student,
+        hasPreviousSessionDues: carryover.hasPreviousSessionDues,
+        previousSessionDueAmount: carryover.previousSessionDueAmount,
+        previousSessionDueBreakdown: carryover.previousSessionDueBreakdown,
+        totalCombinedDueAmount: carryover.totalCombinedDueAmount,
+      };
+    });
 
     return {
       data,
@@ -516,7 +654,21 @@ export class StudentsService {
   async findOne(id: string, activeBranchId: string) {
     const gradeScaleDelegate = (this.prisma as any).gradeScale;
     const issuanceDelegate = (this.prisma as any).inventoryIssuance;
-    const [student, audits, gradeScales, rawIssuances] = await Promise.all([
+    const installmentDelegate = (this.prisma as any).feeInstallment;
+    const sessionDelegate = (this.prisma as any).academicSession;
+    const hostelStayDelegate = (this.prisma as any).studentHostelStay;
+    const fineComplaintDelegate = (this.prisma as any).studentFineComplaint;
+
+    const [
+      student,
+      audits,
+      gradeScales,
+      rawIssuances,
+      rawInstallments,
+      branchCurrentSession,
+      hostelStays,
+      finesComplaints,
+    ] = await Promise.all([
       this.prisma.student.findFirst({
         where: { id, branchId: activeBranchId, deletedAt: null },
         include: {
@@ -599,14 +751,27 @@ export class StudentsService {
         },
       }),
       this.prisma.auditLog.findMany({
-        where: { entity: 'Student', entityId: id },
+        where: {
+          branchId: activeBranchId,
+          OR: [{ studentId: id }, { entity: 'Student', entityId: id }],
+        },
         orderBy: { createdAt: 'desc' },
-        take: 20,
+        take: 30,
         select: {
           id: true,
+          module: true,
           action: true,
+          entity: true,
+          entityId: true,
+          studentId: true,
+          actorName: true,
+          actorRole: true,
+          summary: true,
+          oldData: true,
+          newData: true,
+          metadata: true,
           createdAt: true,
-          user: { select: { email: true } },
+          user: { select: { id: true, name: true, email: true, role: { select: { name: true } } } },
         },
       }),
       gradeScaleDelegate?.findMany
@@ -624,6 +789,62 @@ export class StudentsService {
               },
             },
             orderBy: { issuedAt: 'desc' },
+          })
+        : Promise.resolve([]),
+      installmentDelegate?.findMany
+        ? installmentDelegate.findMany({
+            where: { studentId: id, student: { branchId: activeBranchId, deletedAt: null } },
+            select: {
+              id: true,
+              amountDue: true,
+              amountPaid: true,
+              dueDate: true,
+              status: true,
+              chargeType: true,
+              sessionId: true,
+              session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
+              feeStructure: {
+                select: {
+                  id: true,
+                  name: true,
+                  sessionId: true,
+                  session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
+                },
+              },
+            },
+          })
+        : Promise.resolve([]),
+      sessionDelegate?.findFirst
+        ? sessionDelegate
+            .findFirst({
+              where: { branchId: activeBranchId, isCurrent: true },
+              select: { id: true, name: true, startDate: true, isCurrent: true },
+            })
+            .catch(() => null)
+        : Promise.resolve(null),
+      hostelStayDelegate?.findMany
+        ? hostelStayDelegate.findMany({
+            where: { studentId: id, branchId: activeBranchId },
+            include: {
+              session: { select: { id: true, name: true } },
+              recordedBy: { select: { id: true, name: true, email: true } },
+              updatedBy: { select: { id: true, name: true, email: true } },
+            },
+            orderBy: [{ checkInDate: 'desc' }, { createdAt: 'desc' }],
+          })
+        : Promise.resolve([]),
+      fineComplaintDelegate?.findMany
+        ? fineComplaintDelegate.findMany({
+            where: { studentId: id, branchId: activeBranchId },
+            include: {
+              session: { select: { id: true, name: true } },
+              recordedBy: { select: { id: true, name: true, email: true } },
+              resolvedBy: { select: { id: true, name: true, email: true } },
+              feeInstallment: {
+                select: { id: true, amountDue: true, amountPaid: true, status: true, dueDate: true },
+              },
+            },
+            orderBy: [{ incidentDate: 'desc' }, { createdAt: 'desc' }],
           })
         : Promise.resolve([]),
     ]);
@@ -656,8 +877,22 @@ export class StudentsService {
       gradeScales,
     );
 
+    const carryover = computeStudentCarryoverSummary(
+      rawInstallments as any[],
+      (branchCurrentSession as any) ?? (student as any).session ?? null,
+      (student as any).session ?? null,
+      now,
+    );
+
     const shapedStudent = {
       ...student,
+      hasPreviousSessionDues: carryover.hasPreviousSessionDues,
+      previousSessionDueAmount: carryover.previousSessionDueAmount,
+      previousSessionDueBreakdown: carryover.previousSessionDueBreakdown,
+      currentSessionDueAmount: carryover.currentSessionDueAmount,
+      totalCombinedDueAmount: carryover.totalCombinedDueAmount,
+      hostelStays,
+      finesComplaints,
       photoUrl: await this.signPhotoUrl(student.photoUrl),
       guardians: student.guardians.map(g => ({
         id: g.id,
@@ -965,7 +1200,7 @@ export class StudentsService {
       if (dataToUpdate.photoUrl !== undefined && student.photoUrl && dataToUpdate.photoUrl !== student.photoUrl) {
         invalidateCachedPresignedUrl(this.bucketName, student.photoUrl);
       }
-      await this.logAudit(tx, user.id, AuditAction.UPDATE, student.id, student, updatedStudent, auditContext);
+      await this.logAudit(tx, user, AuditAction.UPDATE, student.id, student, updatedStudent, auditContext);
       updatedStudent.photoUrl = await this.signPhotoUrl(updatedStudent.photoUrl);
       return updatedStudent;
     });
@@ -1068,7 +1303,7 @@ export class StudentsService {
       // 3. Append-only Audit Log
       await this.logAudit(
         tx,
-        user.id,
+        user,
         AuditAction.UPDATE,
         student.id,
         {
@@ -1163,7 +1398,7 @@ export class StudentsService {
       // 3. Append-only Audit Log
       await this.logAudit(
         tx,
-        user.id,
+        user,
         AuditAction.UPDATE,
         student.id,
         {
@@ -1462,12 +1697,14 @@ export class StudentsService {
             {
               studentId,
               feeStructureId: structure.id,
+              sessionId: sessionId ?? null,
               amountDue: halfFee,
               dueDate: dueDate1,
             },
             {
               studentId,
               feeStructureId: structure.id,
+              sessionId: sessionId ?? null,
               amountDue: secondHalf,
               dueDate: dueDate2,
             },
@@ -1482,6 +1719,7 @@ export class StudentsService {
           data: {
             studentId,
             feeStructureId: structure.id,
+            sessionId: sessionId ?? null,
             amountDue: comp.amountPaise,
             dueDate,
           },

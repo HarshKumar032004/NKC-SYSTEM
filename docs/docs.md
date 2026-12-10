@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-08
+> Last verified against codebase: 2026-12-10
 > Update this file when: a new page is added, an endpoint is added/changed, or a business rule changes.
 
 # NKC IMS — Frontend & Backend Reference
@@ -103,7 +103,7 @@ Standard email-submission / token-consumption pages (`app/forgot-password/page.t
 ### `/students/[id]`
 
 **Data:** `GET /students/:id` (includes full personal/address/emergency profile, `session`, primary/secondary `guardians` with email/occupation/isPrimary, enrollments+batch+session, documents, enriched `examResults`, grouped `examHistory`, `performanceSummary`, `issuedInventory` synced with fee payment status, last 20 audit logs), `GET /students/:id/performance`, and `GET /students/:id/inventory`.  
-**Actions:** View demographic details & expandable exam report cards (`ExamsTab`); inspect distributed materials & fee charge status (`IssuedItemsTab`); Edit personal/address/guardian fields (`PATCH /students/:id`); Transfer Batch (`POST /students/:id/transfer-batch`); Change Status (`PATCH /students/:id/status`); upload docs to R2; link to `/fees/[studentId]`.
+**Actions:** View demographic details & expandable exam report cards (`ExamsTab`), Hostel Check-In/Leave-to-Day-Scholar timeline (`StudentHostelTab`), Fines & Complaints management with auto-synced Fee Ledger installments (`StudentFinesComplaintsTab`), No-Dues Clearance PDF download/blocking breakdown (`NoDuesCertificateButton`), Cross-Session Carryover Dues alerts, distributed materials (`IssuedItemsTab`), enriched Student Audit Trail with field-change diffs (`StudentAuditTab`), Edit (`PATCH /students/:id`), Transfer Batch (`POST /students/:id/transfer-batch`), Change Status (`PATCH /students/:id/status`), upload docs to R2, and link to `/fees/[studentId]`.
 **Errors:** Malformed IDs are rejected as `400` by the route validation and valid but missing students return `404`; the profile renders separate controlled messages for each.
 **Decimal display:** The frontend formats the Prisma `discountPercent` Decimal representation with the shared lossless decimal formatter before rendering or editing it.
 **Lifecycle & Transfer UI:** Action buttons in the header open modals for Transfer Batch and Change Status with live validation, status badge display in `EnrollmentsTab` (including `TRANSFERRED`), and prompt updates.
@@ -122,7 +122,7 @@ List (filterable by status & `?sessionId=`, showing Batch, Session, and optional
 
 ### `/fees` + `/fees/[studentId]`
 
-Branch-wide ledger & smart fee templates filterable by Academic Session (`?sessionId=`); Create/Edit Fee Structure (`POST /fees/structures`, `PATCH /fees/structures/:id`) with Tuition/Hostel/Mess/Other paise breakdown, optional Batch scoping under Academic Session, default installments, and Day Scholar vs Hosteler preview. Assign customized plans (`POST /fees/assign-plan`) auto-matched by Session + Batch with Hosteler toggle, percentage discounts, and installment splits; collect partial or full installment payments (`PaymentModal`) including auto-billed `Inventory Charge` items.  
+Branch-wide ledger, **Defaulters** queue (`GET /fees/defaulters`, highlighting both overdue accounts and unpaid prior-session carryover dues with session breakdown), and smart fee templates filterable by Academic Session (`?sessionId=`). Create/Edit Fee Structure (`POST /fees/structures`, `PATCH /fees/structures/:id`) with Tuition/Hostel/Mess/Other paise breakdown, optional Batch scoping under Academic Session, default installments, and Day Scholar vs Hosteler preview. Assign customized plans (`POST /fees/assign-plan`) auto-matched by Session + Batch with Hosteler toggle, percentage discounts, and installment splits; collect partial or full installment payments (`PaymentModal`) including auto-billed `Inventory Charge` & `Fine / Penalty` items (`WAIVED` installments excluded from dues), and generate **No-Dues Certificate PDFs** from `/fees/[studentId]`.  
 **Payment must include `Idempotency-Key` header** (UUID) — enforced by controller.
 
 ### `/timetable`
@@ -313,7 +313,18 @@ Transitions student status between `ENROLLED`, `SUSPENDED`, `ALUMNI`, and `WITHD
 
 Query: `?status`. Returns enrollment list with student name/photo — used by the attendance marking page.
 
+### Students — Hostel History, Fines/Complaints, No-Dues PDF & Audit Trail
+
+- **`GET /students/:id/hostel-history`**, **`POST /students/:id/hostel-history/check-in`**, **`PATCH /students/:id/hostel-history/:stayId/leave`**, **`PATCH /students/:id/hostel-history/:stayId`** — Chronological hostel stay & Day-Scholar transition management updating `student.isHosteler` cleanly with full before/after audit diffs.
+- **`GET /students/:id/fines-complaints`**, **`POST /students/:id/fines-complaints`**, **`PATCH /students/:id/fines-complaints/:recordId`** — Disciplinary complaint tracking and monetary fines (`FINE` atomically creates a `FeeInstallment`; `WAIVED` updates the unpaid installment to `WAIVED`; paying in `/fees` auto-marks the fine `PAID`).
+- **`GET /students/:id/no-dues-eligibility`**, **`GET /students/:id/no-dues-certificate`** — Evaluates pending dues across ALL academic sessions (tuition, hostel, mess, inventory, fines, other); blocks PDF generation (`400`) when any dues remain or generates a signed-style clearance PDF and records `NO_DUES_CERTIFICATE_GENERATED` in permanent audit logs.
+- **`GET /students/:id/audit-logs`** — Paginated student-linked immutable activity log (`?action=&page=&limit=`) returning actor metadata, fee/fine snapshots, and structured field changes.
+
 ---
+
+### Admissions — Permanent Retention & Leads API
+
+- Leads and Audit Logs are **permanently retained** (`DELETE /admissions/leads`, `DELETE /admissions/leads/:id`, `DELETE /audit-logs`, `DELETE /audit-logs/:id` return `403 Forbidden`, enforced jointly at database level via `BEFORE DELETE` triggers and service guards, and excluded from `PrivacyService` retention cleanup).
 
 ### Admissions — `POST /admissions/leads`
 
@@ -360,9 +371,9 @@ Reads lead data → creates Student (forwarding/validating `sessionId` and creat
 
 Get/create/update non-archived fee structures (`?sessionId=&batchId=`) with component breakdown (`tuitionAmount`, `hostelAmount`, `messAmount`, `otherAmount`, `defaultInstallments`, `installmentIntervalDays`, optional `batchId`, required `sessionId`, optional legacy `courseId`). `POST /fees/assign-plan` runs `calculateFeePlan` to assign custom Hosteler/Day Scholar + percentage-discounted installments (`1..12` tranches, with `replaceUnpaid` support when `amountPaid === 0`).
 
-### Fees — `GET /fees`
+### Fees — `GET /fees`, `GET /fees/ledger`, & `GET /fees/defaulters`
 
-Branch fee ledger: students (with active batch `enrollments`, `session`, `isHosteler`, `discountPercent`) + installments with dynamically resolved `OVERDUE` status. Supports `?sessionId=`.
+Branch fee ledger (`GET /fees`, `GET /fees/ledger`) and cross-session Defaulters queue (`GET /fees/defaulters`) computing dynamic `OVERDUE` status (`WAIVED` excluded) alongside `hasPreviousSessionDues`, `previousSessionDueAmount`, `previousSessionDueBreakdown`, and `totalCombinedDueAmount` across all prior academic sessions. Supports `?sessionId=`.
 
 ### Fees — `GET /fees/student/:studentId`
 

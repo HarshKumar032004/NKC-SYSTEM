@@ -71,6 +71,7 @@ enum AuditAction {
   PAYMENT
   ISSUE
   SECURITY
+  NO_DUES_CERTIFICATE_GENERATED
 }
 
 enum LeadStatus {
@@ -88,6 +89,7 @@ enum InstallmentStatus {
   PARTIALLY_PAID
   PAID
   OVERDUE
+  WAIVED
 }
 
 enum PaymentMethod {
@@ -172,6 +174,7 @@ enum FeeChargeType {
   HOSTEL_MESS
   COMBINED_INSTALLMENT
   INVENTORY_ITEM
+  FINE
   OTHER
 }
 
@@ -295,6 +298,24 @@ enum RoomType {
   OTHER
 }
 
+enum HostelStayStatus {
+  ACTIVE_HOSTELER
+  LEFT_TO_DAY_SCHOLAR
+  COMPLETED
+}
+
+enum StudentFineComplaintType {
+  FINE
+  COMPLAINT
+}
+
+enum StudentFineComplaintStatus {
+  OPEN
+  PAID
+  WAIVED
+  RESOLVED
+}
+
 // ─── Branch ───────────────────────────────────────────────────────────────────
 // Top-level multi-tenant isolation unit. Every domain entity links back here.
 
@@ -339,10 +360,12 @@ model Branch {
   materialIssues        MaterialIssue[]
   inventoryIssuances    InventoryIssuance[]
   maintenanceExpenses   MaintenanceExpense[]
-  employees             Employee[]
-  employeeDocuments     EmployeeDocument[]
-  instituteSettings     InstituteSettings?
-  auditLogs             AuditLog[]
+  employees               Employee[]
+  employeeDocuments       EmployeeDocument[]
+  instituteSettings       InstituteSettings?
+  auditLogs               AuditLog[]
+  studentHostelStays      StudentHostelStay[]
+  studentFinesComplaints  StudentFineComplaint[]
 
   @@map("branches")
 }
@@ -365,10 +388,13 @@ model AcademicSession {
   batches       Batch[]
   students      Student[]
   enrollments   Enrollment[]
-  feeStructures      FeeStructure[]
-  feeInvoices        FeeInvoice[]
-  exams              Exam[]
-  inventoryIssuances InventoryIssuance[]
+  feeStructures          FeeStructure[]
+  feeInstallments        FeeInstallment[]
+  feeInvoices            FeeInvoice[]
+  exams                  Exam[]
+  inventoryIssuances     InventoryIssuance[]
+  studentHostelStays     StudentHostelStay[]
+  studentFinesComplaints StudentFineComplaint[]
 
   @@unique([branchId, name])
   @@index([branchId, isCurrent])
@@ -445,9 +471,13 @@ model User {
   assignedLeads     Lead[]             @relation("LeadCounselor")
   leadFollowUps     LeadFollowUp[]
   teacherProfile     TeacherProfile?
-  employeeProfile    Employee?
-  issuedMaterials    MaterialIssue[]     @relation("Issuer")
-  inventoryIssuances InventoryIssuance[] @relation("InventoryIssuer")
+  employeeProfile           Employee?
+  issuedMaterials           MaterialIssue[]        @relation("Issuer")
+  inventoryIssuances        InventoryIssuance[]    @relation("InventoryIssuer")
+  recordedHostelStays       StudentHostelStay[]    @relation("HostelStayRecordedBy")
+  updatedHostelStays        StudentHostelStay[]    @relation("HostelStayUpdatedBy")
+  recordedFinesComplaints   StudentFineComplaint[] @relation("FineComplaintRecordedBy")
+  resolvedFinesComplaints   StudentFineComplaint[] @relation("FineComplaintResolvedBy")
 
   @@index([branchId, createdAt])
   @@index([branchId, isActive])
@@ -502,6 +532,9 @@ model Student {
   examResults         ExamResult[]
   materialIssues      MaterialIssue[]
   inventoryIssuances  InventoryIssuance[]
+  hostelStays         StudentHostelStay[]
+  finesComplaints     StudentFineComplaint[]
+  auditLogs           AuditLog[]
 
   @@index([branchId, createdAt])
   @@index([branchId, status])
@@ -786,6 +819,7 @@ model AuditLog {
   id         String      @id @default(uuid()) @db.Uuid
   userId     String?     @map("user_id") @db.Uuid
   branchId   String?     @map("branch_id") @db.Uuid
+  studentId  String?     @map("student_id") @db.Uuid
   branchName String?     @map("branch_name") @db.VarChar(150)
   actorName  String?     @map("actor_name") @db.VarChar(150)
   actorRole  String?     @map("actor_role") @db.VarChar(50)
@@ -801,12 +835,15 @@ model AuditLog {
   userAgent  String?     @map("user_agent") @db.Text
   createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz
 
-  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
-  branch Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  user    User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  branch  Branch?  @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  student Student? @relation(fields: [studentId], references: [id], onDelete: SetNull)
 
   // NOTE: No updatedAt — audit logs are strictly append-only
   @@index([userId, createdAt])
   @@index([branchId, createdAt])
+  @@index([branchId, studentId, createdAt])
+  @@index([studentId, createdAt])
   @@index([module, createdAt])
   @@index([entity, entityId])
   @@index([entity, entityId, createdAt])
@@ -904,32 +941,36 @@ model FeeStructure {
 }
 
 model FeeInstallment {
-  id                  String            @id @default(uuid()) @db.Uuid
-  studentId           String            @map("student_id") @db.Uuid
-  feeStructureId      String            @map("fee_structure_id") @db.Uuid
-  dueDate             DateTime          @map("due_date") @db.Date
-  amountDue           Int               @map("amount_due") // paise (net payable)
-  amountPaid          Int               @default(0) @map("amount_paid") // paise
-  status              InstallmentStatus @default(PENDING)
-  chargeType          FeeChargeType     @default(COMBINED_INSTALLMENT) @map("charge_type")
-  installmentNumber   Int?              @map("installment_number")
-  totalInstallments   Int?              @map("total_installments")
-  label               String?           @db.VarChar(200)
-  baseAmount          Int               @default(0) @map("base_amount") // gross paise before discount
-  tuitionComponent    Int               @default(0) @map("tuition_component") // paise
-  hostelComponent     Int               @default(0) @map("hostel_component") // paise
-  messComponent       Int               @default(0) @map("mess_component") // paise
-  discountPercent     Decimal           @default(0) @map("discount_percent") @db.Decimal(5, 2)
-  discountAmount      Int               @default(0) @map("discount_amount") // paise
-  createdAt           DateTime          @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt           DateTime          @updatedAt @map("updated_at") @db.Timestamptz
+  id                String            @id @default(uuid()) @db.Uuid
+  studentId         String            @map("student_id") @db.Uuid
+  feeStructureId    String            @map("fee_structure_id") @db.Uuid
+  sessionId         String?           @map("session_id") @db.Uuid
+  dueDate           DateTime          @map("due_date") @db.Date
+  amountDue         Int               @map("amount_due") // paise (net payable)
+  amountPaid        Int               @default(0) @map("amount_paid") // paise
+  status            InstallmentStatus @default(PENDING)
+  chargeType        FeeChargeType     @default(COMBINED_INSTALLMENT) @map("charge_type")
+  installmentNumber Int?              @map("installment_number")
+  totalInstallments Int?              @map("total_installments")
+  label             String?           @db.VarChar(200)
+  baseAmount        Int               @default(0) @map("base_amount") // gross paise before discount
+  tuitionComponent  Int               @default(0) @map("tuition_component") // paise
+  hostelComponent   Int               @default(0) @map("hostel_component") // paise
+  messComponent     Int               @default(0) @map("mess_component") // paise
+  discountPercent   Decimal           @default(0) @map("discount_percent") @db.Decimal(5, 2)
+  discountAmount    Int               @default(0) @map("discount_amount") // paise
+  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime          @updatedAt @map("updated_at") @db.Timestamptz
 
-  student           Student            @relation(fields: [studentId], references: [id])
-  feeStructure      FeeStructure       @relation(fields: [feeStructureId], references: [id])
+  student           Student               @relation(fields: [studentId], references: [id])
+  feeStructure      FeeStructure          @relation(fields: [feeStructureId], references: [id])
+  session           AcademicSession?      @relation(fields: [sessionId], references: [id], onDelete: SetNull)
   inventoryIssuance InventoryIssuance?
+  fineComplaint     StudentFineComplaint?
 
   @@index([studentId, status])
   @@index([studentId, dueDate])
+  @@index([studentId, sessionId])
   @@index([status, dueDate])
   @@index([feeStructureId])
   @@index([studentId, chargeType])
@@ -1391,4 +1432,66 @@ model InstituteSettings {
   branch Branch @relation(fields: [branchId], references: [id])
 
   @@map("institute_settings")
+}
+
+// ─── Upgrade Sprint A: Hostel Stay Tracking & Fines/Complaints ─────────────────
+
+model StudentHostelStay {
+  id           String           @id @default(uuid()) @db.Uuid
+  branchId     String           @map("branch_id") @db.Uuid
+  studentId    String           @map("student_id") @db.Uuid
+  sessionId    String?          @map("session_id") @db.Uuid
+  checkInDate  DateTime         @map("check_in_date") @db.Date
+  leaveDate    DateTime?        @map("leave_date") @db.Date
+  roomNo       String?          @map("room_no") @db.VarChar(60)
+  hostelName   String?          @map("hostel_name") @db.VarChar(120)
+  status       HostelStayStatus @default(ACTIVE_HOSTELER)
+  remarks      String?          @db.Text
+  recordedById String           @map("recorded_by_id") @db.Uuid
+  updatedById  String?          @map("updated_by_id") @db.Uuid
+  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt    DateTime         @updatedAt @map("updated_at") @db.Timestamptz
+
+  branch     Branch           @relation(fields: [branchId], references: [id])
+  student    Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  session    AcademicSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  recordedBy User             @relation("HostelStayRecordedBy", fields: [recordedById], references: [id])
+  updatedBy  User?            @relation("HostelStayUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@index([branchId, studentId])
+  @@index([branchId, status])
+  @@index([studentId, checkInDate])
+  @@map("student_hostel_stays")
+}
+
+model StudentFineComplaint {
+  id                String                     @id @default(uuid()) @db.Uuid
+  branchId          String                     @map("branch_id") @db.Uuid
+  studentId         String                     @map("student_id") @db.Uuid
+  sessionId         String?                    @map("session_id") @db.Uuid
+  type              StudentFineComplaintType
+  title             String                     @db.VarChar(200)
+  description       String                     @db.Text
+  incidentDate      DateTime                   @map("incident_date") @db.Date
+  fineAmount        Int                        @default(0) @map("fine_amount") // paise
+  feeInstallmentId  String?                    @unique @map("fee_installment_id") @db.Uuid
+  status            StudentFineComplaintStatus @default(OPEN)
+  recordedById      String                     @map("recorded_by_id") @db.Uuid
+  resolvedById      String?                    @map("resolved_by_id") @db.Uuid
+  resolvedAt        DateTime?                  @map("resolved_at") @db.Timestamptz
+  resolutionRemarks String?                    @map("resolution_remarks") @db.Text
+  createdAt         DateTime                   @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime                   @updatedAt @map("updated_at") @db.Timestamptz
+
+  branch         Branch           @relation(fields: [branchId], references: [id])
+  student        Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  session        AcademicSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  feeInstallment FeeInstallment?  @relation(fields: [feeInstallmentId], references: [id], onDelete: SetNull)
+  recordedBy     User             @relation("FineComplaintRecordedBy", fields: [recordedById], references: [id])
+  resolvedBy     User?            @relation("FineComplaintResolvedBy", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  @@index([branchId, studentId, type])
+  @@index([branchId, status])
+  @@index([studentId, createdAt])
+  @@map("student_fines_complaints")
 }

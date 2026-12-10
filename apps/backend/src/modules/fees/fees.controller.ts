@@ -80,8 +80,13 @@ export class FeesController {
 
   @Post('assign-plan')
   @CheckPolicies((ability) => ability.can(Action.Create, 'FeeInstallment'))
-  assignFeePlan(@Body() body: AssignFeePlanDto, @ActiveBranch() branchId: string) {
-    return this.feesService.assignFeePlan(branchId, body);
+  assignFeePlan(
+    @Body() body: AssignFeePlanDto,
+    @Req() req: any,
+    @ActiveBranch() branchId: string,
+  ) {
+    const auditContext = { ip: req.ip, userAgent: req.headers?.['user-agent'] };
+    return this.feesService.assignFeePlan(branchId, body, req.user, auditContext);
   }
 
   @Get()
@@ -95,6 +100,32 @@ export class FeesController {
       throw new BadRequestException('Invalid sessionId filter format; expected UUID');
     }
     return this.feesService.getFeeLedger(branchId, trimmedSessionId || undefined);
+  }
+
+  @Get('ledger')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'FeeInstallment'))
+  getLedgerAlias(
+    @ActiveBranch() branchId: string,
+    @Query('sessionId') sessionId?: string,
+  ) {
+    const trimmedSessionId = sessionId?.trim();
+    if (trimmedSessionId && !UUID_REGEX.test(trimmedSessionId)) {
+      throw new BadRequestException('Invalid sessionId filter format; expected UUID');
+    }
+    return this.feesService.getFeeLedger(branchId, trimmedSessionId || undefined);
+  }
+
+  @Get('defaulters')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'FeeInstallment'))
+  getDefaulters(
+    @ActiveBranch() branchId: string,
+    @Query('sessionId') sessionId?: string,
+  ) {
+    const trimmedSessionId = sessionId?.trim();
+    if (trimmedSessionId && !UUID_REGEX.test(trimmedSessionId)) {
+      throw new BadRequestException('Invalid sessionId filter format; expected UUID');
+    }
+    return this.feesService.getDefaulters(branchId, trimmedSessionId || undefined);
   }
 
   @Get('student/:studentId')

@@ -66,9 +66,20 @@ export class ActivityAuditInterceptor implements NestInterceptor {
             user?.sub ||
             'ACTION';
 
+          const studentPathMatch = /^\/(?:api\/v\d+\/)?students\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i.exec(
+            url.split('?')[0] || '',
+          );
+          const resolvedStudentId =
+            (typeof respObj?.studentId === 'string' && respObj.studentId) ||
+            (typeof body?.studentId === 'string' && body.studentId) ||
+            (typeof params?.studentId === 'string' && params.studentId) ||
+            studentPathMatch?.[1] ||
+            null;
+
           void this.auditService.record({
             userId: (user?.id ?? user?.sub ?? null) as string | null,
             branchId: resolvedBranchId,
+            studentId: resolvedStudentId,
             branchName: typeof user?.branchName === 'string' ? user.branchName : null,
             actorName:
               typeof user?.name === 'string' && user.name.trim()

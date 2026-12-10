@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -113,5 +114,15 @@ export class AdmissionsController {
   ) {
     const auditContext = { ip: req.ip, userAgent: req.headers['user-agent'] };
     return this.admissionsService.convertLeadToStudent(id, body, req.user, auditContext, branchId);
+  }
+
+  @Delete()
+  blockLeadCollectionDelete() {
+    return this.admissionsService.blockLeadDeletion();
+  }
+
+  @Delete(':id')
+  blockLeadDelete() {
+    return this.admissionsService.blockLeadDeletion();
   }
 }

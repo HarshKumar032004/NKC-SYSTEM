@@ -203,6 +203,9 @@ export function resolveEffectiveInstallmentStatus(
   amountPaid: number,
   now: Date = new Date(),
 ): InstallmentStatus {
+  if (status === ('WAIVED' as InstallmentStatus)) {
+    return status;
+  }
   if (amountPaid >= amountDue || status === InstallmentStatus.PAID) {
     return InstallmentStatus.PAID;
   }

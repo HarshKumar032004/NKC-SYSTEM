@@ -9,8 +9,11 @@ import { StudentsService } from '../../modules/students/students.service';
 import { AuditService } from '../../modules/audit/audit.service';
 import { AuditListener } from '../../modules/audit/audit.listener';
 import { InventoryService } from '../../modules/operations/inventory.service';
-import { InventoryCategory, InventoryIssueType } from '@prisma/client';
+import { InventoryCategory, InventoryIssueType, PaymentMethod } from '@prisma/client';
 import { AuthService } from '../../auth/auth.service';
+import { StudentsRecordsService } from '../../modules/students/students-records.service';
+import { FeesService } from '../../modules/fees/fees.service';
+import { AdmissionsService } from '../../modules/admissions/admissions.service';
 import * as argon2 from 'argon2';
 
 // Authenticate directly as the non-superuser, unprivileged runtime role nkc_app
@@ -23,6 +26,14 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
   let prismaService: PrismaService;
   const MAIN_BRANCH_ID = '9005f29a-cc72-45cc-850c-85aa99b75117';
   const NORTH_BRANCH_ID = FIXTURE_IDS.BRANCH_NORTH_ID;
+
+  const runTestCleanup = async (fn: (tx: any) => Promise<void>) =>
+    tenantAls.run({ bypassRls: true, requestId: `cleanup-${Date.now()}` }, async () =>
+      prismaService.$transaction(async (tx: any) => {
+        await tx.$executeRaw`SELECT set_config('app.allow_test_cleanup', 'true', true)`;
+        await fn(tx);
+      }),
+    );
 
   before(async () => {
     // Ensure DATABASE_URL is explicitly pointing to the unprivileged test database
@@ -852,12 +863,9 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
       assert.strictEqual(globalLogs[0].branchId, MAIN_BRANCH_ID);
     } finally {
       if (createdLogId) {
-        await tenantAls.run(
-          { bypassRls: true, requestId: 'req-adv18-cleanup' },
-          async () => {
-            await prismaService.auditLog.deleteMany({ where: { id: createdLogId } });
-          },
-        );
+        await runTestCleanup(async (tx) => {
+          await tx.auditLog.deleteMany({ where: { id: createdLogId } });
+        });
       }
     }
   });
@@ -955,15 +963,12 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
       );
     } finally {
       if (createdStudentId) {
-        await tenantAls.run(
-          { bypassRls: true, requestId: 'req-adv19-cleanup' },
-          async () => {
-            await prismaService.auditLog.deleteMany({ where: { entityId: createdStudentId } });
-            await prismaService.guardian.deleteMany({ where: { studentId: createdStudentId } });
-            await prismaService.enrollment.deleteMany({ where: { studentId: createdStudentId } });
-            await prismaService.student.deleteMany({ where: { id: createdStudentId } });
-          },
-        );
+        await runTestCleanup(async (tx) => {
+          await tx.auditLog.deleteMany({ where: { entityId: createdStudentId } });
+          await tx.guardian.deleteMany({ where: { studentId: createdStudentId } });
+          await tx.enrollment.deleteMany({ where: { studentId: createdStudentId } });
+          await tx.student.deleteMany({ where: { id: createdStudentId } });
+        });
       }
     }
   });
@@ -1109,16 +1114,16 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
         },
       );
     } finally {
-      await tenantAls.run({ bypassRls: true, requestId: 'req-adv20-cleanup' }, async () => {
-        if (createdAuditId) await prismaService.auditLog.deleteMany({ where: { id: createdAuditId } });
-        if (createdGuardianId) await prismaService.guardian.deleteMany({ where: { id: createdGuardianId } });
-        if (createdStudentId) await prismaService.student.deleteMany({ where: { id: createdStudentId } });
-        if (createdFeeStructureId) await prismaService.feeStructure.deleteMany({ where: { id: createdFeeStructureId } });
-        if (createdExamSubjectId) await prismaService.examSubject.deleteMany({ where: { id: createdExamSubjectId } });
-        if (createdExamId) await prismaService.exam.deleteMany({ where: { id: createdExamId } });
-        if (createdItemId) await prismaService.inventoryItem.deleteMany({ where: { id: createdItemId } });
-        if (createdEmpId) await prismaService.employee.deleteMany({ where: { id: createdEmpId } });
-        if (createdExpenseId) await prismaService.maintenanceExpense.deleteMany({ where: { id: createdExpenseId } });
+      await runTestCleanup(async (tx) => {
+        if (createdAuditId) await tx.auditLog.deleteMany({ where: { id: createdAuditId } });
+        if (createdGuardianId) await tx.guardian.deleteMany({ where: { id: createdGuardianId } });
+        if (createdStudentId) await tx.student.deleteMany({ where: { id: createdStudentId } });
+        if (createdFeeStructureId) await tx.feeStructure.deleteMany({ where: { id: createdFeeStructureId } });
+        if (createdExamSubjectId) await tx.examSubject.deleteMany({ where: { id: createdExamSubjectId } });
+        if (createdExamId) await tx.exam.deleteMany({ where: { id: createdExamId } });
+        if (createdItemId) await tx.inventoryItem.deleteMany({ where: { id: createdItemId } });
+        if (createdEmpId) await tx.employee.deleteMany({ where: { id: createdEmpId } });
+        if (createdExpenseId) await tx.maintenanceExpense.deleteMany({ where: { id: createdExpenseId } });
       });
     }
   });
@@ -1171,8 +1176,8 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
       );
       assert.strictEqual(northVisible.length, 0, 'Non-SUPER_ADMIN must NOT read system-wide null-branch audit logs');
     } finally {
-      await tenantAls.run({ bypassRls: true, requestId: 'req-adv21-cleanup' }, async () => {
-        await prismaService.auditLog.deleteMany({
+      await runTestCleanup(async (tx) => {
+        await tx.auditLog.deleteMany({
           where: { entityId: { in: [markerEntityId, listenerEntityId] } },
         });
       });
@@ -1332,15 +1337,15 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
         },
       );
     } finally {
-      await tenantAls.run({ bypassRls: true, requestId: 'req-adv23-cleanup' }, async () => {
+      await runTestCleanup(async (tx) => {
         if (createdLeadId) {
-          await prismaService.lead.deleteMany({ where: { id: createdLeadId } });
+          await tx.lead.deleteMany({ where: { id: createdLeadId } });
         }
         if (createdBatchId) {
-          await prismaService.batch.deleteMany({ where: { id: createdBatchId } });
+          await tx.batch.deleteMany({ where: { id: createdBatchId } });
         }
         if (createdSessionId) {
-          await prismaService.academicSession.deleteMany({ where: { id: createdSessionId } });
+          await tx.academicSession.deleteMany({ where: { id: createdSessionId } });
         }
       });
     }
@@ -1442,12 +1447,381 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
         /Invalid or expired reset token/,
       );
     } finally {
-      await tenantAls.run({ bypassRls: true, requestId: 'req-adv24-cleanup' }, async () => {
+      await runTestCleanup(async (tx) => {
         if (createdUserId) {
-          await prismaService.auditLog.deleteMany({
+          await tx.auditLog.deleteMany({
             where: { entityId: createdUserId, module: 'AUTH' },
           });
-          await prismaService.user.deleteMany({ where: { id: createdUserId } });
+          await tx.user.deleteMany({ where: { id: createdUserId } });
+        }
+      });
+    }
+  });
+
+  it('ADV-25: Permanent retention DB triggers and service guards forbid deleting leads and audit_logs even with bypassRls=true', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const adminUser = await prismaService.user.findFirst({
+      where: { role: { name: 'SUPER_ADMIN' } },
+      select: { id: true, branchId: true, email: true },
+    });
+    assert.ok(adminUser?.id, 'SUPER_ADMIN user must exist');
+
+    const auditService = new AuditService(prismaService);
+    const admissionsService = new AdmissionsService(
+      prismaService,
+      { incr: async () => 1, set: async () => 'OK' } as any,
+      { emit: () => true } as any,
+    );
+
+    assert.throws(() => admissionsService.blockLeadDeletion(), /permanently retained/i);
+    assert.throws(() => auditService.blockDeletion(), /permanently retained/i);
+
+    let leadId: string | undefined;
+    let auditLogId: string | undefined;
+    try {
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv25-setup' },
+        async () => {
+          const lead = await prismaService.lead.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              name: `Permanent Lead ${suffix}`,
+              phone: `99900${suffix}`,
+              email: `lead.${suffix}@nkc.test`,
+            },
+          });
+          leadId = lead.id;
+
+          const log = await prismaService.auditLog.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              userId: adminUser.id,
+              action: 'CREATE',
+              entity: 'Lead',
+              entityId: lead.id,
+              summary: 'ADV-25 permanence probe',
+            },
+          });
+          auditLogId = log.id;
+        },
+      );
+
+      // Even with bypassRls=true (without app.allow_test_cleanup), BEFORE DELETE trigger MUST reject deletion
+      let leadTriggerThrew = false;
+      try {
+        await tenantAls.run(
+          { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv25-del-lead' },
+          async () => {
+            await prismaService.lead.delete({ where: { id: leadId! } });
+          },
+        );
+      } catch (err: any) {
+        leadTriggerThrew = true;
+        assert.match(String(err.message), /permanently retained|42501/i);
+      }
+      assert.strictEqual(leadTriggerThrew, true, 'Lead DELETE trigger must block deletion');
+
+      let auditTriggerThrew = false;
+      try {
+        await tenantAls.run(
+          { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv25-del-audit' },
+          async () => {
+            await prismaService.auditLog.delete({ where: { id: auditLogId! } });
+          },
+        );
+      } catch (err: any) {
+        auditTriggerThrew = true;
+        assert.match(String(err.message), /permanently retained|42501/i);
+      }
+      assert.strictEqual(auditTriggerThrew, true, 'AuditLog DELETE trigger must block deletion');
+    } finally {
+      await runTestCleanup(async (tx) => {
+        if (auditLogId) await tx.auditLog.deleteMany({ where: { id: auditLogId } });
+        if (leadId) await tx.lead.deleteMany({ where: { id: leadId } });
+      });
+    }
+  });
+
+  it('ADV-26: student_hostel_stays & student_fines_complaints enforce strict PostgreSQL RLS isolation under nkc_app', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const adminUser = await prismaService.user.findFirst({
+      where: { role: { name: 'SUPER_ADMIN' } },
+      select: { id: true, branchId: true, email: true, name: true },
+    });
+    assert.ok(adminUser?.id);
+    const actor = { ...adminUser, role: 'SUPER_ADMIN' } as any;
+    const recordsService = new StudentsRecordsService(prismaService, { emit: () => true } as any);
+
+    let studentId: string | undefined;
+    let stayId: string | undefined;
+    let complaintId: string | undefined;
+
+    try {
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv26-setup' },
+        async () => {
+          const student = await prismaService.student.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              enrollmentNumber: `ADV26-${suffix}`,
+              firstName: 'HostelRls',
+              lastName: 'Student',
+              dob: new Date('2008-03-15'),
+              gender: 'FEMALE',
+              status: 'ENROLLED',
+              address: '101 RLS Block',
+            },
+          });
+          studentId = student.id;
+        },
+      );
+
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv26-main' },
+        async () => {
+          const stay = await recordsService.recordHostelCheckIn(
+            studentId!,
+            MAIN_BRANCH_ID,
+            { checkInDate: '2026-04-10', hostelName: 'Girls Wing', roomNo: '12B' },
+            actor,
+          );
+          stayId = stay.id;
+
+          const complaint = await recordsService.createFineComplaint(
+            studentId!,
+            MAIN_BRANCH_ID,
+            {
+              type: 'COMPLAINT',
+              title: 'Late Curfew Return',
+              description: 'Returned 20 mins after hostel curfew',
+              incidentDate: '2026-04-15',
+            },
+            actor,
+          );
+          complaintId = complaint.id;
+        },
+      );
+
+      // North Branch tenant context cannot see Main Branch stays or fines/complaints
+      await tenantAls.run(
+        { branchId: NORTH_BRANCH_ID, bypassRls: false, requestId: 'req-adv26-north-read' },
+        async () => {
+          const stays = await prismaService.studentHostelStay.findMany({ where: { id: stayId } });
+          const complaints = await prismaService.studentFineComplaint.findMany({
+            where: { id: complaintId },
+          });
+          assert.strictEqual(stays.length, 0);
+          assert.strictEqual(complaints.length, 0);
+        },
+      );
+
+      // North Branch cross-tenant insert into Main student must fail RLS WITH CHECK
+      let crossInsertFailed = false;
+      try {
+        await tenantAls.run(
+          { branchId: NORTH_BRANCH_ID, bypassRls: false, requestId: 'req-adv26-north-write' },
+          async () => {
+            await prismaService.studentHostelStay.create({
+              data: {
+                branchId: MAIN_BRANCH_ID,
+                studentId: studentId!,
+                checkInDate: new Date('2026-05-01'),
+                recordedById: adminUser.id,
+              },
+            });
+          },
+        );
+      } catch {
+        crossInsertFailed = true;
+      }
+      assert.strictEqual(crossInsertFailed, true);
+
+      // SUPER_ADMIN bypassRls=true sees both records cleanly
+      await tenantAls.run(
+        { bypassRls: true, requestId: 'req-adv26-superadmin' },
+        async () => {
+          const stays = await prismaService.studentHostelStay.findMany({ where: { id: stayId } });
+          const complaints = await prismaService.studentFineComplaint.findMany({
+            where: { id: complaintId },
+          });
+          assert.strictEqual(stays.length, 1);
+          assert.strictEqual(complaints.length, 1);
+        },
+      );
+    } finally {
+      await runTestCleanup(async (tx) => {
+        if (studentId) {
+          await tx.auditLog.deleteMany({ where: { studentId } });
+          await tx.studentFineComplaint.deleteMany({ where: { studentId } });
+          await tx.studentHostelStay.deleteMany({ where: { studentId } });
+          await tx.student.deleteMany({ where: { id: studentId } });
+        }
+      });
+    }
+  });
+
+  it('ADV-27: Hostel leave, Fine -> FeeInstallment -> Payment auto-sync, and No-Dues PDF eligibility work end-to-end under nkc_app', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const adminUser = await prismaService.user.findFirst({
+      where: { role: { name: 'SUPER_ADMIN' } },
+      select: { id: true, branchId: true, email: true, name: true },
+    });
+    assert.ok(adminUser?.id);
+    const actor = { ...adminUser, role: 'SUPER_ADMIN' } as any;
+
+    const recordsService = new StudentsRecordsService(prismaService, { emit: () => true } as any);
+    const feesService = new FeesService(
+      prismaService,
+      {} as any,
+      { get: () => 'nkc-ims-vault' } as any,
+      { incr: async () => 1, set: async () => 'OK' } as any,
+      { sendFeeReceiptNotification: async () => undefined } as any,
+      { emit: () => true } as any,
+    );
+
+    let studentId: string | undefined;
+    let fineId: string | undefined;
+    let fineInstallmentId: string | undefined;
+    let fineStructureId: string | undefined;
+
+    try {
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv27-setup' },
+        async () => {
+          const student = await prismaService.student.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              enrollmentNumber: `ADV27-${suffix}`,
+              firstName: 'Clearance',
+              lastName: 'Student',
+              dob: new Date('2007-06-20'),
+              gender: 'MALE',
+              isHosteler: false,
+              status: 'ENROLLED',
+              address: '202 Clearance St',
+            },
+          });
+          studentId = student.id;
+        },
+      );
+
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv27-flow' },
+        async () => {
+          // 1. Check in then leave to Day Scholar -> updates isHosteler true -> false
+          const stay = await recordsService.recordHostelCheckIn(
+            studentId!,
+            MAIN_BRANCH_ID,
+            { checkInDate: '2026-04-01', hostelName: 'Ashoka Bhavan', roomNo: '305' },
+            actor,
+          );
+          await recordsService.markHostelLeave(
+            studentId!,
+            stay.id,
+            MAIN_BRANCH_ID,
+            { leaveDate: '2026-06-01', status: 'LEFT_TO_DAY_SCHOLAR', remarks: 'Shifted with family' },
+            actor,
+          );
+          const refreshedStudent = await prismaService.student.findUniqueOrThrow({
+            where: { id: studentId! },
+          });
+          assert.strictEqual(refreshedStudent.isHosteler, false);
+
+          // 2. Levy a ₹500 fine -> automatically creates a FINE FeeInstallment
+          const fine = await recordsService.createFineComplaint(
+            studentId!,
+            MAIN_BRANCH_ID,
+            {
+              type: 'FINE',
+              title: `Hostel Property Fine ${suffix}`,
+              description: 'Damaged study chair',
+              fineAmount: 50000,
+              incidentDate: '2026-06-02',
+            },
+            actor,
+          );
+          fineId = fine.id;
+          fineInstallmentId = fine.feeInstallmentId!;
+          assert.ok(fineInstallmentId, 'Fine must generate a FeeInstallment');
+          const instRow = await prismaService.feeInstallment.findUniqueOrThrow({
+            where: { id: fineInstallmentId },
+          });
+          fineStructureId = instRow.feeStructureId;
+          assert.strictEqual(instRow.chargeType, 'FINE');
+
+          // 3. No-Dues PDF must fail while fine installment is unpaid
+          const blockedEligibility = await recordsService.getNoDuesEligibility(
+            studentId!,
+            MAIN_BRANCH_ID,
+          );
+          assert.strictEqual(blockedEligibility.eligible, false);
+          assert.strictEqual(blockedEligibility.totalPendingDues, 50000);
+          await assert.rejects(
+            () => recordsService.generateNoDuesCertificatePdf(studentId!, MAIN_BRANCH_ID, actor),
+            /pending dues/i,
+          );
+
+          // 4. Pay the fine installment via FeesService -> auto-updates fine status to PAID
+          await feesService.processPayment(
+            studentId!,
+            fineInstallmentId,
+            50000,
+            PaymentMethod.CASH,
+            `ADV27-RCPT-${suffix}`,
+            actor,
+            undefined,
+            MAIN_BRANCH_ID,
+          );
+
+          const updatedFine = await prismaService.studentFineComplaint.findUniqueOrThrow({
+            where: { id: fineId },
+          });
+          assert.strictEqual(updatedFine.status, 'PAID');
+
+          // 5. No-Dues PDF now succeeds and writes permanent NO_DUES_CERTIFICATE_GENERATED AuditLog
+          const clearedEligibility = await recordsService.getNoDuesEligibility(
+            studentId!,
+            MAIN_BRANCH_ID,
+          );
+          assert.strictEqual(clearedEligibility.eligible, true);
+          assert.strictEqual(clearedEligibility.totalPendingDues, 0);
+
+          const pdf = await recordsService.generateNoDuesCertificatePdf(
+            studentId!,
+            MAIN_BRANCH_ID,
+            actor,
+          );
+          assert.ok(pdf.buffer.subarray(0, 5).toString('utf8').startsWith('%PDF-'));
+
+          const auditTrail = await recordsService.getStudentAuditLogs(studentId!, MAIN_BRANCH_ID, {
+            limit: 20,
+          });
+          assert.ok(
+            auditTrail.data.some((l) => l.action === 'NO_DUES_CERTIFICATE_GENERATED'),
+            'Student audit log must contain NO_DUES_CERTIFICATE_GENERATED',
+          );
+          assert.ok(
+            auditTrail.data.some((l) => l.action === 'PAYMENT'),
+            'Student audit log must contain PAYMENT linked via studentId',
+          );
+        },
+      );
+    } finally {
+      await runTestCleanup(async (tx) => {
+        if (studentId) {
+          await tx.auditLog.deleteMany({ where: { studentId } });
+          await tx.receipt.deleteMany({ where: { transaction: { studentId } } });
+          await tx.paymentTransaction.deleteMany({ where: { studentId } });
+          await tx.studentFineComplaint.deleteMany({ where: { studentId } });
+          await tx.feeInstallment.deleteMany({ where: { studentId } });
+          await tx.studentHostelStay.deleteMany({ where: { studentId } });
+          await tx.student.deleteMany({ where: { id: studentId } });
+          if (fineStructureId) {
+            const count = await tx.feeInstallment.count({ where: { feeStructureId: fineStructureId } });
+            if (count === 0) {
+              await tx.feeStructure.deleteMany({ where: { id: fineStructureId } });
+            }
+          }
         }
       });
     }

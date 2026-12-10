@@ -219,6 +219,80 @@ export const AUDIT_MODULES = [
 
 export type AuditModule = (typeof AUDIT_MODULES)[number];
 
+export const HOSTEL_STAY_STATUSES = [
+  'ACTIVE_HOSTELER',
+  'LEFT_TO_DAY_SCHOLAR',
+  'COMPLETED',
+] as const;
+
+export type HostelStayStatus = (typeof HOSTEL_STAY_STATUSES)[number];
+
+export const HOSTEL_STAY_STATUS_LABELS: Record<HostelStayStatus, string> = {
+  ACTIVE_HOSTELER: 'Active Hosteler',
+  LEFT_TO_DAY_SCHOLAR: 'Day Scholar (Left Hostel)',
+  COMPLETED: 'Stay Completed',
+};
+
+export const STUDENT_RECORD_TYPES = ['FINE', 'COMPLAINT'] as const;
+export type StudentFineComplaintType = (typeof STUDENT_RECORD_TYPES)[number];
+
+export const STUDENT_RECORD_TYPE_LABELS: Record<StudentFineComplaintType, string> = {
+  FINE: 'Fine / Penalty',
+  COMPLAINT: 'Disciplinary Complaint',
+};
+
+export const STUDENT_RECORD_STATUSES = ['OPEN', 'PAID', 'WAIVED', 'RESOLVED'] as const;
+export type StudentFineComplaintStatus = (typeof STUDENT_RECORD_STATUSES)[number];
+
+export const STUDENT_RECORD_STATUS_LABELS: Record<StudentFineComplaintStatus, string> = {
+  OPEN: 'Open',
+  PAID: 'Paid',
+  WAIVED: 'Waived',
+  RESOLVED: 'Resolved',
+};
+
+export interface PreviousSessionDueBreakdownItem {
+  sessionId: string | null;
+  sessionName: string;
+  pendingAmount: number;
+  overdueCount: number;
+}
+
+export interface NoDuesEligibilitySummary {
+  eligible: boolean;
+  studentId: string;
+  enrollmentNumber: string;
+  studentName: string;
+  totalBilled: number;
+  totalPaid: number;
+  totalPendingDues: number;
+  breakdown: {
+    tuitionPending: number;
+    hostelPending: number;
+    messPending: number;
+    inventoryPending: number;
+    finePending: number;
+    otherPending: number;
+  };
+  bySession: Array<{
+    sessionId: string | null;
+    sessionName: string;
+    pendingAmount: number;
+    unpaidCount: number;
+  }>;
+  unpaidItems: Array<{
+    installmentId: string;
+    label: string;
+    chargeType: string;
+    sessionName: string;
+    amountDue: number;
+    amountPaid: number;
+    remainingDue: number;
+    dueDate: string;
+    status: string;
+  }>;
+}
+
 export const WORKING_DAYS_OPTIONS = [
   'MONDAY',
   'TUESDAY',

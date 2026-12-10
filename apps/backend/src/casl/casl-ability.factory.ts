@@ -58,6 +58,8 @@ type AppSubjects =
   Employee: Prisma.EmployeeDelegate;
   EmployeeDocument: Prisma.EmployeeDocumentDelegate;
   InstituteSettings: Prisma.InstituteSettingsDelegate;
+  StudentHostelStay: Prisma.StudentHostelStayDelegate;
+  StudentFineComplaint: Prisma.StudentFineComplaintDelegate;
   AuditLog: Prisma.AuditLogDelegate;
 }>;
 
@@ -109,7 +111,7 @@ export class CaslAbilityFactory {
             'academic_sessions': 'AcademicSession',
             'sessions': 'AcademicSession',
             'leads': 'Lead',
-            'students': 'Student',
+            'students': ['Student', 'StudentHostelStay', 'StudentFineComplaint'],
             'guardians': 'Guardian',
             'documents': 'Document',
             'courses': 'Course',

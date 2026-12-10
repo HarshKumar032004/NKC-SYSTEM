@@ -101,10 +101,52 @@ const HANDLED_EXPLICITLY: Array<{ method: string; regex: RegExp }> = [
   { method: 'PATCH', regex: /^\/students\/[^/]+\/?$/i },
   { method: 'POST', regex: /^\/students\/[^/]+\/transfer-batch\/?$/i },
   { method: 'PATCH', regex: /^\/students\/[^/]+\/status\/?$/i },
+  { method: 'POST', regex: /^\/students\/[^/]+\/hostel-history\/check-in\/?$/i },
+  { method: 'PATCH', regex: /^\/students\/[^/]+\/hostel-history\/[^/]+(?:\/leave)?\/?$/i },
+  { method: 'POST', regex: /^\/students\/[^/]+\/fines-complaints\/?$/i },
+  { method: 'PATCH', regex: /^\/students\/[^/]+\/fines-complaints\/[^/]+\/?$/i },
   { method: 'POST', regex: /^\/fees\/student\/[^/]+\/installments\/[^/]+\/pay\/?$/i },
+  { method: 'POST', regex: /^\/fees\/assign-plan\/?$/i },
+  { method: 'POST', regex: /^\/operations\/inventory\/[^/]+\/issue\/?$/i },
   { method: 'POST', regex: /^\/admissions\/leads\/[^/]+\/convert\/?$/i },
   { method: 'POST', regex: /^\/auth\/mfa\/disable\/?$/i },
 ];
+
+export interface AuditFieldChangeItem {
+  field: string;
+  label: string;
+  before: unknown;
+  after: unknown;
+}
+
+export function buildAuditFieldChanges(
+  oldRecord: Record<string, unknown> | null | undefined,
+  newRecord: Record<string, unknown> | null | undefined,
+  trackedFields: Array<{ key: string; label: string }>,
+): AuditFieldChangeItem[] {
+  if (!oldRecord || !newRecord) return [];
+  const normalizeVal = (val: unknown): string => {
+    if (val === undefined || val === null) return '';
+    if (val instanceof Date) return val.toISOString();
+    if (typeof val === 'object') return JSON.stringify(val);
+    return String(val);
+  };
+
+  const changes: AuditFieldChangeItem[] = [];
+  for (const { key, label } of trackedFields) {
+    const before = oldRecord[key] ?? null;
+    const after = newRecord[key] ?? null;
+    if (normalizeVal(before) !== normalizeVal(after)) {
+      changes.push({
+        field: key,
+        label,
+        before: before instanceof Date ? before.toISOString().slice(0, 10) : before,
+        after: after instanceof Date ? after.toISOString().slice(0, 10) : after,
+      });
+    }
+  }
+  return changes;
+}
 
 function stripApiPrefix(urlPath: string): string {
   const clean = urlPath.split('?')[0] || '/';

@@ -7,6 +7,7 @@ import { sanitizeAuditPayload } from './audit.sanitizer';
 export interface RecordAuditParams {
   userId?: string | null;
   branchId?: string | null;
+  studentId?: string | null;
   branchName?: string | null;
   actorName?: string | null;
   actorRole?: string | null;
@@ -27,11 +28,20 @@ export interface QueryAuditLogsFilter {
   module?: string;
   action?: AuditAction;
   actorId?: string;
+  studentId?: string;
+  entity?: string;
   fromDate?: string;
   toDate?: string;
   search?: string;
   page?: number;
   limit?: number;
+}
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeUuid(value?: string | null): string | null {
+  const trimmed = value?.trim();
+  return trimmed && UUID_REGEX.test(trimmed) ? trimmed : null;
 }
 
 function escapeCsvCell(value: unknown): string {
@@ -87,11 +97,15 @@ export class AuditService {
 
         const resolvedBranchName = params.branchName ?? branch?.name ?? null;
         const resolvedActorName = params.actorName ?? user?.name ?? user?.email ?? null;
+        const resolvedStudentId =
+          normalizeUuid(params.studentId) ??
+          (params.entity === 'Student' ? normalizeUuid(params.entityId) : null);
 
         await this.prisma.auditLog.create({
           data: {
             userId: params.userId ?? null,
             branchId: effectiveBranchId,
+            ...(resolvedStudentId ? { studentId: resolvedStudentId } : {}),
             branchName: resolvedBranchName,
             actorName: resolvedActorName,
             actorRole: params.actorRole ?? null,
@@ -185,6 +199,14 @@ export class AuditService {
       where.userId = filter.actorId;
     }
 
+    if (filter.studentId) {
+      where.studentId = filter.studentId;
+    }
+
+    if (filter.entity) {
+      where.entity = filter.entity;
+    }
+
     if (filter.fromDate || filter.toDate) {
       const createdAt: Prisma.DateTimeFilter = {};
       if (filter.fromDate) {
@@ -213,6 +235,9 @@ export class AuditService {
         { branchName: { contains: q, mode: 'insensitive' } },
         { entity: { contains: q, mode: 'insensitive' } },
         { entityId: { contains: q, mode: 'insensitive' } },
+        { student: { firstName: { contains: q, mode: 'insensitive' } } },
+        { student: { lastName: { contains: q, mode: 'insensitive' } } },
+        { student: { enrollmentNumber: { contains: q, mode: 'insensitive' } } },
       ];
     }
 
@@ -253,6 +278,9 @@ export class AuditService {
             },
             branch: {
               select: { id: true, name: true, code: true },
+            },
+            student: {
+              select: { id: true, firstName: true, lastName: true, enrollmentNumber: true },
             },
           },
         }),
@@ -372,5 +400,11 @@ export class AuditService {
     );
 
     return [header, ...lines].join('\n');
+  }
+
+  blockDeletion(): never {
+    throw new ForbiddenException(
+      'Audit logs are immutable and permanently retained and cannot be deleted.',
+    );
   }
 }

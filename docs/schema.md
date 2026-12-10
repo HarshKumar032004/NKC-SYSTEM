@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-08
+> Last verified against codebase: 2026-12-10
 > Update this file when: any Prisma migration runs, a column is added/changed/removed, or a new enum value is introduced.
 
 # NKC IMS — Database Schema Reference
@@ -22,9 +22,9 @@
 | `EnrollmentStatus` | `ACTIVE` `DROPPED` `COMPLETED` `TRANSFERRED` |
 | `AttendanceStatus` | `PRESENT` `ABSENT` `LATE` `EXCUSED` |
 | `FeeStatus` | `PENDING` `PAID` `OVERDUE` `WAIVED` |
-| `AuditAction` | `CREATE` `UPDATE` `DELETE` `LOGIN` `LOGOUT` `PASSWORD_CHANGE` `EXPORT` `SECURITY` |
+| `AuditAction` | `CREATE` `UPDATE` `DELETE` `LOGIN` `LOGOUT` `PASSWORD_CHANGE` `EXPORT` `SECURITY` `NO_DUES_CERTIFICATE_GENERATED` |
 | `LeadStatus` | `NEW` `CONTACTED` `DEMO_SCHEDULED` `COUNSELED` `ADMISSION_PENDING` `CONVERTED` `LOST` |
-| `InstallmentStatus` | `PENDING` `PARTIALLY_PAID` `PAID` `OVERDUE` |
+| `InstallmentStatus` | `PENDING` `PARTIALLY_PAID` `PAID` `OVERDUE` `WAIVED` |
 | `PaymentMethod` | `CASH` `UPI` `BANK_TRANSFER` `CHEQUE` `CARD` `ONLINE` `OTHER` |
 | `PaymentStatus` | `SUCCESS` `FAILED` `PENDING` |
 | `PaymentType` | `LUMP_SUM` `INSTALLMENT` |
@@ -35,7 +35,7 @@
 | `NotificationStatus` | `QUEUED` `SENT` `DELIVERED` `FAILED` |
 | `PayrollStatus` | `PENDING` `PROCESSED` `PAID` |
 | `InventoryCategory` | `BOOK` `STUDY_MATERIAL` `UNIFORM` `LAB_KIT` `STATIONERY` `ID_ACCESSORIES` `MERCH` `EQUIPMENT` `CONSUMABLE` `FURNITURE` `OTHER` |
-| `FeeChargeType` | `TUITION_INSTALLMENT` `HOSTEL_MESS` `COMBINED_INSTALLMENT` `INVENTORY_ITEM` `OTHER` |
+| `FeeChargeType` | `TUITION_INSTALLMENT` `HOSTEL_MESS` `COMBINED_INSTALLMENT` `INVENTORY_ITEM` `FINE` `OTHER` |
 | `InventoryIssueType` | `STUDENT_ISSUE` `INTERNAL_USE` `RESTOCK` `ADJUSTMENT` |
 | `StockTransactionType` | `IN` `OUT` |
 | `ExpenseCategory` | `ELECTRICAL` `PLUMBING` `HVAC_AC` `FURNITURE` `CLEANING_HOUSEKEEPING` `IT_EQUIPMENT` `INTERNET_UTILITIES` `RENT_LEASE` `SECURITY` `TRANSPORT_FUEL` `MESS_KITCHEN` `BUILDING_REPAIR` `STATIONERY_SUPPLIES` `ELECTRONICS` `MAINTENANCE` `STATIONERY` `UTILITIES` `OTHER` |
@@ -48,6 +48,9 @@
 | `PaymentFrequency` | `MONTHLY` `WEEKLY` `DAILY` |
 | `EmployeeStatus` | `ACTIVE` `ON_LEAVE` `INACTIVE` `TERMINATED` |
 | `EmployeeDocumentType` | `ID_PROOF` `RESUME` `JOINING_LETTER` `POLICE_VERIFICATION` `DRIVING_LICENSE` `EXPERIENCE_CERT` `OTHER` |
+| `HostelStayStatus` | `ACTIVE_HOSTELER` `LEFT_TO_DAY_SCHOLAR` `COMPLETED` |
+| `StudentFineComplaintType` | `FINE` `COMPLAINT` |
+| `StudentFineComplaintStatus` | `OPEN` `PAID` `WAIVED` `RESOLVED` |
 | `RoomType` | `CLASSROOM` `SCIENCE_LAB` `COMPUTER_LAB` `SEMINAR_HALL` `AUDITORIUM` `LIBRARY` `OFFICE` `OTHER` |
 
 ---
@@ -311,9 +314,10 @@
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | |
-| `student_id` | UUID FK → `students` | |
+| `student_id` | UUID FK → `students` | Nullable (`SET NULL`) — session tracking for fee carryover & No-Dues breakdown uses `fee_installments.session_id` |
+| `session_id` | UUID FK → `academic_sessions`? | Nullable (`SET NULL`) |
 | `fee_structure_id` | UUID FK → `fee_structures` | |
-| `charge_type` | FeeChargeType | Default `COMBINED_INSTALLMENT` (incl. `INVENTORY_ITEM`) |
+| `charge_type` | FeeChargeType | Default `COMBINED_INSTALLMENT` (incl. `INVENTORY_ITEM`, `FINE`) |
 | `installment_number` | Int? | `1..N` sequence number |
 | `total_installments` | Int? | Total installments in assigned plan |
 | `label` | VarChar(200)? | Descriptive charge/tranche label |
@@ -398,6 +402,7 @@
 | `id` | UUID PK | |
 | `user_id` | UUID FK → `users` | SetNull on delete |
 | `branch_id` | UUID FK → `branches`? | Nullable (global/system events) |
+| `student_id` | UUID FK → `students`? | Nullable (`SET NULL`) — direct student profile audit indexing |
 | `branch_name` | VarChar(150)? | Denormalized branch name snapshot |
 | `actor_name` | VarChar(150)? | Denormalized actor display snapshot |
 | `actor_role` | VarChar(50)? | |
@@ -412,8 +417,45 @@
 | `ip_address` | VarChar(45) | IPv6-safe |
 | `user_agent` | Text? | |
 | `created_at` | Timestamptz | |
-- **No `updated_at`** — strictly immutable, never UPDATE/DELETE
-- **Indexes:** `(user_id, created_at)`, `(branch_id, created_at)`, `(module, created_at)`, `(entity, entity_id)`, `(entity, entity_id, created_at)`, `(action, created_at)`
+- **No `updated_at`** — strictly immutable, never UPDATE/DELETE (`BEFORE DELETE` PostgreSQL trigger enforces permanent retention; test teardown allowed only on `*test*` DBs with `app.allow_test_cleanup = 'true'`)
+- **Indexes:** `(user_id, created_at)`, `(branch_id, created_at)`, `(branch_id, student_id, created_at)`, `(module, created_at)`, `(entity, entity_id)`, `(entity, entity_id, created_at)`, `(action, created_at)`
+
+### `student_hostel_stays` (`@@map("student_hostel_stays")`, RLS enabled)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK → `branches` | RLS branch-isolated |
+| `student_id` | UUID FK → `students` | OnDelete Cascade |
+| `session_id` | UUID FK → `academic_sessions`? | Nullable (`SET NULL`) |
+| `check_in_date` | Date | |
+| `leave_date` | Date? | Nullable — set when leaving hostel / transitioning to Day Scholar |
+| `hostel_name` | VarChar(120)? | |
+| `room_no` | VarChar(60)? | |
+| `status` | HostelStayStatus | Default `ACTIVE_HOSTELER` |
+| `remarks` | Text? | |
+| `recorded_by_id`, `updated_by_id` | UUID FK → `users` | |
+| `created_at`, `updated_at` | Timestamptz | |
+- **Indexes:** `(branch_id, student_id)`, `(branch_id, status)`, `(student_id, check_in_date)`
+
+### `student_fines_complaints` (`@@map("student_fines_complaints")`, RLS enabled)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK → `branches` | RLS branch-isolated |
+| `student_id` | UUID FK → `students` | OnDelete Cascade |
+| `session_id` | UUID FK → `academic_sessions`? | Nullable (`SET NULL`) |
+| `type` | StudentFineComplaintType | `FINE` or `COMPLAINT` |
+| `title` | VarChar(200) | |
+| `description` | Text | |
+| `incident_date` | Date | |
+| `fine_amount` | Int | **Paise** (`0` for complaints, `>= 100` for fines) |
+| `fee_installment_id` | UUID FK → `fee_installments`? | Unique nullable link to generated `FINE` installment |
+| `status` | StudentFineComplaintStatus | Default `OPEN` (`PAID` auto-synced when installment settles) |
+| `recorded_by_id`, `resolved_by_id` | UUID FK → `users` | |
+| `resolved_at` | Timestamptz? | |
+| `resolution_remarks` | Text? | |
+| `created_at`, `updated_at` | Timestamptz | |
+- **Indexes:** `(branch_id, student_id, type)`, `(branch_id, status)`, `(fee_installment_id)`
 
 ### `leads`
 | Column | Type | Notes |
@@ -656,6 +698,7 @@ Each view has a **UNIQUE index** required for `REFRESH MATERIALIZED VIEW CONCURR
 | `prisma/migrations/20261206190000_sprint2_student_exam_room_upgrades/` | Added `RoomType` enum + rich `rooms` metadata (`room_type`, `floor`, `building`, `facilities`, `description`, `is_active`), `students` personal/address/emergency columns (`category`, `nationality`, `city`, `state`, `pincode`, `emergency_contact_name`, `emergency_contact_phone`), `exam_results.is_absent` & `DOUBLE PRECISION` marks, and optional `room_id` FKs on `exams` and `maintenance_expenses` with `nkc_app` grants preserved |
 | `prisma/migrations/20261207160000_sprint3_fee_inventory_idcard_upgrades/` | Extended `fee_structures` and `fee_installments` for tuition/hostel/mess breakdowns & percentage discounts, added `inventory_issuances` table with PostgreSQL FORCE RLS + `nkc_app` grants, and upgraded `inventory_items` & R2 ID Card metadata |
 | `prisma/migrations/20261207180000_sprint4_employees_maintenance_settings_audit/` | Added `employees`, `employee_documents`, `institute_settings` tables + backfilled teachers to `employees`, extended `payroll_records` (`employee_id`), `maintenance_expenses` (vendor/payment/work status fields), `audit_logs` (`branch_id`, `module`, `summary`, `metadata`, `SECURITY` enum), enabled FORCE RLS + `nkc_app` grants, and seeded `employees`/`settings` permissions |
+| `prisma/migrations/20261210123000_sprint_a_hostel_fines_carryover_permanent_logs/` | Added `student_hostel_stays` and `student_fines_complaints` tables (with FORCE RLS, `tenant_isolation` policies, and `nkc_app` grants), `fee_installments.session_id`, `audit_logs.student_id` + index `(branch_id, student_id, created_at)`, `WAIVED` / `FINE` / `NO_DUES_CERTIFICATE_GENERATED` enum values, and permanent retention `BEFORE DELETE` DB triggers on `leads` and `audit_logs` |
 | `prisma/migrations/materialized_views.sql` | **Manual SQL** — not a Prisma migration; must be run separately |
 
 ---
