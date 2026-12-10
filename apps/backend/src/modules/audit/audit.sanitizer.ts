@@ -111,6 +111,7 @@ const HANDLED_EXPLICITLY: Array<{ method: string; regex: RegExp }> = [
   { method: 'POST', regex: /^\/fees\/assign-plan\/?$/i },
   { method: 'PATCH', regex: /^\/bank-accounts\/[^/]+\/balance\/?$/i },
   { method: 'POST', regex: /^\/operations\/inventory\/[^/]+\/issue\/?$/i },
+  { method: 'POST', regex: /^\/operations\/inventory\/issue-kit\/?$/i },
   { method: 'POST', regex: /^\/admissions\/leads\/[^/]+\/convert\/?$/i },
   { method: 'POST', regex: /^\/auth\/mfa\/disable\/?$/i },
 ];
@@ -362,8 +363,14 @@ export function classifyHttpAuditEvent(
           : 'Updated timetable class slot';
   } else if (path.startsWith('/operations/inventory')) {
     module = 'INVENTORY';
-    entity = 'InventoryItem';
-    if (path.includes('/issue')) {
+    entity = path.includes('/admission-kits') ? 'AdmissionKitItem' : 'InventoryItem';
+    if (path.includes('/admission-kits')) {
+      const kitLabel = (response?.name || body?.name || 'admission kit item') as string;
+      summary =
+        upperMethod === 'POST'
+          ? `Added admission kit item "${kitLabel}"`
+          : `Updated admission kit item "${kitLabel}"`;
+    } else if (path.includes('/issue')) {
       action = AuditAction.ISSUE;
       const qty = body?.quantity ?? '';
       summary = `Issued inventory stock (Qty: ${qty}, Mode: ${body?.issueType || 'STUDENT_ISSUE'})`;

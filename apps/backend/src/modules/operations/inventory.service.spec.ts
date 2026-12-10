@@ -398,4 +398,341 @@ describe('Sprint 3 InventoryService — Atomic Stock & Paid Fee Auto-Billing', (
     assert.strictEqual(issuancePayload.studentId, null);
     assert.strictEqual(stock, 5);
   });
+
+  it('records InventoryPurchase invoice/supplier metadata on create & restock and computes accurate KPIs', async () => {
+    const purchases: any[] = [];
+    const createdItems: any[] = [];
+
+    const mockPrisma: any = {
+      inventoryItem: {
+        findMany: async () => [
+          {
+            stockQuantity: 18,
+            minStockThreshold: 5,
+            price: 65000,
+            unitPurchaseCost: 40000,
+          },
+          {
+            stockQuantity: 3,
+            minStockThreshold: 5,
+            price: 30000,
+            unitPurchaseCost: 20000,
+          },
+        ],
+      },
+      inventoryPurchase: {
+        aggregate: async () => ({
+          _sum: {
+            totalAmount: purchases.reduce((sum, p) => sum + p.totalAmount, 0),
+          },
+          _count: { _all: purchases.length },
+        }),
+      },
+      inventoryIssuance: {
+        aggregate: async () => ({ _sum: { totalAmount: 95000 } }),
+        count: async ({ where }: any) => {
+          if (where.settlementStatus === 'FREE_ADMISSION_KIT') return 4;
+          if (where.wasPreviouslyIssued === true) return 2;
+          if (where.isSuperAdminDiscounted === true) return 1;
+          return 0;
+        },
+      },
+      $transaction: async (cb: any) =>
+        cb({
+          inventoryItem: {
+            create: async ({ data }: any) => {
+              const row = { id: 'item-bag-1', ...data };
+              createdItems.push(row);
+              return row;
+            },
+            findFirst: async () => createdItems[0],
+            updateMany: async () => ({ count: 1 }),
+            update: async ({ data }: any) => {
+              Object.assign(createdItems[0], data);
+              createdItems[0].stockQuantity += 10;
+              return createdItems[0];
+            },
+          },
+          stockTransaction: { create: async () => ({ id: 'stx-p' }) },
+          inventoryPurchase: {
+            create: async ({ data }: any) => {
+              const row = { id: `pur-${purchases.length + 1}`, ...data };
+              purchases.push(row);
+              return row;
+            },
+          },
+          inventoryIssuance: {
+            create: async ({ data }: any) => ({ id: `iss-${purchases.length + 1}`, ...data }),
+          },
+        }),
+    };
+
+    const service = new InventoryService(mockPrisma);
+    await service.addInventoryItem(
+      branchId,
+      {
+        name: 'Student Bag',
+        category: InventoryCategory.MERCH,
+        sku: 'BAG-2026',
+        price: 65000,
+        unitPurchaseCost: 40000,
+        totalPurchaseAmount: 400000,
+        minStockThreshold: 5,
+        initialStock: 10,
+        isStudentIssuable: true,
+        isPaidForStudent: false,
+        invoiceNumber: 'INV-101',
+        buyerName: 'Ramesh Verma',
+        supplierName: 'Kota Bags Co',
+        supplierContact: '9876543210',
+        purchaseDate: '2026-12-01T00:00:00.000Z',
+      },
+      userId,
+    );
+
+    await service.restockItem(
+      branchId,
+      userId,
+      'item-bag-1',
+      {
+        quantity: 10,
+        unitCost: 42000,
+        totalAmount: 420000,
+        invoiceNumber: 'INV-102',
+        buyerName: 'Ramesh Verma',
+        supplierName: 'Kota Bags Co',
+        supplierContact: '9876543210',
+        remarks: 'Second lot',
+      },
+      undefined,
+      { name: 'Ramesh Verma', role: 'SUPER_ADMIN' },
+    );
+
+    assert.strictEqual(purchases.length, 2);
+    assert.strictEqual(purchases[0].invoiceNumber, 'INV-101');
+    assert.strictEqual(purchases[1].invoiceNumber, 'INV-102');
+    assert.strictEqual(purchases[1].supplierName, 'Kota Bags Co');
+
+    const kpis = await service.getInventoryKpis(branchId);
+    assert.strictEqual(kpis.totalItems, 2);
+    assert.strictEqual(kpis.totalStockUnits, 21);
+    assert.strictEqual(kpis.lowStockCount, 1);
+    assert.strictEqual(kpis.totalPurchasedAmount, 820000);
+    assert.strictEqual(kpis.totalInventoryExpense, 820000);
+    assert.strictEqual(kpis.currentStockValue, 18 * 40000 + 3 * 20000);
+    assert.strictEqual(kpis.totalIssuedValue, 95000);
+    assert.strictEqual(kpis.freeKitIssuedCount, 4);
+    assert.strictEqual(kpis.chargedRepeatCount, 2);
+    assert.strictEqual(kpis.superAdminDiscountCount, 1);
+  });
+
+  it('auto-issues first-time admission kit item FREE and charges repeat issuance to FeeInstallment', async () => {
+    let stock = 10;
+    const pastIssuances: any[] = [];
+    const createdInstallments: any[] = [];
+
+    const mockPrisma: any = {
+      $transaction: async (cb: any) =>
+        cb({
+          inventoryItem: {
+            findFirst: async () => ({
+              id: itemId,
+              branchId,
+              name: 'Physics Mechanics Module',
+              category: InventoryCategory.STUDY_MATERIAL,
+              sku: 'PHY-MOD-1',
+              stockQuantity: stock,
+              minStockThreshold: 2,
+              price: 50000,
+              isStudentIssuable: true,
+              isPaidForStudent: false,
+              unit: 'pcs',
+            }),
+            updateMany: async ({ data }: any) => {
+              if (stock < data.stockQuantity.decrement) return { count: 0 };
+              stock -= data.stockQuantity.decrement;
+              return { count: 1 };
+            },
+          },
+          student: {
+            findFirst: async () => ({
+              id: studentId,
+              sessionId: '55555555-5555-4555-8555-555555555555',
+              admittedById: '99999999-9999-4999-8999-999999999999',
+              admittedBy: { id: '99999999-9999-4999-8999-999999999999', name: 'Counselor A', email: 'c@nkc.test' },
+            }),
+          },
+          admissionKitItem: {
+            findFirst: async () => ({
+              id: 'kit-phy-1',
+              branchId,
+              name: 'Module 1: Mechanics',
+              unitPrice: 50000,
+              isIncludedFreeOnAdmission: true,
+              maxFreeQuantity: 1,
+              size: null,
+              color: null,
+              parent: { id: 'kit-phy-root', name: 'Physics', subjectName: 'Physics' },
+            }),
+          },
+          inventoryIssuance: {
+            count: async () => pastIssuances.length,
+            create: async ({ data }: any) => {
+              const row = {
+                id: `iss-kit-${pastIssuances.length + 1}`,
+                ...data,
+                feeInstallment:
+                  createdInstallments.find((c) => c.id === data.feeInstallmentId) ?? null,
+              };
+              pastIssuances.push(row);
+              return row;
+            },
+          },
+          stockTransaction: { create: async () => ({ id: 'stx-k' }) },
+          $queryRaw: async () => [],
+          feeStructure: {
+            findFirst: async () => ({ id: 'sys-inv-struct', name: 'Inventory & Materials' }),
+          },
+          feeInstallment: {
+            create: async ({ data }: any) => {
+              const row = { id: `inst-repeat-${createdInstallments.length + 1}`, ...data };
+              createdInstallments.push(row);
+              return row;
+            },
+          },
+        }),
+    };
+
+    const service = new InventoryService(mockPrisma);
+
+    // 1st issue -> FREE Admission Kit
+    const first = await service.issueInventory(
+      branchId,
+      userId,
+      itemId,
+      { issueType: InventoryIssueType.STUDENT_ISSUE, studentId, quantity: 1 },
+      { actorName: 'Staff User', actorRole: 'BRANCH_ADMIN' },
+    );
+    assert.strictEqual(first.issuance.settlementStatus, 'FREE_ADMISSION_KIT');
+    assert.strictEqual(first.issuance.wasPreviouslyIssued, false);
+    assert.strictEqual(first.issuance.chargedUnitPrice, 0);
+    assert.strictEqual(first.issuance.admissionTakenByName, 'Counselor A');
+    assert.strictEqual(createdInstallments.length, 0);
+
+    // 2nd (repeat) issue -> CHARGED_TO_FEE_LEDGER automatically!
+    const repeat = await service.issueInventory(
+      branchId,
+      userId,
+      itemId,
+      { issueType: InventoryIssueType.STUDENT_ISSUE, studentId, quantity: 1 },
+      { actorName: 'Staff User', actorRole: 'BRANCH_ADMIN' },
+    );
+    assert.strictEqual(repeat.issuance.settlementStatus, 'CHARGED_TO_FEE_LEDGER');
+    assert.strictEqual(repeat.issuance.wasPreviouslyIssued, true);
+    assert.strictEqual(repeat.issuance.chargedUnitPrice, 50000);
+    assert.strictEqual(repeat.issuance.totalChargedAmount, 50000);
+    assert.strictEqual(createdInstallments.length, 1);
+    assert.strictEqual(createdInstallments[0].otherComponent, 50000);
+    assert.strictEqual(stock, 8);
+  });
+
+  it('enforces SUPER_ADMIN-only customUnitPrice override and settles discounted price without adding fee debt', async () => {
+    let stock = 5;
+    let feeCreated = false;
+    let createdIssuance: any = null;
+
+    const mockPrisma: any = {
+      $transaction: async (cb: any) =>
+        cb({
+          inventoryItem: {
+            findFirst: async () => ({
+              id: itemId,
+              branchId,
+              name: 'Institute T-Shirt',
+              category: InventoryCategory.UNIFORM,
+              sku: 'TSHIRT-L',
+              stockQuantity: stock,
+              minStockThreshold: 2,
+              price: 50000,
+              isStudentIssuable: true,
+              isPaidForStudent: true,
+              unit: 'pcs',
+            }),
+            updateMany: async ({ data }: any) => {
+              stock -= data.stockQuantity.decrement;
+              return { count: 1 };
+            },
+          },
+          student: {
+            findFirst: async () => ({
+              id: studentId,
+              sessionId: '55555555-5555-4555-8555-555555555555',
+              admittedById: userId,
+              admittedBy: { id: userId, name: 'Super Admin', email: 'sa@nkc.test' },
+            }),
+          },
+          inventoryIssuance: {
+            count: async () => 1,
+            create: async ({ data }: any) => {
+              createdIssuance = { id: 'iss-sa', ...data, feeInstallment: null };
+              return createdIssuance;
+            },
+          },
+          stockTransaction: { create: async () => ({ id: 'stx-sa' }) },
+          feeInstallment: {
+            create: async () => {
+              feeCreated = true;
+              return null;
+            },
+          },
+        }),
+    };
+
+    const service = new InventoryService(mockPrisma);
+
+    await assert.rejects(
+      () =>
+        service.issueInventory(
+          branchId,
+          userId,
+          itemId,
+          {
+            issueType: InventoryIssueType.STUDENT_ISSUE,
+            studentId,
+            quantity: 1,
+            variantSize: 'L',
+            customUnitPrice: 30000,
+          },
+          { actorName: 'Branch Admin', actorRole: 'BRANCH_ADMIN' },
+        ),
+      (err: any) =>
+        err?.getStatus?.() === 403 &&
+        err.message.includes('Only Super Admin can issue inventory items at a custom discounted price.'),
+    );
+
+    const saResult = await service.issueInventory(
+      branchId,
+      userId,
+      itemId,
+      {
+        issueType: InventoryIssueType.STUDENT_ISSUE,
+        studentId,
+        quantity: 1,
+        variantSize: 'L',
+        variantColor: 'Emerald',
+        customUnitPrice: 30000,
+        discountRemark: 'Financial aid replacement',
+      },
+      { actorName: 'Super Admin', actorRole: 'SUPER_ADMIN' },
+    );
+
+    assert.strictEqual(feeCreated, false);
+    assert.strictEqual(saResult.issuance.settlementStatus, 'SUPER_ADMIN_SETTLED');
+    assert.strictEqual(saResult.issuance.isSuperAdminDiscounted, true);
+    assert.strictEqual(saResult.issuance.originalUnitPrice, 50000);
+    assert.strictEqual(saResult.issuance.chargedUnitPrice, 30000);
+    assert.strictEqual(saResult.issuance.variantSize, 'L');
+    assert.match(saResult.issuance.superAdminDiscountRemark ?? '', /₹500 → ₹300/);
+    assert.strictEqual(stock, 4);
+  });
 });

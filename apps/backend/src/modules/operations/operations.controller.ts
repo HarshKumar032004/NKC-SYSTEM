@@ -35,12 +35,15 @@ import {
   AddStockDto,
   BulkIdCardDto,
   CreateAcademicSessionDto,
+  CreateAdmissionKitItemDto,
   CreateBatchDto,
   CreateRoomDto,
+  IssueAdmissionKitDto,
   IssueInventoryDto,
   IssueMaterialDto,
   RestockInventoryItemDto,
   UpdateAcademicSessionDto,
+  UpdateAdmissionKitItemDto,
   UpdateBatchDto,
   UpdateCourseDto,
   UpdateInventoryItemDto,
@@ -683,6 +686,107 @@ export class OperationsController {
     });
   }
 
+  @Get('inventory/kpis')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'InventoryItem') || ability.can(Action.Read, 'Branch'),
+  )
+  async getInventoryKpis(@ActiveBranch() branchId: string) {
+    return this.inventoryService.getInventoryKpis(branchId);
+  }
+
+  @Get('inventory/purchases')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'InventoryItem') || ability.can(Action.Read, 'Branch'),
+  )
+  async getInventoryPurchases(
+    @ActiveBranch() branchId: string,
+    @Query('itemId') itemId?: string,
+  ) {
+    return this.inventoryService.getPurchaseHistory(branchId, itemId?.trim() || undefined);
+  }
+
+  @Get('inventory/admission-kits')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'InventoryItem') ||
+      ability.can(Action.Read, 'Student') ||
+      ability.can(Action.Read, 'Branch'),
+  )
+  async getAdmissionKitTree(@ActiveBranch() branchId: string) {
+    return this.inventoryService.getAdmissionKitTree(branchId);
+  }
+
+  @Post('inventory/admission-kits/bootstrap')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Create, 'InventoryItem') ||
+      ability.can(Action.Manage, 'InventoryItem') ||
+      ability.can(Action.Manage, 'Branch'),
+  )
+  async bootstrapDefaultAdmissionKit(@ActiveBranch() branchId: string, @Req() req: any) {
+    return this.inventoryService.bootstrapDefaultAdmissionKit(branchId, req.user?.id ?? null);
+  }
+
+  @Post('inventory/admission-kits')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Create, 'InventoryItem') ||
+      ability.can(Action.Manage, 'InventoryItem') ||
+      ability.can(Action.Manage, 'Branch'),
+  )
+  async createAdmissionKitItem(
+    @ActiveBranch() branchId: string,
+    @Body() data: CreateAdmissionKitItemDto,
+    @Req() req: any,
+  ) {
+    return this.inventoryService.createAdmissionKitItem(branchId, data, req.user?.id ?? null);
+  }
+
+  @Patch('inventory/admission-kits/:id')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Update, 'InventoryItem') ||
+      ability.can(Action.Manage, 'InventoryItem') ||
+      ability.can(Action.Manage, 'Branch'),
+  )
+  async updateAdmissionKitItem(
+    @ActiveBranch() branchId: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() data: UpdateAdmissionKitItemDto,
+  ) {
+    return this.inventoryService.updateAdmissionKitItem(branchId, id, data);
+  }
+
+  @Post('inventory/issue-kit')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Create, 'MaterialIssue') ||
+      ability.can(Action.Update, 'InventoryItem') ||
+      ability.can(Action.Manage, 'InventoryItem') ||
+      ability.can(Action.Manage, 'Branch'),
+  )
+  async issueAdmissionKit(
+    @ActiveBranch() branchId: string,
+    @Req() req: any,
+    @Body() data: IssueAdmissionKitDto,
+  ) {
+    return this.inventoryService.issueAdmissionKit(branchId, req.user.id, data, {
+      actorName: req.user?.name || req.user?.email || null,
+      actorRole: req.user?.role || null,
+      ip: req.ip,
+      userAgent: req.headers?.['user-agent'],
+    });
+  }
+
   @Post('inventory')
   @UseGuards(JwtAuthGuard, PoliciesGuard)
   @CheckPolicies(
@@ -693,9 +797,10 @@ export class OperationsController {
   )
   async addInventoryItem(
     @ActiveBranch() branchId: string,
-    @Body() data: AddInventoryItemDto
+    @Body() data: AddInventoryItemDto,
+    @Req() req: any,
   ) {
-    return this.inventoryService.addInventoryItem(branchId, data);
+    return this.inventoryService.addInventoryItem(branchId, data, req.user?.id ?? null);
   }
 
   @Patch('inventory/:id')
@@ -752,7 +857,10 @@ export class OperationsController {
     @Req() req: any,
     @Body() data: RestockInventoryItemDto,
   ) {
-    return this.inventoryService.restockItem(branchId, req.user.id, id, data.quantity, data.remarks);
+    return this.inventoryService.restockItem(branchId, req.user.id, id, data, undefined, {
+      name: req.user?.name || req.user?.email || null,
+      role: req.user?.role || null,
+    });
   }
 
   @Post('inventory/stock')

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AdmissionKitSelectionInputSchema } from './operations.js';
 
 export const STUDENT_CATEGORIES = [
   'GENERAL',
@@ -57,6 +58,9 @@ export const CreateStudentSchema = z.object({
   
   // Link to Lead
   leadId: z.string().uuid().optional(),
+
+  // Optional Admission Kit free first-time issuance selections
+  admissionKitSelections: z.array(AdmissionKitSelectionInputSchema).optional(),
 });
 
 export type CreateStudentDto = z.infer<typeof CreateStudentSchema>;

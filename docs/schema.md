@@ -56,6 +56,8 @@
 | `StudentFineComplaintType` | `FINE` `COMPLAINT` |
 | `StudentFineComplaintStatus` | `OPEN` `PAID` `WAIVED` `RESOLVED` |
 | `RoomType` | `CLASSROOM` `SCIENCE_LAB` `COMPUTER_LAB` `SEMINAR_HALL` `AUDITORIUM` `LIBRARY` `OFFICE` `OTHER` |
+| `AdmissionKitCategory` | `BAG` `MODULE` `APPAREL` `ACCESSORY` `OTHER` |
+| `InventorySettlementStatus` | `FREE_ADMISSION_KIT` `CHARGED_TO_FEE_LEDGER` `PAID_ON_ISSUE` `SUPER_ADMIN_SETTLED` |
 
 ---
 
@@ -163,9 +165,10 @@
 | `tuition_discount_percent` | Decimal(5,2) | Default 0 — applied strictly to Tuition Fee ONLY |
 | `tuition_discount_amount` | Int | **Paise** (computed tuition rebate total) |
 | `payment_type` | PaymentType | Default `LUMP_SUM` |
+| `admitted_by_id` | UUID? FK → `users` | Staff/counselor who admitted the student (`SET NULL`) |
 | `created_at`, `updated_at` | Timestamptz | |
 | `deleted_at` | Timestamptz? | **Soft delete** — always filter `deletedAt: null` |
-- **Indexes:** `(branch_id, created_at)`, `(branch_id, status)`, `(branch_id, deleted_at, created_at)`, `(branch_id, status, admission_date)`, `(branch_id, session_id)`, `(branch_id, course_id)`
+- **Indexes:** `(branch_id, created_at)`, `(branch_id, status)`, `(branch_id, deleted_at, created_at)`, `(branch_id, status, admission_date)`, `(branch_id, session_id)`, `(branch_id, course_id)`, `(branch_id, admitted_by_id)`
 
 ### `documents`
 | Column | Type | Notes |
@@ -628,14 +631,59 @@
 | `name` | VarChar | |
 | `category` | InventoryCategory | |
 | `sku` | VarChar | |
-| `price` | Int | **Paise** |
+| `price` | Int | **Paise** (student issue price) |
+| `unit_purchase_cost` | Int | **Paise** (latest purchase cost/unit, default `0`) |
 | `unit` | VarChar(30) | Default `'pcs'` |
 | `is_student_issuable` | Boolean | Default `false` |
 | `is_paid_for_student` | Boolean | Default `false` — auto-generates `FeeInstallment` when issued |
 | `stock_quantity` | Int | |
 | `min_stock_threshold` | Int | Low-stock alert threshold |
+| `last_invoice_number` | VarChar(120)? | Latest supplier invoice no. |
+| `last_buyer_name` | VarChar(150)? | Latest staff purchaser |
+| `last_supplier_name` | VarChar(180)? | Latest supplier/vendor name |
+| `last_supplier_contact` | VarChar(100)? | Latest supplier contact |
+| `last_purchase_date` | Timestamptz? | Timestamp of latest purchase/restock |
 - **Unique:** `(branch_id, sku)`
 - **Indexes:** `(branch_id)`, `(branch_id, is_student_issuable)`
+
+### `inventory_purchases` (`@@map("inventory_purchases")`, RLS enabled)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK → `branches` | Direct PostgreSQL FORCE RLS + `nkc_app` grants |
+| `item_id` | UUID FK → `inventory_items` | Cascade delete |
+| `invoice_number` | VarChar(120)? | Supplier invoice / PO bill number |
+| `buyer_name` | VarChar(150)? | Staff buyer |
+| `supplier_name` | VarChar(180)? | Vendor/supplier |
+| `supplier_contact` | VarChar(100)? | Vendor contact |
+| `purchase_date` | Timestamptz | Default now() |
+| `quantity` | Int | Units purchased |
+| `unit_cost` | Int | **Paise** |
+| `total_amount` | Int | **Paise** (drives Total Purchased & Inventory Expense KPIs) |
+| `remarks` | Text? | |
+| `recorded_by_id` | UUID? FK → `users` | `SET NULL` |
+| `created_at` | Timestamptz | |
+- **Indexes:** `(branch_id, purchase_date)`, `(item_id, purchase_date)`, `(branch_id, invoice_number)`
+
+### `admission_kit_items` (`@@map("admission_kit_items")`, RLS enabled)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK → `branches` | Direct PostgreSQL FORCE RLS + `nkc_app` grants |
+| `parent_id` | UUID? FK → `admission_kit_items` | Self-referencing hierarchy (e.g. Modules → Physics → Sub-module) |
+| `inventory_item_id` | UUID? FK → `inventory_items` | Nullable for folder/subject groups; linked SKU for stocked items |
+| `name` | VarChar(255) | |
+| `category` | AdmissionKitCategory | `BAG` `MODULE` `APPAREL` `ACCESSORY` `OTHER` |
+| `subject_name` | VarChar(100)? | Subject tag for modules |
+| `size` / `color` | VarChar? | Default apparel variants |
+| `description` | Text? | |
+| `unit_price` | Int | **Paise** (repeat-issue charge) |
+| `is_included_free_on_admission` | Boolean | Default `true` (first-time allotment free) |
+| `max_free_quantity` | Int | Default `1` |
+| `sort_order` | Int | Default `0` |
+| `is_active` | Boolean | Default `true` |
+| `created_at`, `updated_at` | Timestamptz | |
+- **Indexes:** `(branch_id, parent_id, sort_order)`, `(branch_id, category)`, `(inventory_item_id)`
 
 ### `inventory_issuances`
 | Column | Type | Notes |
@@ -643,18 +691,27 @@
 | `id` | UUID PK | |
 | `branch_id` | UUID FK → `branches` | Direct PostgreSQL RLS `tenant_isolation` + `nkc_app` grants |
 | `item_id` | UUID FK → `inventory_items` | Cascade delete |
+| `kit_item_id` | UUID? FK → `admission_kit_items` | Linked kit node (`SET NULL`) |
 | `issue_type` | InventoryIssueType | `STUDENT_ISSUE`, `INTERNAL_USE`, `RESTOCK`, `ADJUSTMENT` |
 | `student_id` | UUID FK → `students`? | Optional (`SET NULL`, populated on `STUDENT_ISSUE`) |
 | `session_id` | UUID FK → `academic_sessions`? | Optional (`SET NULL`) |
 | `quantity` | Int | |
 | `is_paid` | Boolean | Default `false` |
-| `unit_price` | Int | **Paise** |
-| `total_amount` | Int | **Paise** |
-| `issued_by_id` | UUID FK → `users` | |
+| `unit_price` / `total_amount` | Int | **Paise** |
+| `original_unit_price` | Int | **Paise** (standard price prior to any override) |
+| `charged_unit_price` / `total_charged_amount` | Int | **Paise** (actual price charged/settled) |
+| `is_admission_kit_issue` | Boolean | Default `false` |
+| `was_previously_issued` | Boolean | Default `false` (repeat issue flag) |
+| `is_super_admin_discounted` | Boolean | Default `false` |
+| `super_admin_discount_remark` | VarChar(500)? | Override audit note (e.g. `Super Admin discounted price (₹500 → ₹300)`) |
+| `settlement_status` | InventorySettlementStatus | `FREE_ADMISSION_KIT`, `CHARGED_TO_FEE_LEDGER`, `PAID_ON_ISSUE`, `SUPER_ADMIN_SETTLED` |
+| `variant_size` / `variant_color` | VarChar? | Selected size/color for apparel |
+| `admission_taken_by_id` / `admission_taken_by_name` | UUID? / VarChar? | Provenance of counselor/staff who admitted student |
+| `issued_by_id` / `issued_by_name` | UUID FK → `users` / VarChar? | Staff issuing the item |
 | `issued_at` | Timestamptz | |
 | `recipient_note` | Text? | |
 | `fee_installment_id` | UUID? Unique FK → `fee_installments` | Auto-linked billing installment (`SET NULL`) |
-- **Indexes:** `(branch_id, issued_at)`, `(branch_id, student_id)`, `(item_id)`, `(branch_id, issue_type)`
+- **Indexes:** `(branch_id, issued_at)`, `(branch_id, student_id)`, `(branch_id, student_id, item_id)`, `(branch_id, settlement_status)`, `(item_id)`, `(kit_item_id)`, `(branch_id, issue_type)`
 
 ### `stock_transactions`
 | Column | Type | Notes |
@@ -766,6 +823,7 @@ Each view has a **UNIQUE index** required for `REFRESH MATERIALIZED VIEW CONCURR
 | `prisma/migrations/20261207180000_sprint4_employees_maintenance_settings_audit/` | Added `employees`, `employee_documents`, `institute_settings` tables + backfilled teachers to `employees`, extended `payroll_records` (`employee_id`), `maintenance_expenses` (vendor/payment/work status fields), `audit_logs` (`branch_id`, `module`, `summary`, `metadata`, `SECURITY` enum), enabled FORCE RLS + `nkc_app` grants, and seeded `employees`/`settings` permissions |
 | `prisma/migrations/20261210123000_sprint_a_hostel_fines_carryover_permanent_logs/` | Added `student_hostel_stays` and `student_fines_complaints` tables (with FORCE RLS, `tenant_isolation` policies, and `nkc_app` grants), `fee_installments.session_id`, `audit_logs.student_id` + index `(branch_id, student_id, created_at)`, `WAIVED` / `FINE` / `NO_DUES_CERTIFICATE_GENERATED` enum values, and permanent retention `BEFORE DELETE` DB triggers on `leads` and `audit_logs` |
 | `prisma/migrations/20261210150000_sprint_b_split_fees_bank_accounts_tuition_rebate_receipts/` | Added `branches.receipt_display_name`, `students.tuition_discount_percent/amount`, `fee_structures.admission_*_amount`, `fee_installments.{other_component,is_admission_fee}`, `receipt_sequences`, `bank_accounts`, `bank_account_transactions`, `fee_payment_splits`, expanded `receipts` & `payment_transactions` metadata, `bank_account_id` + `bank_deducted_amount` on `maintenance_expenses`/`payroll_records`, seeded 3 reference accounts + `bank_accounts` permissions, FORCE RLS + `nkc_app` grants |
+| `prisma/migrations/20261210170000_sprint_c_inventory_purchases_admission_kits_overrides/` | Added `AdmissionKitCategory` & `InventorySettlementStatus` enums, `students.admitted_by_id`, `inventory_items` supplier/invoice/cost fields, `inventory_purchases` & hierarchical `admission_kit_items` tables (with FORCE RLS, `tenant_isolation` policies, and `nkc_app` grants), and extended `inventory_issuances` for kit linking, size/color variants, repeat tracking, issuer/admitted-by provenance, and `SUPER_ADMIN` price overrides |
 | `prisma/migrations/materialized_views.sql` | **Manual SQL** — not a Prisma migration; must be run separately |
 
 ---

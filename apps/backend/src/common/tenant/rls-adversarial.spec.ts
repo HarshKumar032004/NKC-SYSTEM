@@ -2193,4 +2193,321 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
       });
     }
   });
+
+  it('ADV-31: inventory_purchases & admission_kit_items enforce strict PostgreSQL RLS isolation under nkc_app', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    let mainInvId: string | undefined;
+    let northInvId: string | undefined;
+    let mainKitId: string | undefined;
+    let northKitId: string | undefined;
+    let mainPurchaseId: string | undefined;
+
+    try {
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv31-setup-a' },
+        async () => {
+          const itemA = await prismaService.inventoryItem.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              name: `ADV31 Bag ${suffix}`,
+              category: InventoryCategory.MERCH,
+              sku: `ADV31-A-${suffix}`,
+              stockQuantity: 10,
+              minStockThreshold: 2,
+              price: 50000,
+              unitPurchaseCost: 30000,
+              isStudentIssuable: true,
+            },
+          });
+          mainInvId = itemA.id;
+
+          const purA = await (prismaService as any).inventoryPurchase.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              itemId: itemA.id,
+              invoiceNumber: `INV-A-${suffix}`,
+              supplierName: 'Main Supplier',
+              quantity: 10,
+              unitCost: 30000,
+              totalAmount: 300000,
+            },
+          });
+          mainPurchaseId = purA.id;
+
+          const kitA = await (prismaService as any).admissionKitItem.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              inventoryItemId: itemA.id,
+              name: `ADV31 Main Bag ${suffix}`,
+              category: 'BAG',
+              unitPrice: 50000,
+            },
+          });
+          mainKitId = kitA.id;
+        },
+      );
+
+      await tenantAls.run(
+        { branchId: NORTH_BRANCH_ID, bypassRls: true, requestId: 'req-adv31-setup-b' },
+        async () => {
+          const itemB = await prismaService.inventoryItem.create({
+            data: {
+              branchId: NORTH_BRANCH_ID,
+              name: `ADV31 North Bag ${suffix}`,
+              category: InventoryCategory.MERCH,
+              sku: `ADV31-B-${suffix}`,
+              stockQuantity: 5,
+              minStockThreshold: 1,
+              price: 45000,
+              isStudentIssuable: true,
+            },
+          });
+          northInvId = itemB.id;
+
+          const kitB = await (prismaService as any).admissionKitItem.create({
+            data: {
+              branchId: NORTH_BRANCH_ID,
+              inventoryItemId: itemB.id,
+              name: `ADV31 North Kit ${suffix}`,
+              category: 'BAG',
+              unitPrice: 45000,
+            },
+          });
+          northKitId = kitB.id;
+        },
+      );
+
+      // Query under NORTH_BRANCH_ID with bypassRls=false — MUST NOT see MAIN_BRANCH_ID rows
+      await tenantAls.run(
+        { branchId: NORTH_BRANCH_ID, bypassRls: false, requestId: 'req-adv31-isolated' },
+        async () => {
+          const [visiblePurchases, visibleKits] = await Promise.all([
+            (prismaService as any).inventoryPurchase.findMany({
+              where: { id: mainPurchaseId },
+            }),
+            (prismaService as any).admissionKitItem.findMany({
+              where: { id: { in: [mainKitId!, northKitId!] } },
+            }),
+          ]);
+          assert.strictEqual(visiblePurchases.length, 0, 'Cross-branch inventory_purchases must be blocked by RLS');
+          assert.strictEqual(visibleKits.length, 1);
+          assert.strictEqual(visibleKits[0].id, northKitId);
+        },
+      );
+    } finally {
+      await runTestCleanup(async (tx) => {
+        if (mainPurchaseId) await tx.inventoryPurchase.deleteMany({ where: { id: mainPurchaseId } });
+        if (mainKitId || northKitId) {
+          await tx.admissionKitItem.deleteMany({
+            where: { id: { in: [mainKitId, northKitId].filter(Boolean) as string[] } },
+          });
+        }
+        if (mainInvId || northInvId) {
+          await tx.inventoryItem.deleteMany({
+            where: { id: { in: [mainInvId, northInvId].filter(Boolean) as string[] } },
+          });
+        }
+      });
+    }
+  });
+
+  it('ADV-32 & ADV-33: Student admission kit issuance -> repeat-issue FeeInstallment -> SUPER_ADMIN custom price override under nkc_app', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const studentsService = new StudentsService(
+      prismaService,
+      {} as any,
+      { get: () => 'nkc-ims-vault' } as any,
+      { incr: async () => Number(suffix), set: async () => 'OK', del: async () => 1 } as any,
+      { emit: () => true } as any,
+    );
+    const inventoryService = new InventoryService(prismaService);
+
+    const adminUser = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv32-actor' },
+      async () =>
+        prismaService.user.findFirst({
+          where: { role: { name: 'SUPER_ADMIN' } },
+          select: { id: true, branchId: true, email: true, name: true },
+        }),
+    );
+    assert.ok(adminUser?.id);
+    const superActor = { ...adminUser, role: 'SUPER_ADMIN' } as any;
+
+    let sessionId: string | undefined;
+    let batchId: string | undefined;
+    let studentId: string | undefined;
+    let kitBagId: string | undefined;
+    let invBagId: string | undefined;
+
+    try {
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv32-setup' },
+        async () => {
+          const sess = await prismaService.academicSession.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              name: `2099-${suffix.slice(-2)}`,
+              startDate: new Date('2099-04-01'),
+              endDate: new Date('2100-03-31'),
+              isActive: true,
+              isCurrent: false,
+            },
+          });
+          sessionId = sess.id;
+
+          const batch = await prismaService.batch.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              sessionId: sess.id,
+              name: `ADV32 Batch ${suffix}`,
+              startDate: new Date('2099-04-01'),
+              endDate: new Date('2100-03-31'),
+              capacity: 50,
+              isActive: true,
+            },
+          });
+          batchId = batch.id;
+
+          const createdKit = await inventoryService.createAdmissionKitItem(
+            MAIN_BRANCH_ID,
+            {
+              name: `ADV32 Student Bag ${suffix}`,
+              category: 'BAG',
+              unitPrice: 50000,
+              initialStock: 6,
+              isIncludedFreeOnAdmission: true,
+              maxFreeQuantity: 1,
+              sortOrder: 1,
+            },
+            adminUser.id,
+          );
+          kitBagId = createdKit.id;
+          invBagId = createdKit.inventoryItemId;
+
+          const student = await studentsService.createStudent(
+            {
+              firstName: 'KitStudent',
+              lastName: `Test${suffix}`,
+              dob: new Date('2009-06-15'),
+              gender: 'MALE',
+              branchId: MAIN_BRANCH_ID,
+              sessionId: sess.id,
+              batchId: batch.id,
+              isHosteler: false,
+              discountPercent: 0,
+              paymentType: 'LUMP_SUM',
+              guardians: [
+                {
+                  name: 'Kit Guardian',
+                  relationship: 'FATHER',
+                  phone: `9898${suffix}`,
+                  isPrimary: true,
+                },
+              ],
+              admissionKitSelections: [
+                { kitItemId: kitBagId!, quantity: 1, variantColor: 'Emerald' },
+              ],
+            } as any,
+            MAIN_BRANCH_ID,
+            superActor,
+          );
+          studentId = student.id;
+        },
+      );
+
+      // Verify free first-time kit issue at admission + eligibility shows prior issue -> charged on repeat
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv32-verify' },
+        async () => {
+          const eligibility = await studentsService.getStudentKitEligibility(studentId!, MAIN_BRANCH_ID);
+          const bagNode = eligibility.items.find((i) => i.kitItemId === kitBagId);
+          assert.ok(bagNode);
+          assert.strictEqual(bagNode.alreadyIssuedCount, 1);
+          assert.strictEqual(bagNode.eligibleForFreeIssue, false);
+          assert.strictEqual(bagNode.applicableUnitPrice, 50000);
+
+          // Non-SUPER_ADMIN cannot pass customUnitPrice -> 403
+          let nonSuperBlocked = false;
+          try {
+            await inventoryService.issueInventory(
+              MAIN_BRANCH_ID,
+              adminUser.id,
+              invBagId!,
+              {
+                issueType: InventoryIssueType.STUDENT_ISSUE,
+                studentId: studentId!,
+                quantity: 1,
+                customUnitPrice: 25000,
+              },
+              { actorName: 'Branch Admin', actorRole: 'BRANCH_ADMIN' },
+            );
+          } catch (err: any) {
+            nonSuperBlocked = err?.getStatus?.() === 403;
+          }
+          assert.strictEqual(nonSuperBlocked, true, 'Non-SUPER_ADMIN customUnitPrice must fail with 403');
+
+          // Regular repeat issue as BRANCH_ADMIN automatically bills 50000 paise to FeeInstallment
+          const repeatRes = await inventoryService.issueInventory(
+            MAIN_BRANCH_ID,
+            adminUser.id,
+            invBagId!,
+            {
+              issueType: InventoryIssueType.STUDENT_ISSUE,
+              studentId: studentId!,
+              quantity: 1,
+            },
+            { actorName: 'Branch Admin', actorRole: 'BRANCH_ADMIN' },
+          );
+          assert.strictEqual(repeatRes.issuance.wasPreviouslyIssued, true);
+          assert.strictEqual(repeatRes.issuance.settlementStatus, 'CHARGED_TO_FEE_LEDGER');
+          assert.strictEqual(repeatRes.feeInstallment?.amountDue, 50000);
+
+          // ADV-33: SUPER_ADMIN issues at discounted custom price ₹300 (30000 paise) -> ZERO new fee debt
+          const saRes = await inventoryService.issueInventory(
+            MAIN_BRANCH_ID,
+            adminUser.id,
+            invBagId!,
+            {
+              issueType: InventoryIssueType.STUDENT_ISSUE,
+              studentId: studentId!,
+              quantity: 1,
+              customUnitPrice: 30000,
+              discountRemark: 'Lost bag replacement concession',
+            },
+            { actorName: 'Super Admin', actorRole: 'SUPER_ADMIN' },
+          );
+          assert.strictEqual(saRes.issuance.settlementStatus, 'SUPER_ADMIN_SETTLED');
+          assert.strictEqual(saRes.issuance.isSuperAdminDiscounted, true);
+          assert.strictEqual(saRes.issuance.feeInstallment, null);
+          assert.match(saRes.issuance.superAdminDiscountRemark ?? '', /₹500 → ₹300/);
+
+          const studentItemCheck = await prismaService.inventoryItem.findUniqueOrThrow({
+            where: { id: invBagId! },
+          });
+          assert.strictEqual(studentItemCheck.stockQuantity, 3); // 6 - 1 admission - 1 repeat - 1 SA discount
+        },
+      );
+    } finally {
+      await runTestCleanup(async (tx) => {
+        if (studentId) {
+          await tx.auditLog.deleteMany({ where: { studentId } });
+          await tx.inventoryIssuance.deleteMany({ where: { studentId } });
+          await tx.feeInstallment.deleteMany({ where: { studentId } });
+          await tx.enrollment.deleteMany({ where: { studentId } });
+          await tx.guardian.deleteMany({ where: { studentId } });
+          await tx.student.deleteMany({ where: { id: studentId } });
+        }
+        if (kitBagId) {
+          await tx.admissionKitItem.deleteMany({ where: { id: kitBagId } });
+        }
+        if (invBagId) {
+          await tx.stockTransaction.deleteMany({ where: { itemId: invBagId } });
+          await tx.inventoryPurchase.deleteMany({ where: { itemId: invBagId } });
+          await tx.inventoryItem.deleteMany({ where: { id: invBagId } });
+        }
+        if (batchId) await tx.batch.deleteMany({ where: { id: batchId } });
+        if (sessionId) await tx.academicSession.deleteMany({ where: { id: sessionId } });
+      });
+    }
+  });
 });

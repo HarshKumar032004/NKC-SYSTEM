@@ -133,5 +133,13 @@
   4. **PostgreSQL Row-Locked Continuous Receipt Sequence (`receipt_sequences`):** Replaced arbitrary strings for unified collections with a globally locked sequential counter (`1001`, `1002`, ...) that supports editable overrides and auto-advances past higher manually entered receipt numbers.
 - **Reason:** Using `BigInt` paise prevents ₹2.14 Cr 32-bit integer overflow on live institute bank balances without introducing float drift; row-level `FOR UPDATE` locking + delta deduction guarantees idempotent bank accounting even across partial bill settlements and subsequent metadata edits.
 
+## 26. Why Separate `inventory_purchases` & Hierarchical `admission_kit_items` with Shared Transactional Repeat-vs-Override Pricing?
+- **Decision:**
+  1. **Append-only Purchase Ledger (`inventory_purchases`) paired with Latest Metadata on `inventory_items`:** Initial stock and every restock atomically record supplier, invoice, buyer, unit cost, and total expense in `inventory_purchases` so financial KPIs (`Total Purchased Amount`, `Inventory Expense`) aggregate historical spend without conflating current stock valuation.
+  2. **Self-Referencing Kit Tree (`admission_kit_items`) linked 1:1 to Stocked `inventory_items` SKUs:** Separates hierarchical organization (e.g., `Modules` → Subject → Sub-modules, `Bag`, `T-Shirt` with size/color variants, `Umbrella`) from flat SKU inventory counters while ensuring all stock decrements flow through one concurrency-safe conditional `updateMany` counter.
+  3. **History-Driven Free vs Repeat Charging + `SUPER_ADMIN`-Only Immediate Settlement (`admission-kit.util.ts`):** First-time kit allotment at admission (`StudentsService.createStudent`) or via `/operations/inventory` is automatically ₹0 (`FREE_ADMISSION_KIT`); subsequent issues check prior `STUDENT_ISSUE` counts per student & item/kit node and auto-generate an `INVENTORY_ITEM` (`otherComponent`) `FeeInstallment` integrated with Sprint B's 4-head ledger. Only `SUPER_ADMIN` can pass `customUnitPrice` (`403` for all other roles), creating a `SUPER_ADMIN_SETTLED` row with ₹0 ledger debt and explicit discount audit remark.
+- **Reason:** Keeping purchase history, kit hierarchy, and shared `issueAdmissionKitSelectionsInTx` / `computeStudentIssuePricing` helpers in one pure domain module prevents duplicate stock/billing drift between admission enrollment and post-admission counter issuance while preserving strict multi-tenant PostgreSQL RLS and `nkc_app` least-privilege isolation.
+
+
 
 

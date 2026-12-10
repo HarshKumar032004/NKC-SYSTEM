@@ -78,6 +78,18 @@ export class StudentsController {
     return this.studentsService.getStudentInventory(id, branchId);
   }
 
+  @Get(':id/admission-kit-eligibility')
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'Student') || ability.can(Action.Read, 'InventoryItem'),
+  )
+  getAdmissionKitEligibility(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @ActiveBranch() branchId: string,
+  ) {
+    return this.studentsService.getStudentKitEligibility(id, branchId);
+  }
+
   @Patch(':id')
   @CheckPolicies((ability) => ability.can(Action.Update, 'Student'))
   @UsePipes(new ZodValidationPipe(BackendUpdateStudentSchema))

@@ -24,6 +24,10 @@ import {
   resolveEffectiveInstallmentStatus,
 } from '../fees/fee-calculator.util';
 import { computeStudentCarryoverSummary } from '../fees/carryover-dues.util';
+import {
+  fetchStudentKitEligibility,
+  issueAdmissionKitSelectionsInTx,
+} from '../operations/admission-kit.util';
 import { buildAuditFieldChanges } from '../audit/audit.sanitizer';
 import * as crypto from 'crypto';
 import {
@@ -276,6 +280,7 @@ export class StudentsService {
           discountPercent: dto.discountPercent,
           tuitionDiscountPercent: dto.discountPercent ?? 0,
           paymentType: dto.paymentType,
+          admittedById: user?.id ?? null,
           guardians: {
             create: dto.guardians.map((g: any) => ({
               name: g.name,
@@ -511,6 +516,25 @@ export class StudentsService {
             remarks: 'Checked in at admission',
             recordedById: user.id,
           },
+        });
+      }
+
+      if (dto.admissionKitSelections && dto.admissionKitSelections.length > 0) {
+        const actorName = (user as any)?.name || user?.email || 'Staff';
+        await issueAdmissionKitSelectionsInTx(tx, {
+          branchId: activeBranchId,
+          studentId: student.id,
+          studentName: `${student.firstName} ${student.lastName}`.trim(),
+          sessionId: dto.sessionId ?? null,
+          issuerId: user.id,
+          issuerName: actorName,
+          actorRole: (user as any)?.role ?? null,
+          admissionTakenById: user.id,
+          admissionTakenByName: actorName,
+          selections: dto.admissionKitSelections,
+          isAdmissionTime: true,
+          ip: auditContext?.ip ?? null,
+          userAgent: auditContext?.userAgent ?? null,
         });
       }
 
@@ -834,8 +858,18 @@ export class StudentsService {
             where: { studentId: id, branchId: activeBranchId },
             include: {
               item: { select: { id: true, name: true, sku: true, category: true, unit: true, price: true } },
+              kitItem: {
+                select: {
+                  id: true,
+                  name: true,
+                  category: true,
+                  subjectName: true,
+                  parent: { select: { id: true, name: true, subjectName: true } },
+                },
+              },
               session: { select: { id: true, name: true } },
               issuedBy: { select: { id: true, name: true, email: true } },
+              admissionTakenBy: { select: { id: true, name: true, email: true } },
               feeInstallment: {
                 select: { id: true, amountDue: true, amountPaid: true, status: true, dueDate: true },
               },
@@ -1034,8 +1068,18 @@ export class StudentsService {
       where: { studentId: id, branchId: activeBranchId },
       include: {
         item: { select: { id: true, name: true, sku: true, category: true, unit: true, price: true } },
+        kitItem: {
+          select: {
+            id: true,
+            name: true,
+            category: true,
+            subjectName: true,
+            parent: { select: { id: true, name: true, subjectName: true } },
+          },
+        },
         session: { select: { id: true, name: true } },
         issuedBy: { select: { id: true, name: true, email: true } },
+        admissionTakenBy: { select: { id: true, name: true, email: true } },
         feeInstallment: {
           select: { id: true, amountDue: true, amountPaid: true, status: true, dueDate: true },
         },
@@ -1061,6 +1105,10 @@ export class StudentsService {
           }
         : issuance,
     );
+  }
+
+  async getStudentKitEligibility(id: string, activeBranchId: string) {
+    return fetchStudentKitEligibility(this.prisma, id, activeBranchId);
   }
 
   async getPerformance(id: string, activeBranchId: string) {

@@ -56,6 +56,8 @@ type AppSubjects =
   PayrollRecord: Prisma.PayrollRecordDelegate;
   InventoryItem: Prisma.InventoryItemDelegate;
   InventoryIssuance: Prisma.InventoryIssuanceDelegate;
+  InventoryPurchase: Prisma.InventoryPurchaseDelegate;
+  AdmissionKitItem: Prisma.AdmissionKitItemDelegate;
   StockTransaction: Prisma.StockTransactionDelegate;
   MaterialIssue: Prisma.MaterialIssueDelegate;
   MaintenanceExpense: Prisma.MaintenanceExpenseDelegate;
@@ -135,7 +137,7 @@ export class CaslAbilityFactory {
             'teachers': 'TeacherProfile',
             'employees': ['Employee', 'EmployeeDocument'],
             'payroll': 'PayrollRecord',
-            'inventory': ['InventoryItem', 'InventoryIssuance', 'StockTransaction', 'MaterialIssue'],
+            'inventory': ['InventoryItem', 'InventoryIssuance', 'InventoryPurchase', 'AdmissionKitItem', 'StockTransaction', 'MaterialIssue'],
             'stock': 'StockTransaction',
             'expenses': 'MaintenanceExpense',
             'settings': 'InstituteSettings',

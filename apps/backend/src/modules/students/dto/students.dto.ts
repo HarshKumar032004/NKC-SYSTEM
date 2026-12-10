@@ -1,7 +1,11 @@
 import { Type } from 'class-transformer';
 import { IsIn, IsInt, IsNotEmpty, IsString, Max, MaxLength, Min } from 'class-validator';
 import { z } from 'zod';
-import { CreateStudentSchema, StudentFilterQuerySchema } from '@nkc/shared-types';
+import {
+  AdmissionKitSelectionInputSchema,
+  CreateStudentSchema,
+  StudentFilterQuerySchema,
+} from '@nkc/shared-types';
 import { TrimString } from '../../../common/dto/trim.decorator';
 
 const PHONE_REGEX = /^[0-9+\-()\s]{10,20}$/;
@@ -157,6 +161,10 @@ export const BackendCreateStudentSchema = CreateStudentSchema.extend({
     z.string().uuid('Invalid Course (courseId) format').optional(),
   ),
   sessionId: z.string().uuid('Valid Academic Session (sessionId) is required'),
+  admissionKitSelections: z.preprocess(
+    nullToUndefined,
+    z.array(AdmissionKitSelectionInputSchema).optional(),
+  ),
 });
 
 export type BackendCreateStudentDto = z.infer<typeof BackendCreateStudentSchema>;

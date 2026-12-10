@@ -346,6 +346,21 @@ enum FeeSplitHead {
   OTHER
 }
 
+enum AdmissionKitCategory {
+  BAG
+  MODULE
+  APPAREL
+  ACCESSORY
+  OTHER
+}
+
+enum InventorySettlementStatus {
+  FREE_ADMISSION_KIT
+  CHARGED_TO_FEE_LEDGER
+  PAID_ON_ISSUE
+  SUPER_ADMIN_SETTLED
+}
+
 // Top-level multi-tenant isolation unit. Every domain entity links back here.
 
 model Branch {
@@ -401,6 +416,8 @@ model Branch {
   bankAccountTransactions BankAccountTransaction[]
   feePaymentSplits        FeePaymentSplit[]
   branchReceipts          Receipt[]                @relation("ReceiptBranch")
+  inventoryPurchases      InventoryPurchase[]
+  admissionKitItems       AdmissionKitItem[]
 
   @@map("branches")
 }
@@ -514,8 +531,11 @@ model User {
   recordedFinesComplaints   StudentFineComplaint[] @relation("FineComplaintRecordedBy")
   resolvedFinesComplaints   StudentFineComplaint[] @relation("FineComplaintResolvedBy")
   updatedBankAccounts       BankAccount[]            @relation("BankAccountUpdatedBy")
-  recordedBankTransactions  BankAccountTransaction[] @relation("BankTxRecordedBy")
-  collectedReceipts         Receipt[]                @relation("ReceiptCollector")
+  recordedBankTransactions   BankAccountTransaction[] @relation("BankTxRecordedBy")
+  collectedReceipts          Receipt[]                @relation("ReceiptCollector")
+  admittedStudents           Student[]                @relation("StudentAdmittedBy")
+  recordedInventoryPurchases InventoryPurchase[]      @relation("InventoryPurchaseRecorder")
+  admissionTakenIssuances     InventoryIssuance[]      @relation("InventoryAdmissionTakenBy")
 
   @@index([branchId, createdAt])
   @@index([branchId, isActive])
@@ -555,6 +575,7 @@ model Student {
   tuitionDiscountPercent Decimal       @default(0) @map("tuition_discount_percent") @db.Decimal(5, 2)
   tuitionDiscountAmount  Int           @default(0) @map("tuition_discount_amount") // paise
   paymentType            PaymentType   @default(LUMP_SUM) @map("payment_type")
+  admittedById           String?       @map("admitted_by_id") @db.Uuid
   createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz
   updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz
   deletedAt        DateTime?     @map("deleted_at") @db.Timestamptz // soft delete
@@ -562,6 +583,7 @@ model Student {
   branch              Branch               @relation(fields: [branchId], references: [id])
   course              Course?              @relation(fields: [courseId], references: [id])
   session             AcademicSession?     @relation(fields: [sessionId], references: [id])
+  admittedBy          User?                @relation("StudentAdmittedBy", fields: [admittedById], references: [id], onDelete: SetNull)
   guardians           Guardian[]
   enrollments         Enrollment[]
   feeInvoices         FeeInvoice[]
@@ -582,6 +604,7 @@ model Student {
   @@index([branchId, status, admissionDate])
   @@index([branchId, sessionId])
   @@index([branchId, courseId])
+  @@index([branchId, admittedById])
   @@map("students")
 }
 
@@ -1343,24 +1366,32 @@ model PayrollRecord {
 // ─── Phase 15: Inventory Management ───────────────────────────────────────────
 
 model InventoryItem {
-  id                String            @id @default(uuid()) @db.Uuid
-  name              String            @db.VarChar(255)
-  category          InventoryCategory
-  sku               String            @db.VarChar(50)
-  stockQuantity     Int               @default(0) @map("stock_quantity")
-  minStockThreshold Int               @default(10) @map("min_stock_threshold")
-  price             Int               @default(0) // stored in paise/cents
-  isStudentIssuable Boolean           @default(false) @map("is_student_issuable")
-  isPaidForStudent  Boolean           @default(false) @map("is_paid_for_student")
-  unit              String            @default("pcs") @db.VarChar(30)
-  branchId          String            @map("branch_id") @db.Uuid
-  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt         DateTime          @updatedAt @map("updated_at") @db.Timestamptz
+  id                  String            @id @default(uuid()) @db.Uuid
+  name                String            @db.VarChar(255)
+  category            InventoryCategory
+  sku                 String            @db.VarChar(50)
+  stockQuantity       Int               @default(0) @map("stock_quantity")
+  minStockThreshold   Int               @default(10) @map("min_stock_threshold")
+  price               Int               @default(0) // stored in paise/cents
+  unitPurchaseCost    Int               @default(0) @map("unit_purchase_cost") // paise
+  isStudentIssuable   Boolean           @default(false) @map("is_student_issuable")
+  isPaidForStudent    Boolean           @default(false) @map("is_paid_for_student")
+  unit                String            @default("pcs") @db.VarChar(30)
+  lastInvoiceNumber   String?           @map("last_invoice_number") @db.VarChar(120)
+  lastBuyerName       String?           @map("last_buyer_name") @db.VarChar(150)
+  lastSupplierName    String?           @map("last_supplier_name") @db.VarChar(180)
+  lastSupplierContact String?           @map("last_supplier_contact") @db.VarChar(100)
+  lastPurchaseDate    DateTime?         @map("last_purchase_date") @db.Timestamptz
+  branchId            String            @map("branch_id") @db.Uuid
+  createdAt           DateTime          @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt           DateTime          @updatedAt @map("updated_at") @db.Timestamptz
 
   branch            Branch              @relation(fields: [branchId], references: [id])
   stockTransactions StockTransaction[]
   materialIssues    MaterialIssue[]
   issuances         InventoryIssuance[]
+  purchases         InventoryPurchase[]
+  kitNodes          AdmissionKitItem[]
 
   @@unique([branchId, sku])
   @@index([branchId])
@@ -1368,33 +1399,109 @@ model InventoryItem {
   @@map("inventory_items")
 }
 
-model InventoryIssuance {
-  id               String             @id @default(uuid()) @db.Uuid
-  branchId         String             @map("branch_id") @db.Uuid
-  itemId           String             @map("item_id") @db.Uuid
-  issueType        InventoryIssueType @map("issue_type")
-  studentId        String?            @map("student_id") @db.Uuid
-  sessionId        String?            @map("session_id") @db.Uuid
-  quantity         Int
-  isPaid           Boolean            @default(false) @map("is_paid")
-  unitPrice        Int                @default(0) @map("unit_price") // paise
-  totalAmount      Int                @default(0) @map("total_amount") // paise
-  issuedById       String             @map("issued_by_id") @db.Uuid
-  issuedAt         DateTime           @default(now()) @map("issued_at") @db.Timestamptz
-  recipientNote    String?            @map("recipient_note") @db.Text
-  feeInstallmentId String?            @unique @map("fee_installment_id") @db.Uuid
-  createdAt        DateTime           @default(now()) @map("created_at") @db.Timestamptz
+model InventoryPurchase {
+  id              String   @id @default(uuid()) @db.Uuid
+  branchId        String   @map("branch_id") @db.Uuid
+  itemId          String   @map("item_id") @db.Uuid
+  invoiceNumber   String?  @map("invoice_number") @db.VarChar(120)
+  buyerName       String?  @map("buyer_name") @db.VarChar(150)
+  supplierName    String?  @map("supplier_name") @db.VarChar(180)
+  supplierContact String?  @map("supplier_contact") @db.VarChar(100)
+  purchaseDate    DateTime @default(now()) @map("purchase_date") @db.Timestamptz
+  quantity        Int
+  unitCost        Int      @default(0) @map("unit_cost") // paise
+  totalAmount     Int      @default(0) @map("total_amount") // paise
+  remarks         String?  @db.Text
+  recordedById    String?  @map("recorded_by_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
 
-  branch         Branch           @relation(fields: [branchId], references: [id])
-  item           InventoryItem    @relation(fields: [itemId], references: [id], onDelete: Cascade)
-  student        Student?         @relation(fields: [studentId], references: [id], onDelete: SetNull)
-  session        AcademicSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
-  issuedBy       User             @relation("InventoryIssuer", fields: [issuedById], references: [id])
-  feeInstallment FeeInstallment?  @relation(fields: [feeInstallmentId], references: [id], onDelete: SetNull)
+  branch     Branch        @relation(fields: [branchId], references: [id])
+  item       InventoryItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  recordedBy User?         @relation("InventoryPurchaseRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+
+  @@index([branchId, purchaseDate])
+  @@index([itemId, purchaseDate])
+  @@index([branchId, invoiceNumber])
+  @@map("inventory_purchases")
+}
+
+model AdmissionKitItem {
+  id                        String               @id @default(uuid()) @db.Uuid
+  branchId                  String               @map("branch_id") @db.Uuid
+  parentId                  String?              @map("parent_id") @db.Uuid
+  inventoryItemId           String?              @map("inventory_item_id") @db.Uuid
+  name                      String               @db.VarChar(255)
+  category                  AdmissionKitCategory @default(OTHER)
+  subjectName               String?              @map("subject_name") @db.VarChar(100)
+  size                      String?              @db.VarChar(30)
+  color                     String?              @db.VarChar(50)
+  description               String?              @db.Text
+  unitPrice                 Int                  @default(0) @map("unit_price") // paise (repeat issue price)
+  isIncludedFreeOnAdmission Boolean              @default(true) @map("is_included_free_on_admission")
+  maxFreeQuantity           Int                  @default(1) @map("max_free_quantity")
+  sortOrder                 Int                  @default(0) @map("sort_order")
+  isActive                  Boolean              @default(true) @map("is_active")
+  createdAt                 DateTime             @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt                 DateTime             @updatedAt @map("updated_at") @db.Timestamptz
+
+  branch        Branch              @relation(fields: [branchId], references: [id])
+  parent        AdmissionKitItem?   @relation("AdmissionKitHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
+  children      AdmissionKitItem[]  @relation("AdmissionKitHierarchy")
+  inventoryItem InventoryItem?      @relation(fields: [inventoryItemId], references: [id], onDelete: SetNull)
+  issuances     InventoryIssuance[]
+
+  @@index([branchId, parentId, sortOrder])
+  @@index([branchId, category])
+  @@index([inventoryItemId])
+  @@map("admission_kit_items")
+}
+
+model InventoryIssuance {
+  id                       String                    @id @default(uuid()) @db.Uuid
+  branchId                 String                    @map("branch_id") @db.Uuid
+  itemId                   String                    @map("item_id") @db.Uuid
+  kitItemId                String?                   @map("kit_item_id") @db.Uuid
+  issueType                InventoryIssueType        @map("issue_type")
+  studentId                String?                   @map("student_id") @db.Uuid
+  sessionId                String?                   @map("session_id") @db.Uuid
+  quantity                 Int
+  isPaid                   Boolean                   @default(false) @map("is_paid")
+  unitPrice                Int                       @default(0) @map("unit_price") // paise
+  totalAmount              Int                       @default(0) @map("total_amount") // paise
+  originalUnitPrice        Int                       @default(0) @map("original_unit_price") // paise
+  chargedUnitPrice         Int                       @default(0) @map("charged_unit_price") // paise
+  totalChargedAmount       Int                       @default(0) @map("total_charged_amount") // paise
+  isAdmissionKitIssue      Boolean                   @default(false) @map("is_admission_kit_issue")
+  wasPreviouslyIssued      Boolean                   @default(false) @map("was_previously_issued")
+  isSuperAdminDiscounted   Boolean                   @default(false) @map("is_super_admin_discounted")
+  superAdminDiscountRemark String?                   @map("super_admin_discount_remark") @db.VarChar(500)
+  settlementStatus         InventorySettlementStatus @default(PAID_ON_ISSUE) @map("settlement_status")
+  variantSize              String?                   @map("variant_size") @db.VarChar(30)
+  variantColor             String?                   @map("variant_color") @db.VarChar(50)
+  admissionTakenById       String?                   @map("admission_taken_by_id") @db.Uuid
+  admissionTakenByName     String?                   @map("admission_taken_by_name") @db.VarChar(150)
+  issuedById               String                    @map("issued_by_id") @db.Uuid
+  issuedByName             String?                   @map("issued_by_name") @db.VarChar(150)
+  issuedAt                 DateTime                  @default(now()) @map("issued_at") @db.Timestamptz
+  recipientNote            String?                   @map("recipient_note") @db.Text
+  feeInstallmentId         String?                   @unique @map("fee_installment_id") @db.Uuid
+  createdAt                DateTime                  @default(now()) @map("created_at") @db.Timestamptz
+
+  branch           Branch            @relation(fields: [branchId], references: [id])
+  item             InventoryItem     @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  kitItem          AdmissionKitItem? @relation(fields: [kitItemId], references: [id], onDelete: SetNull)
+  student          Student?          @relation(fields: [studentId], references: [id], onDelete: SetNull)
+  session          AcademicSession?  @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  admissionTakenBy User?             @relation("InventoryAdmissionTakenBy", fields: [admissionTakenById], references: [id], onDelete: SetNull)
+  issuedBy         User              @relation("InventoryIssuer", fields: [issuedById], references: [id])
+  feeInstallment   FeeInstallment?   @relation(fields: [feeInstallmentId], references: [id], onDelete: SetNull)
 
   @@index([branchId, issuedAt])
   @@index([branchId, studentId])
+  @@index([branchId, studentId, itemId])
+  @@index([branchId, settlementStatus])
   @@index([itemId])
+  @@index([kitItemId])
   @@index([branchId, issueType])
   @@map("inventory_issuances")
 }

@@ -98,7 +98,7 @@ Standard email-submission / token-consumption pages (`app/forgot-password/page.t
 
 ### `/students/new`
 
-5-step zero-skip validated admission wizard (`Personal`, `Guardians`, `Enrollment & Session`, `Fee Setup` with **Tuition Fee Rebate (%)** strictly on tuition & admission-time totals, `Review`) → `POST /students` with strict Academic Session (`sessionId`) & Batch Allocation (`batchId`), fee structures filtered by selected session + batch, and parallel R2 photo/document uploads (`Promise.allSettled`). On completion, displays a prompt offering **Collect Admission Fee Now** (`UnifiedCollectFeeDialog`) or **Go to Student Profile**.
+5-step zero-skip validated admission wizard (`Personal`, `Guardians`, `Enrollment & Session`, `Fee Setup` with **Tuition Fee Rebate (%)** strictly on tuition & admission-time totals plus **Admission Kit Issuance** checklist for free Bag/Subject Modules/T-Shirt size/Umbrella allotment, `Review`) → `POST /students` with strict Academic Session (`sessionId`) & Batch Allocation (`batchId`), fee structures filtered by selected session + batch, optional `admissionKitSelections`, and parallel R2 photo/document uploads (`Promise.allSettled`). On completion, displays a prompt offering **Collect Admission Fee Now** (`UnifiedCollectFeeDialog`) or **Go to Student Profile**.
 
 ### `/students/[id]`
 
@@ -138,7 +138,7 @@ Weekly grid with Academic Session filter toolbar (`?sessionId=`, defaulted to `c
 
 ### `/operations/inventory` & `/operations/id-cards`
 
-- `/operations/inventory` — Catalog CRUD across 11 `InventoryCategory` values (`isStudentIssuable`, `isPaidForStudent`, `unit`), atomic stock replenishment & issuance (`STUDENT_ISSUE`, `INTERNAL_USE`, `RESTOCK`, `ADJUSTMENT`), auto-generated student `FeeInstallment` billing for paid student issues, and unified issuance/ledger history tab.
+- `/operations/inventory` — Catalog CRUD across 11 `InventoryCategory` values with supplier/invoice/cost purchase tracking (`InventoryPurchase`), real-time financial KPIs (`Total Purchased Amount`, `Inventory Expense`, `Current Stock Value`, `Issued & Settled Value`), **Admission Kits** hierarchical tree tab (Bag, Modules → Subject → Booklets, T-Shirt with sizes, Umbrella), `Purchases & Invoices` ledger tab, atomic stock replenishment & issuance (`STUDENT_ISSUE`, `INTERNAL_USE`, `RESTOCK`, `ADJUSTMENT`), automatic first-time FREE vs repeat-issue billing detection, `SUPER_ADMIN`-only custom discounted price overrides, and full provenance (`Issued By`, `Admission Taken By`, variant size/color).
 - `/operations/id-cards` (nested under `Inventory` in sidebar nav for roles with both permissions) — Single & bulk (`2×2` A4 cut-grid) ID Card Studio filtering by Academic Session, Batch, and selective student checkboxes with live R2 photo preview, `InstituteSettings` branding/contact headers, and embedded QR verification PDFs.
 
 ### `/branches`, `/staff`, `/maintenance`, `/reports`, `/rooms`, `/batches`
@@ -574,13 +574,20 @@ Requires active branch (`@ActiveBranch()`). `GET` supports `?sessionId=` filter 
 ### Operations — Inventory
 
 `GET /operations/inventory` — filterable items (`?category=`, `?issuableOnly=true`, `?lowStockOnly=true`, `?search=`).  
-`GET /operations/inventory/issuances` — issuance/restock audit trail (`?issueType=`, `?studentId=`, `?itemId=`) with live `feeInstallment` status.  
-`POST /operations/inventory` — create item (`isStudentIssuable`, `isPaidForStudent`, `unit`, `price` paise).  
-`PATCH /operations/inventory/:id` — update item metadata and student billing settings.  
-`POST /operations/inventory/:id/issue` — atomic `STUDENT_ISSUE` / `INTERNAL_USE` / `RESTOCK` / `ADJUSTMENT`; accepts both `YYYY-MM-DD` and ISO dates, strips blank/`null` optional fields, falls back to the branch's current `AcademicSession` for legacy sessionless students, defaults paid `dueDate` to +7 days when omitted, and creates a linked `INVENTORY_ITEM` `FeeInstallment` in the same transaction.  
-`POST /operations/inventory/:id/restock` — restock units with `InventoryIssuance` + `StockTransaction`.  
+`GET /operations/inventory/kpis` — branch KPI aggregates (`totalItems`, `totalStockUnits`, `lowStockCount`, `totalPurchasedAmount`, `totalInventoryExpense`, `currentStockValue`, `totalIssuedValue`, `freeKitIssuedCount`, `chargedRepeatCount`, `superAdminDiscountCount`, `purchaseEntriesCount`).  
+`GET /operations/inventory/purchases` — supplier/invoice/buyer purchase ledger (`?itemId=`).  
+`GET /operations/inventory/admission-kits` — nested hierarchical admission kit tree (`parentId` → `children`) with live stock & repeat-issue prices.  
+`POST /operations/inventory/admission-kits/bootstrap` — idempotently provisions Bag, Modules (Physics/Chemistry/Biology/Math), T-Shirt, and Umbrella when catalog is empty.  
+`POST /operations/inventory/admission-kits` & `PATCH /operations/inventory/admission-kits/:id` — create/edit folder nodes or stocked kit items (auto-creates linked `InventoryItem` when needed).  
+`GET /operations/inventory/issuances` — issuance/restock audit trail (`?issueType=`, `?studentId=`, `?itemId=`) with live `feeInstallment` status, kit hierarchy, variant size/color, staff provenance, and settlement badges.  
+`POST /operations/inventory` — create item (`isStudentIssuable`, `isPaidForStudent`, `unit`, `price` paise) + optional supplier/invoice/cost `InventoryPurchase` record.  
+`PATCH /operations/inventory/:id` — update item metadata, latest purchase info, and student billing settings.  
+`POST /operations/inventory/:id/issue` — atomic `STUDENT_ISSUE` / `INTERNAL_USE` / `RESTOCK` / `ADJUSTMENT`: checks prior student issuances to enforce 1st-time free admission kit entitlement vs automatic repeat-issue `INVENTORY_ITEM` (`otherComponent`) `FeeInstallment`, captures `issuedByName` + `admissionTakenByName` & variant size/color, and enforces `SUPER_ADMIN`-only `customUnitPrice` overrides (`403` otherwise; marks `SUPER_ADMIN_SETTLED` with ₹0 ledger debt + audit remark).  
+`POST /operations/inventory/issue-kit` — batch issue multiple kit/module selections atomically with live entitlement & optional `SUPER_ADMIN` override.  
+`POST /operations/inventory/:id/restock` — restock units with `InventoryIssuance`, `StockTransaction`, and `InventoryPurchase` supplier/invoice entry.  
 `POST /operations/inventory/stock` & `POST /operations/inventory/issue` — backward-compatible legacy endpoints.  
-`GET /students/:id/inventory` — student-specific issued inventory ledger with live fee status.
+`GET /students/:id/inventory` — student-specific issued inventory ledger with live fee status, kit path, and staff/override metadata.  
+`GET /students/:id/admission-kit-eligibility` — live per-item entitlement status (`alreadyIssuedCount`, `eligibleForFreeIssue`, `applicableUnitPrice`, `admissionTakenByName`).
 
 ### Operations — ID Cards
 

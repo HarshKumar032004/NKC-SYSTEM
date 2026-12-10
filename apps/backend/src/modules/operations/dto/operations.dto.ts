@@ -14,8 +14,13 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import { Transform, Type } from 'class-transformer';
-import { InventoryCategory, InventoryIssueType, RoomType } from '@prisma/client';
+import { Type, Transform } from 'class-transformer';
+import {
+  AdmissionKitCategory,
+  InventoryCategory,
+  InventoryIssueType,
+  RoomType,
+} from '@prisma/client';
 import { EmptyToUndefined, TrimString } from '../../../common/dto/trim.decorator';
 
 const normalizeOptionalString = (value: unknown): unknown => {
@@ -323,6 +328,53 @@ export class AddInventoryItemDto {
   @IsString()
   @MaxLength(30)
   unit?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalInt(rawInput(value, obj, key)))
+  @IsInt({ message: 'unitPurchaseCost must be an integer amount in paise' })
+  @Min(0)
+  unitPurchaseCost?: number;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalInt(rawInput(value, obj, key)))
+  @IsInt({ message: 'totalPurchaseAmount must be an integer amount in paise' })
+  @Min(0)
+  totalPurchaseAmount?: number;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(120)
+  invoiceNumber?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(150)
+  buyerName?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(180)
+  supplierName?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(100)
+  supplierContact?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalDateInput(rawInput(value, obj, key)))
+  @IsDateString({}, { message: 'purchaseDate must be a valid ISO date' })
+  purchaseDate?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(500)
+  purchaseRemarks?: string;
 }
 
 export class UpdateInventoryItemDto {
@@ -369,6 +421,41 @@ export class UpdateInventoryItemDto {
   @IsString()
   @MaxLength(30)
   unit?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalInt(rawInput(value, obj, key)))
+  @IsInt({ message: 'unitPurchaseCost must be an integer amount in paise' })
+  @Min(0)
+  unitPurchaseCost?: number;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(120)
+  invoiceNumber?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(150)
+  buyerName?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(180)
+  supplierName?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(100)
+  supplierContact?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalDateInput(rawInput(value, obj, key)))
+  @IsDateString({}, { message: 'purchaseDate must be a valid ISO date' })
+  purchaseDate?: string;
 }
 
 export class AddStockDto {
@@ -397,6 +484,47 @@ export class RestockInventoryItemDto {
   @IsString()
   @MaxLength(500)
   remarks?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalInt(rawInput(value, obj, key)))
+  @IsInt({ message: 'unitCost must be an integer amount in paise' })
+  @Min(0)
+  unitCost?: number;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalInt(rawInput(value, obj, key)))
+  @IsInt({ message: 'totalAmount must be an integer amount in paise' })
+  @Min(0)
+  totalAmount?: number;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(120)
+  invoiceNumber?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(150)
+  buyerName?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(180)
+  supplierName?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(100)
+  supplierContact?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalDateInput(rawInput(value, obj, key)))
+  @IsDateString({}, { message: 'purchaseDate must be a valid ISO date' })
+  purchaseDate?: string;
 }
 
 const rawInput = (value: unknown, obj: unknown, key: string): unknown =>
@@ -467,6 +595,283 @@ export class IssueInventoryDto {
   @IsString()
   @MaxLength(500)
   notes?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsUUID(undefined, { message: 'Invalid kitItemId format' })
+  kitItemId?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalBoolean(rawInput(value, obj, key)))
+  @IsBoolean()
+  isAdmissionKitIssue?: boolean;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(30)
+  variantSize?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(50)
+  variantColor?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalInt(rawInput(value, obj, key)))
+  @IsInt({ message: 'customUnitPrice must be an integer amount in paise' })
+  @Min(0)
+  customUnitPrice?: number;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(500)
+  discountRemark?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsUUID(undefined, { message: 'Invalid admissionTakenById format' })
+  admissionTakenById?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(150)
+  admissionTakenByName?: string;
+}
+
+export class CreateAdmissionKitItemDto {
+  @TrimString()
+  @IsString()
+  @IsNotEmpty({ message: 'Kit item name cannot be empty or whitespace' })
+  @MaxLength(255)
+  name!: string;
+
+  @IsEnum(AdmissionKitCategory)
+  category!: AdmissionKitCategory;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsUUID(undefined, { message: 'Invalid parentId format' })
+  parentId?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsUUID(undefined, { message: 'Invalid inventoryItemId format' })
+  inventoryItemId?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(100)
+  subjectName?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(30)
+  size?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(50)
+  color?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(500)
+  description?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalInt(rawInput(value, obj, key)))
+  @IsInt()
+  @Min(0)
+  unitPrice?: number;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalInt(rawInput(value, obj, key)))
+  @IsInt()
+  @Min(0)
+  initialStock?: number;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(50)
+  sku?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalBoolean(rawInput(value, obj, key)))
+  @IsBoolean()
+  isIncludedFreeOnAdmission?: boolean;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalInt(rawInput(value, obj, key)))
+  @IsInt()
+  @Min(1)
+  maxFreeQuantity?: number;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalInt(rawInput(value, obj, key)))
+  @IsInt()
+  @Min(0)
+  sortOrder?: number;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalBoolean(rawInput(value, obj, key)))
+  @IsBoolean()
+  isGroupOnly?: boolean;
+}
+
+export class UpdateAdmissionKitItemDto {
+  @IsOptional()
+  @TrimString()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
+  name?: string;
+
+  @IsOptional()
+  @IsEnum(AdmissionKitCategory)
+  category?: AdmissionKitCategory;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsUUID(undefined, { message: 'Invalid parentId format' })
+  parentId?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsUUID(undefined, { message: 'Invalid inventoryItemId format' })
+  inventoryItemId?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(100)
+  subjectName?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(30)
+  size?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(50)
+  color?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(500)
+  description?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalInt(rawInput(value, obj, key)))
+  @IsInt()
+  @Min(0)
+  unitPrice?: number;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalBoolean(rawInput(value, obj, key)))
+  @IsBoolean()
+  isIncludedFreeOnAdmission?: boolean;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalInt(rawInput(value, obj, key)))
+  @IsInt()
+  @Min(1)
+  maxFreeQuantity?: number;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalInt(rawInput(value, obj, key)))
+  @IsInt()
+  @Min(0)
+  sortOrder?: number;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalBoolean(rawInput(value, obj, key)))
+  @IsBoolean()
+  isActive?: boolean;
+}
+
+export class AdmissionKitSelectionDto {
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsUUID()
+  kitItemId?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsUUID()
+  inventoryItemId?: string;
+
+  @Type(() => Number)
+  @IsInt()
+  @IsPositive()
+  quantity = 1;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(30)
+  variantSize?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(50)
+  variantColor?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
+}
+
+export class IssueAdmissionKitDto {
+  @IsUUID(undefined, { message: 'Valid studentId is required' })
+  studentId!: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsUUID()
+  sessionId?: string;
+
+  @IsArray()
+  @Type(() => AdmissionKitSelectionDto)
+  selections!: AdmissionKitSelectionDto[];
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalInt(rawInput(value, obj, key)))
+  @IsInt()
+  @Min(0)
+  customUnitPrice?: number;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(500)
+  discountRemark?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsUUID()
+  admissionTakenById?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(150)
+  admissionTakenByName?: string;
 }
 
 export class IssueMaterialDto {
