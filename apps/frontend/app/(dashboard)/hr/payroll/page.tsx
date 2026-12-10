@@ -22,6 +22,10 @@ import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { EditPayrollModal, type PayrollEntryStatus } from '../components/edit-payroll-modal';
+import {
+  SettlePayrollDialog,
+  type PayrollSettleTarget,
+} from '../components/settle-payroll-dialog';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -104,8 +108,8 @@ export default function PayrollProcessingPage() {
   const [targetMonth, setTargetMonth] = useState(new Date().getMonth() + 1);
   const [targetYear, setTargetYear] = useState(currentYear);
   const [groupFilter, setGroupFilter] = useState<'ALL' | 'TEACHING' | 'NON_TEACHING'>('ALL');
-  const [markingId, setMarkingId] = useState<string | null>(null);
   const [editingEntry, setEditingEntry] = useState<UnifiedPayrollEntry | null>(null);
+  const [settlingEntry, setSettlingEntry] = useState<PayrollSettleTarget | null>(null);
 
   const yearOptions = useMemo(
     () => [currentYear - 2, currentYear - 1, currentYear, currentYear + 1],
@@ -155,28 +159,6 @@ export default function PayrollProcessingPage() {
     },
   });
 
-  const markPaidMutation = useMutation({
-    mutationFn: async (payrollId: string) => {
-      const response = await apiClient.put(`/hr/payroll/${payrollId}`, { status: 'PAID' });
-      return response.data;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['payroll-ledger'] });
-      queryClient.invalidateQueries({ queryKey: ['hr-overview'] });
-      queryClient.invalidateQueries({ queryKey: ['teacher'] });
-      queryClient.invalidateQueries({ queryKey: ['employee'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['reports'] });
-      toast.success('Payroll record updated and synced with Dashboard cashflow.');
-    },
-    onError: (err: unknown) => {
-      toast.error(getApiErrorMessage(err, 'Failed to update payroll record.'));
-    },
-    onSettled: () => {
-      setMarkingId(null);
-    },
-  });
-
   const periodStats = useMemo(() => {
     let grossBase = 0;
     let totalBonuses = 0;
@@ -220,11 +202,6 @@ export default function PayrollProcessingPage() {
   const openEditModal = (entry: UnifiedPayrollEntry) => {
     if (entry.status === 'PAID') return;
     setEditingEntry(entry);
-  };
-
-  const handleMarkPaid = (payrollId: string) => {
-    setMarkingId(payrollId);
-    markPaidMutation.mutate(payrollId);
   };
 
   const periodLabel = format(new Date(targetYear, targetMonth - 1), 'MMMM yyyy');
@@ -530,7 +507,6 @@ export default function PayrollProcessingPage() {
                                 variant="outline"
                                 size="sm"
                                 onClick={() => openEditModal(record)}
-                                disabled={markPaidMutation.isPending}
                               >
                                 <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                                 Adjust
@@ -538,13 +514,15 @@ export default function PayrollProcessingPage() {
                               <Button
                                 type="button"
                                 size="sm"
-                                isLoading={markingId === record.id}
-                                disabled={markPaidMutation.isPending}
-                                onClick={() => handleMarkPaid(record.id)}
+                                onClick={() =>
+                                  setSettlingEntry({
+                                    id: record.id,
+                                    employeeName: record.employeeName,
+                                    netPayablePaise: netPayable,
+                                  })
+                                }
                               >
-                                {markingId !== record.id && (
-                                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                )}
+                                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                                 Mark Paid
                               </Button>
                             </div>
@@ -564,6 +542,12 @@ export default function PayrollProcessingPage() {
         entry={editingEntry}
         periodLabel={periodLabel}
         onClose={() => setEditingEntry(null)}
+      />
+
+      <SettlePayrollDialog
+        entry={settlingEntry}
+        periodLabel={periodLabel}
+        onClose={() => setSettlingEntry(null)}
       />
     </div>
   );

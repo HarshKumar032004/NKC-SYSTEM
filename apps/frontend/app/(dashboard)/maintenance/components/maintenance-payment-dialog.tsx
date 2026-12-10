@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Banknote } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -14,6 +14,7 @@ import {
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+import { useBankAccounts } from '@/lib/hooks/use-bank-accounts';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -48,9 +49,12 @@ export function MaintenancePaymentDialog({
   onClose,
   onSuccessInvalidate,
 }: MaintenancePaymentDialogProps) {
+  const queryClient = useQueryClient();
+  const { accounts: bankAccounts } = useBankAccounts({ enabled: Boolean(expense) });
   const [payStatusInput, setPayStatusInput] = useState<ExpensePaymentStatus>('PAID');
   const [payAmountInput, setPayAmountInput] = useState('');
   const [payModeInput, setPayModeInput] = useState<ExpensePaymentMode>('UPI');
+  const [payBankAccountId, setPayBankAccountId] = useState<string>('NONE');
   const [payRefInput, setPayRefInput] = useState('');
   const [payDateInput, setPayDateInput] = useState(() => new Date().toISOString().slice(0, 10));
   const [payNotesInput, setPayNotesInput] = useState('');
@@ -60,6 +64,7 @@ export function MaintenancePaymentDialog({
     setPayStatusInput('PAID');
     setPayAmountInput((Math.max(0, expense.amount - expense.paidAmount) / 100).toString());
     setPayModeInput(expense.paymentMode ?? 'UPI');
+    setPayBankAccountId(expense.bankAccountId ?? 'NONE');
     setPayRefInput(expense.paymentReference ?? '');
     setPayDateInput(new Date().toISOString().slice(0, 10));
     setPayNotesInput(expense.notes ?? '');
@@ -77,6 +82,7 @@ export function MaintenancePaymentDialog({
         paymentStatus: payStatusInput,
         paidAmount: paidPaise,
         paymentMode: payModeInput,
+        bankAccountId: payBankAccountId !== 'NONE' ? payBankAccountId : undefined,
         paymentReference: payRefInput.trim() || undefined,
         paidDate: payDateInput || undefined,
         notes: payNotesInput.trim() || undefined,
@@ -84,6 +90,7 @@ export function MaintenancePaymentDialog({
     },
     onSuccess: () => {
       onSuccessInvalidate();
+      queryClient.invalidateQueries({ queryKey: ['bank-accounts'] });
       toast.success('Expense payment recorded and dashboard cashflow updated.');
       onClose();
     },
@@ -186,6 +193,24 @@ export function MaintenancePaymentDialog({
                   onChange={(e) => setPayDateInput(e.target.value)}
                 />
               </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="modal-pay-bank">Deduct From Bank Account (Optional)</Label>
+              <Select value={payBankAccountId} onValueChange={setPayBankAccountId}>
+                <SelectTrigger id="modal-pay-bank">
+                  <SelectValue placeholder="Cash Drawer / Unlinked" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="NONE">Cash Drawer / Unlinked</SelectItem>
+                  {bankAccounts.map((acc) => (
+                    <SelectItem key={acc.id} value={acc.id}>
+                      {acc.accountLabel} ({acc.accountNumber.slice(-4)}) ·{' '}
+                      {formatCurrencyFromPaise(acc.currentBalance)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
 
             <div className="space-y-1.5">

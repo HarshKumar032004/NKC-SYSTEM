@@ -48,6 +48,10 @@ export interface FeeStructureModalItem {
   hostelAmount?: number;
   messAmount?: number;
   otherAmount?: number;
+  admissionTuitionAmount?: number;
+  admissionHostelAmount?: number;
+  admissionMessAmount?: number;
+  admissionOtherAmount?: number;
   defaultInstallments?: number;
   installmentIntervalDays?: number;
   batchId?: string | null;
@@ -72,6 +76,10 @@ const feeStructureSchema = z
     hostelAmount: z.string().trim().optional(),
     messAmount: z.string().trim().optional(),
     otherAmount: z.string().trim().optional(),
+    admissionTuitionAmount: z.string().trim().optional(),
+    admissionHostelAmount: z.string().trim().optional(),
+    admissionMessAmount: z.string().trim().optional(),
+    admissionOtherAmount: z.string().trim().optional(),
     defaultInstallments: z
       .string()
       .trim()
@@ -92,10 +100,14 @@ const feeStructureSchema = z
       parseOptionalRupeesToPaise(vals.tuitionAmount) +
         parseOptionalRupeesToPaise(vals.hostelAmount) +
         parseOptionalRupeesToPaise(vals.messAmount) +
-        parseOptionalRupeesToPaise(vals.otherAmount) >
+        parseOptionalRupeesToPaise(vals.otherAmount) +
+        parseOptionalRupeesToPaise(vals.admissionTuitionAmount) +
+        parseOptionalRupeesToPaise(vals.admissionHostelAmount) +
+        parseOptionalRupeesToPaise(vals.admissionMessAmount) +
+        parseOptionalRupeesToPaise(vals.admissionOtherAmount) >
       0,
     {
-      message: 'Total fee across components must be greater than ₹0',
+      message: 'Regular or admission-time total fee must be greater than ₹0',
       path: ['tuitionAmount'],
     },
   );
@@ -134,6 +146,10 @@ export function FeeStructureModal({
       hostelAmount: '0',
       messAmount: '0',
       otherAmount: '0',
+      admissionTuitionAmount: '0',
+      admissionHostelAmount: '0',
+      admissionMessAmount: '0',
+      admissionOtherAmount: '0',
       defaultInstallments: '1',
       installmentIntervalDays: '30',
     },
@@ -144,6 +160,10 @@ export function FeeStructureModal({
   const watchedHostel = useWatch({ control: form.control, name: 'hostelAmount' });
   const watchedMess = useWatch({ control: form.control, name: 'messAmount' });
   const watchedOther = useWatch({ control: form.control, name: 'otherAmount' });
+  const watchedAdmTuition = useWatch({ control: form.control, name: 'admissionTuitionAmount' });
+  const watchedAdmHostel = useWatch({ control: form.control, name: 'admissionHostelAmount' });
+  const watchedAdmMess = useWatch({ control: form.control, name: 'admissionMessAmount' });
+  const watchedAdmOther = useWatch({ control: form.control, name: 'admissionOtherAmount' });
   const watchedInstallments = useWatch({ control: form.control, name: 'defaultInstallments' });
 
   useEffect(() => {
@@ -165,6 +185,18 @@ export function FeeStructureModal({
         hostelAmount: formatRupeeInputFromPaise(editingStructure.hostelAmount ?? 0),
         messAmount: formatRupeeInputFromPaise(editingStructure.messAmount ?? 0),
         otherAmount: formatRupeeInputFromPaise(editingStructure.otherAmount ?? 0),
+        admissionTuitionAmount: formatRupeeInputFromPaise(
+          editingStructure.admissionTuitionAmount ?? 0,
+        ),
+        admissionHostelAmount: formatRupeeInputFromPaise(
+          editingStructure.admissionHostelAmount ?? 0,
+        ),
+        admissionMessAmount: formatRupeeInputFromPaise(
+          editingStructure.admissionMessAmount ?? 0,
+        ),
+        admissionOtherAmount: formatRupeeInputFromPaise(
+          editingStructure.admissionOtherAmount ?? 0,
+        ),
         defaultInstallments: String(editingStructure.defaultInstallments ?? 1),
         installmentIntervalDays: String(editingStructure.installmentIntervalDays ?? 30),
       });
@@ -179,6 +211,10 @@ export function FeeStructureModal({
         hostelAmount: '0',
         messAmount: '0',
         otherAmount: '0',
+        admissionTuitionAmount: '0',
+        admissionHostelAmount: '0',
+        admissionMessAmount: '0',
+        admissionOtherAmount: '0',
         defaultInstallments: '1',
         installmentIntervalDays: '30',
       });
@@ -216,8 +252,24 @@ export function FeeStructureModal({
       isHosteler: true,
       installmentsCount: count,
     });
-    return { dayScholar, hosteler };
-  }, [watchedTuition, watchedHostel, watchedMess, watchedOther, watchedInstallments]);
+    const admT = parseOptionalRupeesToPaise(watchedAdmTuition);
+    const admH = parseOptionalRupeesToPaise(watchedAdmHostel);
+    const admM = parseOptionalRupeesToPaise(watchedAdmMess);
+    const admO = parseOptionalRupeesToPaise(watchedAdmOther);
+    const admissionDayScholarTotal = admT + admO;
+    const admissionHostelerTotal = admT + admH + admM + admO;
+    return { dayScholar, hosteler, admissionDayScholarTotal, admissionHostelerTotal };
+  }, [
+    watchedTuition,
+    watchedHostel,
+    watchedMess,
+    watchedOther,
+    watchedAdmTuition,
+    watchedAdmHostel,
+    watchedAdmMess,
+    watchedAdmOther,
+    watchedInstallments,
+  ]);
 
   const saveStructureMutation = useMutation({
     mutationFn: async (payload: {
@@ -227,6 +279,10 @@ export function FeeStructureModal({
       hostelAmount: number;
       messAmount: number;
       otherAmount: number;
+      admissionTuitionAmount: number;
+      admissionHostelAmount: number;
+      admissionMessAmount: number;
+      admissionOtherAmount: number;
       defaultInstallments: number;
       installmentIntervalDays: number;
       batchId?: string | null;
@@ -260,6 +316,10 @@ export function FeeStructureModal({
       hostelAmount: parseOptionalRupeesToPaise(values.hostelAmount),
       messAmount: parseOptionalRupeesToPaise(values.messAmount),
       otherAmount: parseOptionalRupeesToPaise(values.otherAmount),
+      admissionTuitionAmount: parseOptionalRupeesToPaise(values.admissionTuitionAmount),
+      admissionHostelAmount: parseOptionalRupeesToPaise(values.admissionHostelAmount),
+      admissionMessAmount: parseOptionalRupeesToPaise(values.admissionMessAmount),
+      admissionOtherAmount: parseOptionalRupeesToPaise(values.admissionOtherAmount),
       defaultInstallments: Number.parseInt(values.defaultInstallments || '1', 10) || 1,
       installmentIntervalDays:
         Number.parseInt(values.installmentIntervalDays || '30', 10) || 30,
@@ -286,6 +346,107 @@ export function FeeStructureModal({
         </DialogHeader>
         <Form {...form}>
           <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-4 pt-2">
+            <div className="space-y-3 rounded-xl border border-border bg-muted/30 p-3.5">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Admission-Time Fee Breakdown (Upfront on Admission)
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  Optional admission/enrollment charges generated immediately on admission. Leave 0 if not applicable.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <FormField
+                  control={form.control}
+                  name="admissionTuitionAmount"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className="text-xs">Adm. Tuition (₹)</FormLabel>
+                      <FormControl>
+                        <NumericInput
+                          allowDecimal
+                          maxDecimals={2}
+                          placeholder="0"
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                          value={field.value}
+                          onValueChange={field.onChange}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="admissionHostelAmount"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className="text-xs">Adm. Hostel (₹)</FormLabel>
+                      <FormControl>
+                        <NumericInput
+                          allowDecimal
+                          maxDecimals={2}
+                          placeholder="0"
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                          value={field.value}
+                          onValueChange={field.onChange}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="admissionMessAmount"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className="text-xs">Adm. Mess (₹)</FormLabel>
+                      <FormControl>
+                        <NumericInput
+                          allowDecimal
+                          maxDecimals={2}
+                          placeholder="0"
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                          value={field.value}
+                          onValueChange={field.onChange}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="admissionOtherAmount"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className="text-xs">Adm. Other (₹)</FormLabel>
+                      <FormControl>
+                        <NumericInput
+                          allowDecimal
+                          maxDecimals={2}
+                          placeholder="0"
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                          value={field.value}
+                          onValueChange={field.onChange}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <FormField
                 control={form.control}
@@ -477,6 +638,107 @@ export function FeeStructureModal({
               />
             </div>
 
+            <div className="space-y-3 rounded-xl border border-border bg-muted/30 p-3.5">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Admission-Time Fee Breakdown (Upfront on Admission)
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  Optional admission/enrollment charges generated immediately on admission. Leave 0 if not applicable.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <FormField
+                  control={form.control}
+                  name="admissionTuitionAmount"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className="text-xs">Adm. Tuition (₹)</FormLabel>
+                      <FormControl>
+                        <NumericInput
+                          allowDecimal
+                          maxDecimals={2}
+                          placeholder="0"
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                          value={field.value}
+                          onValueChange={field.onChange}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="admissionHostelAmount"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className="text-xs">Adm. Hostel (₹)</FormLabel>
+                      <FormControl>
+                        <NumericInput
+                          allowDecimal
+                          maxDecimals={2}
+                          placeholder="0"
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                          value={field.value}
+                          onValueChange={field.onChange}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="admissionMessAmount"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className="text-xs">Adm. Mess (₹)</FormLabel>
+                      <FormControl>
+                        <NumericInput
+                          allowDecimal
+                          maxDecimals={2}
+                          placeholder="0"
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                          value={field.value}
+                          onValueChange={field.onChange}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="admissionOtherAmount"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className="text-xs">Adm. Other (₹)</FormLabel>
+                      <FormControl>
+                        <NumericInput
+                          allowDecimal
+                          maxDecimals={2}
+                          placeholder="0"
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                          value={field.value}
+                          onValueChange={field.onChange}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <FormField
                 control={form.control}
@@ -521,22 +783,24 @@ export function FeeStructureModal({
               />
             </div>
 
-            {structurePlanPreview.hosteler.grossTotal > 0 && (
+            {(structurePlanPreview.hosteler.grossTotal > 0 ||
+              structurePlanPreview.admissionHostelerTotal > 0) && (
               <div className="grid grid-cols-1 gap-3 rounded-xl border border-border bg-muted/40 p-3.5 text-xs sm:grid-cols-2">
                 <div className="space-y-1">
                   <div className="font-semibold text-foreground">
                     Day Scholar Total (Excludes Hostel &amp; Mess)
                   </div>
                   <div className="numeric text-base font-bold text-foreground">
-                    {formatCurrencyFromPaise(structurePlanPreview.dayScholar.netTotal)}
+                    {formatCurrencyFromPaise(
+                      structurePlanPreview.dayScholar.netTotal +
+                        structurePlanPreview.admissionDayScholarTotal,
+                    )}
                   </div>
                   <div className="text-muted-foreground">
-                    {structurePlanPreview.dayScholar.installments.length}× installments
-                    {' · '}
-                    {formatCurrencyFromPaise(
-                      structurePlanPreview.dayScholar.installments[0]?.amountDue ?? 0,
-                    )}{' '}
-                    initial
+                    {structurePlanPreview.dayScholar.installments.length}× regular
+                    {structurePlanPreview.admissionDayScholarTotal > 0
+                      ? ` + ${formatCurrencyFromPaise(structurePlanPreview.admissionDayScholarTotal)} admission fee`
+                      : ''}
                   </div>
                 </div>
                 <div className="space-y-1 sm:border-l sm:border-border sm:pl-3">
@@ -544,15 +808,16 @@ export function FeeStructureModal({
                     Hosteler Total (Tuition + Hostel + Mess)
                   </div>
                   <div className="numeric text-base font-bold text-primary">
-                    {formatCurrencyFromPaise(structurePlanPreview.hosteler.netTotal)}
+                    {formatCurrencyFromPaise(
+                      structurePlanPreview.hosteler.netTotal +
+                        structurePlanPreview.admissionHostelerTotal,
+                    )}
                   </div>
                   <div className="text-muted-foreground">
-                    {structurePlanPreview.hosteler.installments.length}× installments
-                    {' · '}
-                    {formatCurrencyFromPaise(
-                      structurePlanPreview.hosteler.installments[0]?.amountDue ?? 0,
-                    )}{' '}
-                    initial
+                    {structurePlanPreview.hosteler.installments.length}× regular
+                    {structurePlanPreview.admissionHostelerTotal > 0
+                      ? ` + ${formatCurrencyFromPaise(structurePlanPreview.admissionHostelerTotal)} admission fee`
+                      : ''}
                   </div>
                 </div>
               </div>

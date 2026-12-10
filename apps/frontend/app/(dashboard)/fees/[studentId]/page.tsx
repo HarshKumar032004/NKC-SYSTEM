@@ -14,13 +14,17 @@ import {
   IndianRupee,
   Loader2,
   Package,
+  Pencil,
   Receipt,
   Sparkles,
   User,
   Wallet,
 } from 'lucide-react';
+import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
+import { openAuthenticatedPdf } from '@/lib/api/download-pdf';
+import { getApiErrorMessage } from '@/lib/api-error';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { getFeeChargeTypeLabel } from '@/lib/formatters/fee-calculator';
 import { useAuthStore } from '@/store/auth-store';
@@ -51,6 +55,11 @@ import { cn } from '@/lib/utils';
 
 import { PaymentModal, type InstallmentSummary } from '../components/payment-modal';
 import { AssignFeePlanDialog, type FeeStructureOption } from '../components/assign-fee-plan-dialog';
+import {
+  EditReceiptNumberDialog,
+  type ReceiptToEdit,
+} from '../components/edit-receipt-number-dialog';
+import { UnifiedCollectFeeDialog } from '../components/unified-collect-fee-dialog';
 import { NoDuesCertificateButton } from '@/app/(dashboard)/students/[id]/components/no-dues-certificate-button';
 
 interface PaymentTransaction {
@@ -58,10 +67,23 @@ interface PaymentTransaction {
   amount: number;
   paymentMethod: string;
   referenceNumber?: string | null;
+  receiptDate?: string | null;
+  transactionDate?: string | null;
   createdAt: string;
   receipt?: {
+    id: string;
     receiptNumber?: string;
     documentUrl?: string | null;
+    receiptBranchName?: string | null;
+    receiptDate?: string | null;
+    transactionDate?: string | null;
+    splits?: Array<{
+      id: string;
+      feeHead: string;
+      amount: number;
+      utrNumber?: string | null;
+      bankAccount?: { accountNumber: string; accountLabel: string } | null;
+    }>;
   } | null;
 }
 
@@ -74,6 +96,16 @@ interface StudentLedgerDetail {
   status?: string;
   isHosteler?: boolean;
   discountPercent?: number | string | null;
+  tuitionDiscountPercent?: number;
+  tuitionDiscountAmount?: number;
+  grossTuitionFee?: number;
+  netTuitionFee?: number;
+  headBreakdown?: {
+    tuitionPending: number;
+    hostelPending: number;
+    messPending: number;
+    otherPending: number;
+  };
   sessionId?: string | null;
   session?: { id: string; name: string; isCurrent?: boolean } | null;
   enrollments?: Array<{
@@ -90,6 +122,7 @@ interface StudentLedgerDetail {
     tuitionTotal: number;
     hostelTotal: number;
     messTotal: number;
+    otherTotal?: number;
     inventoryChargesTotal: number;
     finesTotal?: number;
     overdueCount: number;
@@ -111,7 +144,13 @@ interface StudentLedgerDetail {
 export default function StudentFeeLedgerPage() {
   const { studentId } = useParams();
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
+  const userRole = useAuthStore((s) => s.user?.role);
+  const canEditReceiptNo =
+    userRole === 'SUPER_ADMIN' || userRole === 'BRANCH_ADMIN' || userRole === 'ACCOUNTANT';
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [isUnifiedCollectOpen, setIsUnifiedCollectOpen] = useState(false);
+  const [editingReceipt, setEditingReceipt] = useState<ReceiptToEdit | null>(null);
+  const [downloadingReceiptId, setDownloadingReceiptId] = useState<string | null>(null);
   const [isAssignPlanOpen, setIsAssignPlanOpen] = useState(false);
   const [selectedInstallment, setSelectedInstallment] = useState<InstallmentSummary | null>(null);
 
@@ -237,9 +276,15 @@ export default function StudentFeeLedgerPage() {
           enrollmentNumber={student.enrollmentNumber ?? undefined}
         />
         {feeStructures.length > 0 && (
-          <Button size="sm" onClick={() => setIsAssignPlanOpen(true)}>
+          <Button variant="outline" size="sm" onClick={() => setIsAssignPlanOpen(true)}>
             <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
             Assign Fee Plan
+          </Button>
+        )}
+        {ledgerSummary.balanceDue > 0 && (
+          <Button size="sm" onClick={() => setIsUnifiedCollectOpen(true)}>
+            <Receipt className="h-3.5 w-3.5" aria-hidden="true" />
+            Collect Split Fee
           </Button>
         )}
       </PageHeader>
@@ -309,6 +354,12 @@ export default function StudentFeeLedgerPage() {
                     </Badge>
                   )}
                   {student.isHosteler && <Badge variant="info">Hosteler</Badge>}
+                  {(student.tuitionDiscountPercent ?? Number(student.discountPercent ?? 0)) > 0 && (
+                    <Badge variant="success" className="numeric gap-1">
+                      <Sparkles className="h-3 w-3" aria-hidden="true" />
+                      {student.tuitionDiscountPercent ?? Number(student.discountPercent ?? 0)}% Tuition Rebate
+                    </Badge>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
                   <span className="numeric font-medium text-foreground">
@@ -365,7 +416,22 @@ export default function StudentFeeLedgerPage() {
                 )}
                 {student.summary.discountTotal > 0 && (
                   <Badge variant="success" className="numeric">
-                    Discount -{formatCurrencyFromPaise(student.summary.discountTotal)}
+                    Tuition Rebate (
+                    {student.tuitionDiscountPercent ?? Number(student.discountPercent ?? 0)}%) -
+                    {formatCurrencyFromPaise(student.summary.discountTotal)}
+                  </Badge>
+                )}
+                {(student.summary.otherTotal ?? 0) > 0 && (
+                  <Badge variant="outline" className="numeric">
+                    Other {formatCurrencyFromPaise(student.summary.otherTotal ?? 0)}
+                  </Badge>
+                )}
+                {student.headBreakdown && ledgerSummary.balanceDue > 0 && (
+                  <Badge variant="warning" className="numeric">
+                    Pending Split: T {formatCurrencyFromPaise(student.headBreakdown.tuitionPending)} · H{' '}
+                    {formatCurrencyFromPaise(student.headBreakdown.hostelPending)} · M{' '}
+                    {formatCurrencyFromPaise(student.headBreakdown.messPending)} · O{' '}
+                    {formatCurrencyFromPaise(student.headBreakdown.otherPending)}
                   </Badge>
                 )}
                 {student.summary.inventoryChargesTotal > 0 && (
@@ -614,37 +680,95 @@ export default function StudentFeeLedgerPage() {
                   {student.paymentTransactions.map((tx) => (
                     <TableRow key={tx.id}>
                       <TableCell className="numeric text-xs text-muted-foreground">
-                        {new Date(tx.createdAt).toLocaleDateString('en-IN', {
-                          day: 'numeric',
-                          month: 'short',
-                          year: 'numeric',
-                        })}
+                        <div>
+                          {new Date(tx.receipt?.receiptDate || tx.createdAt).toLocaleDateString('en-IN', {
+                            day: 'numeric',
+                            month: 'short',
+                            year: 'numeric',
+                          })}
+                        </div>
+                        {tx.receipt?.receiptBranchName && (
+                          <Badge variant="secondary" className="mt-1 px-1.5 py-0 text-[10px]">
+                            {tx.receipt.receiptBranchName}
+                          </Badge>
+                        )}
                       </TableCell>
                       <TableCell>
-                        <Badge variant="outline">{tx.paymentMethod}</Badge>
+                        <div className="space-y-1">
+                          <Badge variant="outline">{tx.paymentMethod}</Badge>
+                          {tx.receipt?.splits && tx.receipt.splits.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {tx.receipt.splits.map((s) => (
+                                <span
+                                  key={s.id}
+                                  className="numeric rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                                >
+                                  {s.feeHead.slice(0, 1)}: {formatCurrencyFromPaise(s.amount)}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell className="numeric text-xs text-muted-foreground">
-                        {tx.referenceNumber || tx.receipt?.receiptNumber || '—'}
+                        <div className="flex items-center gap-1.5 font-medium text-foreground">
+                          <span>{tx.receipt?.receiptNumber ? `#${tx.receipt.receiptNumber}` : '—'}</span>
+                          {tx.receipt?.id && tx.receipt?.receiptNumber && canEditReceiptNo && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingReceipt({
+                                  id: tx.receipt!.id,
+                                  receiptNumber: tx.receipt!.receiptNumber!,
+                                })
+                              }
+                              className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                              title="Edit Receipt Number"
+                              aria-label="Edit Receipt Number"
+                            >
+                              <Pencil className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                        {tx.referenceNumber && (
+                          <div className="mt-0.5 text-[11px]">{tx.referenceNumber}</div>
+                        )}
                       </TableCell>
                       <TableCell className="numeric text-right font-semibold text-emerald-700 dark:text-emerald-400">
                         {formatCurrencyFromPaise(tx.amount)}
                       </TableCell>
                       <TableCell className="text-right">
-                        {tx.receipt?.documentUrl ? (
-                          <Button variant="outline" size="sm" asChild>
-                            <a
-                              href={tx.receipt.documentUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
+                        {tx.receipt?.id ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            isLoading={downloadingReceiptId === tx.receipt.id}
+                            onClick={async () => {
+                              const rcptId = tx.receipt!.id;
+                              const rcptNo = tx.receipt!.receiptNumber || rcptId;
+                              setDownloadingReceiptId(rcptId);
+                              try {
+                                await openAuthenticatedPdf(
+                                  `/fees/receipts/${rcptId}/pdf`,
+                                  `NKC-Receipt-${rcptNo}.pdf`,
+                                );
+                              } catch (err: unknown) {
+                                toast.error(getApiErrorMessage(err, 'Failed to download receipt PDF.'));
+                              } finally {
+                                setDownloadingReceiptId(null);
+                              }
+                            }}
+                          >
+                            {downloadingReceiptId !== tx.receipt.id && (
                               <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                              Receipt
-                            </a>
+                            )}
+                            Receipt PDF
                           </Button>
                         ) : (
                           <Badge variant="secondary" className="gap-1 text-[11px]">
                             <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                            Generating…
+                            Pending
                           </Badge>
                         )}
                       </TableCell>
@@ -681,6 +805,23 @@ export default function StudentFeeLedgerPage() {
           enrollments: student.enrollments,
         }}
         feeStructures={feeStructures}
+      />
+
+      <UnifiedCollectFeeDialog
+        isOpen={isUnifiedCollectOpen}
+        onClose={() => setIsUnifiedCollectOpen(false)}
+        student={{
+          id: student.id,
+          firstName: student.firstName,
+          lastName: student.lastName,
+          enrollmentNumber: student.enrollmentNumber,
+        }}
+      />
+
+      <EditReceiptNumberDialog
+        receipt={editingReceipt}
+        studentId={student.id}
+        onClose={() => setEditingReceipt(null)}
       />
     </div>
   );

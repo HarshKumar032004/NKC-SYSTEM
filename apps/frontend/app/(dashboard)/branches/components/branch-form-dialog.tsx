@@ -36,6 +36,7 @@ import { Textarea } from '@/components/ui/textarea';
 export interface BranchRecord {
   id: string;
   name: string;
+  receiptDisplayName?: string | null;
   code: string;
   address: string;
   contactPhone: string;
@@ -55,6 +56,7 @@ type UpdateBranchOutput = z.infer<typeof UpdateBranchSchema>;
 
 const EMPTY_BRANCH_VALUES: BranchFormInput = {
   name: '',
+  receiptDisplayName: '',
   code: '',
   address: '',
   contactPhone: '',
@@ -71,6 +73,7 @@ const EMPTY_BRANCH_VALUES: BranchFormInput = {
 function toBranchFormValues(branch: BranchRecord): BranchFormInput {
   return {
     name: branch.name,
+    receiptDisplayName: branch.receiptDisplayName || '',
     code: branch.code,
     address: branch.address,
     contactPhone: branch.contactPhone,
@@ -178,6 +181,23 @@ export function BranchFormDialog({
                     </FormLabel>
                     <FormControl>
                       <Input placeholder="Main Campus" {...field} />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="receiptDisplayName"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Receipt Display Name (Optional)</FormLabel>
+                    <FormControl>
+                      <Input
+                        placeholder="e.g., Senior Branch / Junior Branch"
+                        {...field}
+                        value={field.value || ''}
+                      />
                     </FormControl>
                     <FormMessage />
                   </FormItem>

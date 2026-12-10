@@ -39,6 +39,10 @@ export interface FeeStructureOption {
   hostelAmount?: number;
   messAmount?: number;
   otherAmount?: number;
+  admissionTuitionAmount?: number;
+  admissionHostelAmount?: number;
+  admissionMessAmount?: number;
+  admissionOtherAmount?: number;
   defaultInstallments?: number;
   installmentIntervalDays?: number;
   sessionId?: string | null;
@@ -350,7 +354,9 @@ export function AssignFeePlanDialog({
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="space-y-1.5">
-              <Label htmlFor="plan-discount">Discount (%)</Label>
+              <Label htmlFor="plan-discount" title="Applies strictly to Tuition Fee only">
+                Tuition Rebate (%)
+              </Label>
               <div className="relative">
                 <NumericInput
                   id="plan-discount"
@@ -365,6 +371,9 @@ export function AssignFeePlanDialog({
                   aria-hidden="true"
                 />
               </div>
+              <p className="text-[10px] leading-tight text-muted-foreground">
+                Tuition fee only
+              </p>
             </div>
 
             <div className="space-y-1.5">
@@ -414,7 +423,7 @@ export function AssignFeePlanDialog({
                   </span>
                   {previewPlan.discountAmount > 0 && (
                     <span className="text-emerald-700 dark:text-emerald-400">
-                      Discount ({previewPlan.discountPercent}%):{' '}
+                      Tuition Rebate ({previewPlan.discountPercent}% off Tuition):{' '}
                       <strong className="numeric">
                         -{formatCurrencyFromPaise(previewPlan.discountAmount)}
                       </strong>

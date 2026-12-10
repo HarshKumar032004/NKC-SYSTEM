@@ -362,6 +362,13 @@ export default function BranchesPage() {
                         <CardTitle className="text-base font-semibold text-foreground">
                           {branch.name}
                         </CardTitle>
+                        {branch.receiptDisplayName && (
+                          <div className="mt-1">
+                            <Badge variant="outline" className="text-[10px]">
+                              Receipt Branch: {branch.receiptDisplayName}
+                            </Badge>
+                          </div>
+                        )}
                         <p className="mt-1 flex items-start gap-1.5 text-xs text-muted-foreground">
                           <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                           <span className="line-clamp-2">

@@ -17,6 +17,7 @@ import {
   FolderUp,
   GraduationCap,
   Loader2,
+  Receipt,
   Trash2,
   Upload,
   User,
@@ -30,6 +31,7 @@ import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { previewFeePlanClient } from '@/lib/formatters/fee-calculator';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
 import { useBatches } from '@/lib/hooks/use-batches';
+import { UnifiedCollectFeeDialog } from '@/app/(dashboard)/fees/components/unified-collect-fee-dialog';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import {
@@ -44,6 +46,14 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NumericInput } from '@/components/ui/numeric-input';
@@ -195,6 +205,10 @@ interface FeeStructureItem {
   hostelAmount?: number;
   messAmount?: number;
   otherAmount?: number;
+  admissionTuitionAmount?: number;
+  admissionHostelAmount?: number;
+  admissionMessAmount?: number;
+  admissionOtherAmount?: number;
   defaultInstallments?: number;
   installmentIntervalDays?: number;
   sessionId?: string | null;
@@ -240,6 +254,13 @@ function NewStudentPageContent() {
   const [currentDocType, setCurrentDocType] = useState('Aadhar Card');
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [admittedStudent, setAdmittedStudent] = useState<{
+    id: string;
+    firstName: string;
+    lastName: string;
+    hasFeeStructures: boolean;
+  } | null>(null);
+  const [isPostAdmissionCollectOpen, setIsPostAdmissionCollectOpen] = useState(false);
 
   const searchParams = useSearchParams();
   const leadId = searchParams.get('leadId');
@@ -355,10 +376,11 @@ function NewStudentPageContent() {
         (s.hostelAmount ?? 0) > 0 ||
         (s.messAmount ?? 0) > 0 ||
         (s.otherAmount ?? 0) > 0;
-      tuitionSum += hasBreakdown ? s.tuitionAmount ?? 0 : s.totalAmount;
-      hostelSum += s.hostelAmount ?? 0;
-      messSum += s.messAmount ?? 0;
-      otherSum += s.otherAmount ?? 0;
+      const baseTuition = hasBreakdown ? s.tuitionAmount ?? 0 : s.totalAmount;
+      tuitionSum += baseTuition + (s.admissionTuitionAmount ?? 0);
+      hostelSum += (s.hostelAmount ?? 0) + (s.admissionHostelAmount ?? 0);
+      messSum += (s.messAmount ?? 0) + (s.admissionMessAmount ?? 0);
+      otherSum += (s.otherAmount ?? 0) + (s.admissionOtherAmount ?? 0);
       maxDefaultInstallments = Math.max(maxDefaultInstallments, s.defaultInstallments ?? 1);
       intervalDays = s.installmentIntervalDays ?? intervalDays;
     }
@@ -552,8 +574,12 @@ function NewStudentPageContent() {
       toast.success('Student admitted and enrolled.');
     }
 
-    startRouteProgress();
-    router.push(`/students/${createdStudentId}`);
+    setAdmittedStudent({
+      id: createdStudentId,
+      firstName: data.firstName.trim(),
+      lastName: data.lastName.trim(),
+      hasFeeStructures: (data.feeStructureIds?.length ?? 0) > 0 || Boolean(data.isHosteler),
+    });
   };
 
   const onInvalid = (errors: Record<string, unknown>) => {
@@ -1279,7 +1305,7 @@ function NewStudentPageContent() {
 
                 <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
                   <div className="space-y-2">
-                    <Label htmlFor="discountPercent">Fee Discount (%)</Label>
+                    <Label htmlFor="discountPercent">Tuition Fee Rebate (%)</Label>
                     <Controller
                       control={form.control}
                       name="discountPercent"
@@ -1307,7 +1333,7 @@ function NewStudentPageContent() {
                       </p>
                     )}
                     <p className="text-xs text-muted-foreground">
-                      Percentage scholarship/discount applied cleanly before installment split.
+                      Scholarship rebate applies strictly to Tuition Fee ONLY (Hostel, Mess &amp; Other remain untouched).
                     </p>
                   </div>
 
@@ -1360,7 +1386,7 @@ function NewStudentPageContent() {
                         </span>
                         {feeSchedulePreview.discountAmount > 0 && (
                           <span className="text-emerald-700 dark:text-emerald-400">
-                            Discount ({feeSchedulePreview.discountPercent}%):{' '}
+                            Tuition Rebate ({feeSchedulePreview.discountPercent}% off Tuition):{' '}
                             <strong className="numeric">
                               -{formatCurrencyFromPaise(feeSchedulePreview.discountAmount)}
                             </strong>
@@ -1579,6 +1605,64 @@ function NewStudentPageContent() {
           )}
         </CardFooter>
       </Card>
+
+      <Dialog
+        open={Boolean(admittedStudent) && !isPostAdmissionCollectOpen}
+        onOpenChange={(open) => {
+          if (!open && admittedStudent) {
+            startRouteProgress();
+            router.push(`/students/${admittedStudent.id}`);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
+              <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+              Student Admitted &amp; Enrolled
+            </DialogTitle>
+            <DialogDescription>
+              {admittedStudent
+                ? `${admittedStudent.firstName} ${admittedStudent.lastName} has been enrolled cleanly.${admittedStudent.hasFeeStructures ? ' You can collect their Admission Fee / first payment immediately or proceed to their profile.' : ''}`
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="flex-col gap-2 border-t border-border pt-4 sm:flex-row sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                if (!admittedStudent) return;
+                startRouteProgress();
+                router.push(`/students/${admittedStudent.id}`);
+              }}
+            >
+              Go to Student Profile
+            </Button>
+            {admittedStudent?.hasFeeStructures && (
+              <Button
+                type="button"
+                onClick={() => setIsPostAdmissionCollectOpen(true)}
+              >
+                <Receipt className="h-4 w-4" aria-hidden="true" />
+                Collect Admission Fee Now
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <UnifiedCollectFeeDialog
+        isOpen={isPostAdmissionCollectOpen}
+        onClose={() => {
+          setIsPostAdmissionCollectOpen(false);
+          if (admittedStudent) {
+            startRouteProgress();
+            router.push(`/students/${admittedStudent.id}`);
+          }
+        }}
+        student={admittedStudent}
+      />
     </div>
   );
 }

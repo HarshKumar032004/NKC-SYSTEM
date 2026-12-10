@@ -11,13 +11,14 @@ import {
   CheckCircle2,
   Clock,
   Copy,
-  CreditCard,
   Eye,
   IndianRupee,
+  Landmark,
   Layers,
   Loader2,
   Pencil,
   Plus,
+  Receipt,
   Sparkles,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -27,7 +28,12 @@ import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
 import { useBatches } from '@/lib/hooks/use-batches';
 import { AssignFeePlanDialog } from './components/assign-fee-plan-dialog';
+import { BankAccountsTab } from './components/bank-accounts-tab';
 import { FeeStructureModal } from './components/fee-structure-modal';
+import {
+  UnifiedCollectFeeDialog,
+  type UnifiedCollectStudentHint,
+} from './components/unified-collect-fee-dialog';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge, StatusBadge } from '@/components/ui/badge';
@@ -79,6 +85,8 @@ interface FeeLedgerStudent {
   phone?: string | null;
   isHosteler?: boolean;
   discountPercent?: number | string | null;
+  tuitionDiscountPercent?: number;
+  tuitionDiscountAmount?: number;
   sessionId?: string | null;
   session?: { id: string; name: string; isCurrent?: boolean } | null;
   enrollments?: Array<{
@@ -106,6 +114,10 @@ interface FeeStructureItem {
   hostelAmount?: number;
   messAmount?: number;
   otherAmount?: number;
+  admissionTuitionAmount?: number;
+  admissionHostelAmount?: number;
+  admissionMessAmount?: number;
+  admissionOtherAmount?: number;
   defaultInstallments?: number;
   installmentIntervalDays?: number;
   batchId?: string | null;
@@ -178,12 +190,13 @@ export default function FeesGlobalLedgerPage() {
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const userRole = useAuthStore((s) => s.user?.role);
 
-  const [activeTab, setActiveTab] = useState<'ledger' | 'defaulters' | 'structures'>('ledger');
+  const [activeTab, setActiveTab] = useState<'ledger' | 'defaulters' | 'bank-accounts' | 'structures'>('ledger');
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [sessionFilter, setSessionFilter] = useState<string>('ALL');
   const [isNewStructureOpen, setIsNewStructureOpen] = useState(false);
   const [editingStructure, setEditingStructure] = useState<FeeStructureItem | null>(null);
   const [isAssignPlanOpen, setIsAssignPlanOpen] = useState(false);
+  const [collectStudent, setCollectStudent] = useState<UnifiedCollectStudentHint | null>(null);
   const [copiedStudentId, setCopiedStudentId] = useState<string | null>(null);
 
   const { sessions, currentSession } = useAcademicSessions();
@@ -519,10 +532,12 @@ export default function FeesGlobalLedgerPage() {
 
           <Tabs
             value={activeTab}
-            onValueChange={(value) => setActiveTab(value as 'ledger' | 'defaulters' | 'structures')}
+            onValueChange={(value) =>
+              setActiveTab(value as 'ledger' | 'defaulters' | 'bank-accounts' | 'structures')
+            }
             className="w-full space-y-4"
           >
-            <TabsList className="grid w-full max-w-md grid-cols-3 sm:inline-grid sm:w-auto">
+            <TabsList className="grid w-full max-w-2xl grid-cols-2 sm:inline-grid sm:w-auto sm:grid-cols-4">
               <TabsTrigger value="ledger" className="gap-1.5">
                 Fee Ledgers
                 <span className="numeric rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
@@ -534,6 +549,10 @@ export default function FeesGlobalLedgerPage() {
                 <span className="numeric rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
                   {defaulters.length}
                 </span>
+              </TabsTrigger>
+              <TabsTrigger value="bank-accounts" className="gap-1.5">
+                <Landmark className="h-3.5 w-3.5" aria-hidden="true" />
+                Bank Accounts
               </TabsTrigger>
               {userRole === 'SUPER_ADMIN' && (
                 <TabsTrigger value="structures" className="gap-1.5">
@@ -603,6 +622,7 @@ export default function FeesGlobalLedgerPage() {
                                   </div>
                                   {(student.enrollments?.[0]?.batch?.name ||
                                     student.session?.name ||
+                                    (student.tuitionDiscountPercent ?? Number(student.discountPercent ?? 0)) > 0 ||
                                     student.hasPreviousSessionDues) && (
                                     <div className="mt-1 flex flex-wrap items-center gap-1">
                                       {student.enrollments?.[0]?.batch?.name && (
@@ -613,6 +633,18 @@ export default function FeesGlobalLedgerPage() {
                                       {student.session?.name && (
                                         <Badge variant="secondary" className="numeric px-1.5 py-0 text-[10px]">
                                           {student.session.name}
+                                        </Badge>
+                                      )}
+                                      {(student.tuitionDiscountPercent ??
+                                        Number(student.discountPercent ?? 0)) > 0 && (
+                                        <Badge
+                                          variant="success"
+                                          className="numeric px-1.5 py-0 text-[10px]"
+                                          title="Tuition-only scholarship rebate"
+                                        >
+                                          {student.tuitionDiscountPercent ??
+                                            Number(student.discountPercent ?? 0)}
+                                          % Tuition Rebate
                                         </Badge>
                                       )}
                                       {student.hasPreviousSessionDues &&
@@ -672,12 +704,28 @@ export default function FeesGlobalLedgerPage() {
                             <TableCell className="text-right">
                               <div className="flex items-center justify-end gap-1.5">
                                 {summary.balance > 0 ? (
-                                  <Button size="sm" asChild>
-                                    <Link href={`/fees/${student.id}`}>
-                                      <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
-                                      Collect Payment
-                                    </Link>
-                                  </Button>
+                                  <>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      onClick={() =>
+                                        setCollectStudent({
+                                          id: student.id,
+                                          firstName: student.firstName,
+                                          lastName: student.lastName,
+                                          enrollmentNumber: student.enrollmentNumber,
+                                        })
+                                      }
+                                    >
+                                      <Receipt className="h-3.5 w-3.5" aria-hidden="true" />
+                                      Collect Fee
+                                    </Button>
+                                    <Button variant="ghost" size="icon-sm" asChild title="View Ledger">
+                                      <Link href={`/fees/${student.id}`}>
+                                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                                      </Link>
+                                    </Button>
+                                  </>
                                 ) : (
                                   <Button variant="ghost" size="sm" asChild>
                                     <Link href={`/fees/${student.id}`}>
@@ -870,7 +918,12 @@ export default function FeesGlobalLedgerPage() {
               </Card>
             </TabsContent>
 
-            {/* Tab 3: Fee Structures (SuperAdmin) */}
+            {/* Tab 3: Bank Accounts */}
+            <TabsContent value="bank-accounts">
+              <BankAccountsTab enabled={activeTab === 'bank-accounts'} />
+            </TabsContent>
+
+            {/* Tab 4: Fee Structures (SuperAdmin) */}
             {userRole === 'SUPER_ADMIN' && (
               <TabsContent value="structures">
                 <Card className="overflow-hidden">
@@ -1008,6 +1061,12 @@ export default function FeesGlobalLedgerPage() {
             onClose={() => setIsAssignPlanOpen(false)}
             studentsList={students}
             feeStructures={feeStructures}
+          />
+
+          <UnifiedCollectFeeDialog
+            isOpen={Boolean(collectStudent)}
+            onClose={() => setCollectStudent(null)}
+            student={collectStudent}
           />
         </>
       )}

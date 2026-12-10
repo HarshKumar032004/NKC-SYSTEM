@@ -32,6 +32,10 @@ export interface FeePreviewInstallment {
 
 export interface FeePreviewPlan {
   tuitionTotal: number;
+  grossTuitionTotal: number;
+  tuitionDiscountPercent: number;
+  tuitionDiscountAmount: number;
+  netTuitionTotal: number;
   hostelTotal: number;
   messTotal: number;
   otherTotal: number;
@@ -66,8 +70,10 @@ export function previewFeePlanClient(input: FeePreviewInput): FeePreviewPlan {
     ? Math.min(100, Math.max(0, Math.round(rawDisc * 100) / 100))
     : 0;
 
-  const discountAmount = Math.round((grossTotal * discountPercent) / 100);
-  const netTotal = Math.max(0, grossTotal - discountAmount);
+  // Discount / rebate applies strictly to Tuition Fee ONLY
+  const discountAmount = Math.round((tuitionTotal * discountPercent) / 100);
+  const netTuitionTotal = Math.max(0, tuitionTotal - discountAmount);
+  const netTotal = netTuitionTotal + hostelTotal + messTotal + otherTotal;
 
   const count = Math.min(12, Math.max(1, Math.round(input.installmentsCount ?? 1)));
   const intervalDays = Math.min(365, Math.max(1, Math.round(input.intervalDays ?? 30)));
@@ -77,6 +83,10 @@ export function previewFeePlanClient(input: FeePreviewInput): FeePreviewPlan {
   if (grossTotal === 0) {
     return {
       tuitionTotal,
+      grossTuitionTotal: tuitionTotal,
+      tuitionDiscountPercent: discountPercent,
+      tuitionDiscountAmount: 0,
+      netTuitionTotal: 0,
       hostelTotal,
       messTotal,
       otherTotal,
@@ -91,6 +101,10 @@ export function previewFeePlanClient(input: FeePreviewInput): FeePreviewPlan {
   if (netTotal === 0) {
     return {
       tuitionTotal,
+      grossTuitionTotal: tuitionTotal,
+      tuitionDiscountPercent: discountPercent,
+      tuitionDiscountAmount: tuitionTotal,
+      netTuitionTotal: 0,
       hostelTotal,
       messTotal,
       otherTotal,
@@ -131,6 +145,10 @@ export function previewFeePlanClient(input: FeePreviewInput): FeePreviewPlan {
 
   return {
     tuitionTotal,
+    grossTuitionTotal: tuitionTotal,
+    tuitionDiscountPercent: discountPercent,
+    tuitionDiscountAmount: discountAmount,
+    netTuitionTotal,
     hostelTotal,
     messTotal,
     otherTotal,

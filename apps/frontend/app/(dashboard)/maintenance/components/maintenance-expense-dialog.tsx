@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Wrench } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -21,6 +21,8 @@ import {
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
+import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
+import { useBankAccounts } from '@/lib/hooks/use-bank-accounts';
 import { useRooms } from '@/lib/hooks/use-rooms';
 import { Button } from '@/components/ui/button';
 import {
@@ -63,6 +65,12 @@ export interface MaintenanceExpenseRecord {
   paidAmount: number;
   paymentMode: ExpensePaymentMode | null;
   paymentReference?: string | null;
+  bankAccountId?: string | null;
+  bankAccount?: {
+    id: string;
+    accountNumber: string;
+    accountLabel: string;
+  } | null;
   expenseDate: string;
   paidDate?: string | null;
   vendorName?: string | null;
@@ -87,6 +95,7 @@ interface ExpenseFormState {
   paidAmountRupees: string;
   paymentMode: ExpensePaymentMode;
   paymentReference: string;
+  bankAccountId: string;
   expenseDate: string;
   paidDate: string;
   vendorName: string;
@@ -132,6 +141,7 @@ function makeDefaultExpenseForm(): ExpenseFormState {
     paidAmountRupees: '',
     paymentMode: 'CASH',
     paymentReference: '',
+    bankAccountId: 'NONE',
     expenseDate: today,
     paidDate: today,
     vendorName: '',
@@ -154,6 +164,7 @@ function expenseToForm(exp: MaintenanceExpenseRecord): ExpenseFormState {
     paidAmountRupees: exp.paidAmount > 0 ? (exp.paidAmount / 100).toString() : '',
     paymentMode: exp.paymentMode ?? 'CASH',
     paymentReference: exp.paymentReference ?? '',
+    bankAccountId: exp.bankAccountId ?? 'NONE',
     expenseDate: (exp.expenseDate || exp.createdAt).slice(0, 10),
     paidDate: exp.paidDate ? exp.paidDate.slice(0, 10) : new Date().toISOString().slice(0, 10),
     vendorName: exp.vendorName ?? '',
@@ -178,7 +189,9 @@ export function MaintenanceExpenseDialog({
   editingExpense,
   onSuccessInvalidate,
 }: MaintenanceExpenseDialogProps) {
+  const queryClient = useQueryClient();
   const { rooms } = useRooms<MaintenanceRoomSummary>({ enabled: isOpen });
+  const { accounts: bankAccounts } = useBankAccounts({ enabled: isOpen });
   const [formState, setFormState] = useState<ExpenseFormState>(() => makeDefaultExpenseForm());
 
   useEffect(() => {
@@ -211,6 +224,10 @@ export function MaintenanceExpenseDialog({
         ...(formState.paymentStatus === 'PARTIAL' ? { paidAmount: paidPaise } : {}),
         ...(formState.paymentStatus !== 'UNPAID' ? { paymentMode: formState.paymentMode } : {}),
         paymentReference: formState.paymentReference.trim() || undefined,
+        bankAccountId:
+          formState.paymentStatus !== 'UNPAID' && formState.bankAccountId !== 'NONE'
+            ? formState.bankAccountId
+            : undefined,
         expenseDate: formState.expenseDate || undefined,
         paidDate:
           formState.paymentStatus !== 'UNPAID' && formState.paidDate
@@ -232,6 +249,7 @@ export function MaintenanceExpenseDialog({
     },
     onSuccess: () => {
       onSuccessInvalidate();
+      queryClient.invalidateQueries({ queryKey: ['bank-accounts'] });
       toast.success(
         editingExpense
           ? 'Maintenance expense updated & synced to dashboard.'
@@ -465,6 +483,27 @@ export function MaintenanceExpenseDialog({
                     }
                     placeholder="Optional reference number"
                   />
+                </div>
+
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor="exp-bank-acc">Deduct From Bank Account (Optional)</Label>
+                  <Select
+                    value={formState.bankAccountId}
+                    onValueChange={(v) => setFormState({ ...formState, bankAccountId: v })}
+                  >
+                    <SelectTrigger id="exp-bank-acc">
+                      <SelectValue placeholder="Cash Drawer / No Bank Deduction" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="NONE">Cash Drawer / Unlinked</SelectItem>
+                      {bankAccounts.map((acc) => (
+                        <SelectItem key={acc.id} value={acc.id}>
+                          {acc.accountLabel} ({acc.accountNumber.slice(-4)}) ·{' '}
+                          {formatCurrencyFromPaise(acc.currentBalance)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
               </>
             ) : null}

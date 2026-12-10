@@ -29,6 +29,7 @@ import {
   Package,
   Pencil,
   Phone,
+  Receipt,
   ShieldAlert,
   ShieldCheck,
   Upload,
@@ -53,6 +54,7 @@ import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { formatDecimal } from '@/lib/formatters/decimal';
 import { formatSensitiveIdentifier } from '@/lib/formatters/sensitive';
 import { useTheme } from '@/components/theme/theme-provider';
+import { UnifiedCollectFeeDialog } from '@/app/(dashboard)/fees/components/unified-collect-fee-dialog';
 import { StudentStatusDialog, StudentTransferDialog } from './components/student-lifecycle-dialogs';
 import { NoDuesCertificateButton } from './components/no-dues-certificate-button';
 import { StudentHostelTab } from './components/student-hostel-tab';
@@ -254,6 +256,16 @@ interface StudentProfile {
   previousSchool?: string | null;
   isHosteler: boolean;
   discountPercent: unknown;
+  tuitionDiscountPercent?: number;
+  tuitionDiscountAmount?: number;
+  grossTuitionFee?: number;
+  netTuitionFee?: number;
+  headBreakdown?: {
+    tuitionPending: number;
+    hostelPending: number;
+    messPending: number;
+    otherPending: number;
+  };
   paymentType: string;
   branchId?: string | null;
   sessionId?: string | null;
@@ -456,6 +468,7 @@ function StudentSummary({
   onPhotoUpload,
   isExportingPii,
   onExportPii,
+  onCollectFee,
 }: {
   student: StudentProfile;
   isPhotoUploading: boolean;
@@ -463,6 +476,7 @@ function StudentSummary({
   onPhotoUpload: (event: ChangeEvent<HTMLInputElement>) => void;
   isExportingPii: boolean;
   onExportPii: () => void;
+  onCollectFee: () => void;
 }) {
   const studentName = `${student.firstName} ${student.lastName}`;
   const activeEnrollment = getActiveEnrollment(student.enrollments);
@@ -579,6 +593,10 @@ function StudentSummary({
           </div>
 
           <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={onCollectFee}>
+              <Receipt className="h-3.5 w-3.5" aria-hidden="true" />
+              Collect Fee
+            </Button>
             <Button variant="outline" size="sm" asChild>
               <Link href={`/fees/${student.id}`}>
                 <CreditCard className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
@@ -752,9 +770,42 @@ function OverviewTab({ student }: { student: StudentProfile }) {
           </CardHeader>
           <CardContent>
             <dl className="grid gap-y-5 sm:grid-cols-2 lg:grid-cols-1">
-              <DetailItem label="Fee discount">
-                <span className="numeric font-semibold">{formatDecimal(student.discountPercent)}%</span>
+              <DetailItem label="Tuition rebate">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="numeric font-semibold">
+                    {formatDecimal(student.tuitionDiscountPercent ?? student.discountPercent)}%
+                  </span>
+                  {(student.tuitionDiscountAmount ?? 0) > 0 && (
+                    <Badge variant="success" className="numeric text-[10px]">
+                      -{formatCurrencyFromPaise(student.tuitionDiscountAmount ?? 0)} off Tuition
+                    </Badge>
+                  )}
+                </div>
               </DetailItem>
+              {student.headBreakdown && (
+                <DetailItem label="Pending by head">
+                  <div className="flex flex-wrap gap-1.5 text-xs">
+                    <Badge variant="outline" className="numeric">
+                      Tuition: {formatCurrencyFromPaise(student.headBreakdown.tuitionPending)}
+                    </Badge>
+                    {student.headBreakdown.hostelPending > 0 && (
+                      <Badge variant="outline" className="numeric">
+                        Hostel: {formatCurrencyFromPaise(student.headBreakdown.hostelPending)}
+                      </Badge>
+                    )}
+                    {student.headBreakdown.messPending > 0 && (
+                      <Badge variant="outline" className="numeric">
+                        Mess: {formatCurrencyFromPaise(student.headBreakdown.messPending)}
+                      </Badge>
+                    )}
+                    {student.headBreakdown.otherPending > 0 && (
+                      <Badge variant="outline" className="numeric">
+                        Other: {formatCurrencyFromPaise(student.headBreakdown.otherPending)}
+                      </Badge>
+                    )}
+                  </div>
+                </DetailItem>
+              )}
               <DetailItem label="Hosteler">{student.isHosteler ? 'Yes' : 'No'}</DetailItem>
             </dl>
           </CardContent>
@@ -1577,6 +1628,7 @@ export default function StudentProfilePage() {
   // Lifecycle Modals State
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
   const [isStatusModalOpen, setIsStatusModalOpen] = useState(false);
+  const [isCollectFeeOpen, setIsCollectFeeOpen] = useState(false);
 
   const {
     data: student,
@@ -1803,6 +1855,7 @@ export default function StudentProfilePage() {
         onPhotoUpload={handlePhotoUpload}
         isExportingPii={isExportingPii}
         onExportPii={handleExportPii}
+        onCollectFee={() => setIsCollectFeeOpen(true)}
       />
 
       {student.hasPreviousSessionDues && (student.previousSessionDueAmount ?? 0) > 0 && (
@@ -1953,6 +2006,17 @@ export default function StudentProfilePage() {
         currentStatus={student.status}
         isOpen={isStatusModalOpen}
         onClose={() => setIsStatusModalOpen(false)}
+      />
+
+      <UnifiedCollectFeeDialog
+        isOpen={isCollectFeeOpen}
+        onClose={() => setIsCollectFeeOpen(false)}
+        student={{
+          id: student.id,
+          firstName: student.firstName,
+          lastName: student.lastName,
+          enrollmentNumber: student.enrollmentNumber,
+        }}
       />
     </div>
   );
