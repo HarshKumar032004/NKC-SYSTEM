@@ -7,7 +7,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Controller, useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { CreateStudentSchema } from '@nkc/shared-types';
+import {
+  CreateStudentSchema,
+  type AdmissionKitNode,
+  type AdmissionKitSelectionInput,
+} from '@nkc/shared-types';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -31,6 +35,7 @@ import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { previewFeePlanClient } from '@/lib/formatters/fee-calculator';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
 import { useBatches } from '@/lib/hooks/use-batches';
+import { AdmissionKitSelector } from './components/admission-kit-selector';
 import { UnifiedCollectFeeDialog } from '@/app/(dashboard)/fees/components/unified-collect-fee-dialog';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -250,6 +255,19 @@ function NewStudentPageContent() {
     staleTime: 2 * 60 * 1000,
   });
 
+  const { data: admissionKitTree = [] } = useQuery<AdmissionKitNode[]>({
+    queryKey: ['admission-kits', effectiveBranchId],
+    queryFn: async () => {
+      const res = await apiClient.get<AdmissionKitNode[]>(
+        '/operations/inventory/admission-kits',
+      );
+      return Array.isArray(res.data) ? res.data : [];
+    },
+    enabled: Boolean(effectiveBranchId),
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const [admissionKitSelections, setAdmissionKitSelections] = useState<AdmissionKitSelectionInput[]>([]);
   const [documents, setDocuments] = useState<{ file: File; name: string }[]>([]);
   const [currentDocType, setCurrentDocType] = useState('Aadhar Card');
   const [photoFile, setPhotoFile] = useState<File | null>(null);
@@ -478,6 +496,7 @@ function NewStudentPageContent() {
         emergencyContactName: data.emergencyContactName?.trim() || undefined,
         emergencyContactPhone: data.emergencyContactPhone?.trim() || undefined,
         leadId: leadId || undefined,
+        ...(admissionKitSelections.length > 0 ? { admissionKitSelections } : {}),
       });
       createdStudentId = res.data.id;
     } catch (error: unknown) {
@@ -564,6 +583,9 @@ function NewStudentPageContent() {
     }
 
     queryClient.invalidateQueries({ queryKey: ['students'] });
+    queryClient.invalidateQueries({ queryKey: ['admission-kits', effectiveBranchId] });
+    queryClient.invalidateQueries({ queryKey: ['inventory', effectiveBranchId] });
+    queryClient.invalidateQueries({ queryKey: ['inventory-kpis', effectiveBranchId] });
     setIsUploading(false);
 
     if (hasUploadFailures) {
@@ -1455,6 +1477,12 @@ function NewStudentPageContent() {
                     )}
                   </div>
                 )}
+
+                <AdmissionKitSelector
+                  kitTree={admissionKitTree}
+                  selections={admissionKitSelections}
+                  onChange={setAdmissionKitSelections}
+                />
               </div>
             )}
 

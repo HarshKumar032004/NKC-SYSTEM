@@ -27,6 +27,13 @@ import {
 } from '@/components/ui/select';
 import type { InventoryCatalogItem } from './issue-inventory-dialog';
 
+function todayYmd(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate(),
+  ).padStart(2, '0')}`;
+}
+
 interface RestockInventoryDialogProps {
   isOpen: boolean;
   onClose: () => void;
@@ -46,27 +53,71 @@ export function RestockInventoryDialog({
 
   const [restockItemId, setRestockItemId] = useState('');
   const [restockQty, setRestockQty] = useState('10');
+  const [unitCost, setUnitCost] = useState('0');
+  const [totalAmount, setTotalAmount] = useState('0');
+  const [totalManuallyEdited, setTotalManuallyEdited] = useState(false);
+  const [invoiceNumber, setInvoiceNumber] = useState('');
+  const [buyerName, setBuyerName] = useState('');
+  const [supplierName, setSupplierName] = useState('');
+  const [supplierContact, setSupplierContact] = useState('');
+  const [purchaseDate, setPurchaseDate] = useState(todayYmd);
   const [restockRemarks, setRestockRemarks] = useState('');
   const [restockErrors, setRestockErrors] = useState<{ itemId?: string; quantity?: string }>({});
 
   useEffect(() => {
     if (!isOpen) return;
-    setRestockItemId(initialItem?.id ?? inventory.at(0)?.id ?? '');
+    const selected = initialItem ?? inventory.at(0) ?? null;
+    const initialCostPaise = selected?.unitPurchaseCost ?? 0;
+    const costStr = (initialCostPaise / 100).toFixed(initialCostPaise % 100 === 0 ? 0 : 2);
+    const defaultTotal = 10 * (initialCostPaise / 100);
+    setRestockItemId(selected?.id ?? '');
     setRestockQty('10');
+    setUnitCost(costStr);
+    setTotalAmount(Number.isInteger(defaultTotal) ? String(defaultTotal) : defaultTotal.toFixed(2));
+    setTotalManuallyEdited(false);
+    setInvoiceNumber('');
+    setBuyerName(selected?.lastBuyerName ?? '');
+    setSupplierName(selected?.lastSupplierName ?? '');
+    setSupplierContact(selected?.lastSupplierContact ?? '');
+    setPurchaseDate(todayYmd());
     setRestockRemarks('');
     setRestockErrors({});
   }, [isOpen, initialItem, inventory]);
 
+  const recalcTotal = (qtyStr: string, costStr: string) => {
+    if (totalManuallyEdited) return;
+    const qty = Number(qtyStr || '0');
+    const cost = Number.parseFloat(costStr || '0');
+    if (Number.isFinite(qty) && Number.isFinite(cost) && qty >= 0 && cost >= 0) {
+      const total = qty * cost;
+      setTotalAmount(Number.isInteger(total) ? String(total) : total.toFixed(2));
+    }
+  };
+
   const restockMutation = useMutation({
-    mutationFn: async (payload: { itemId: string; quantity: number; remarks?: string }) => {
+    mutationFn: async (payload: {
+      itemId: string;
+      quantity: number;
+      unitCost?: number;
+      totalAmount?: number;
+      invoiceNumber?: string;
+      buyerName?: string;
+      supplierName?: string;
+      supplierContact?: string;
+      purchaseDate?: string;
+      remarks?: string;
+    }) => {
       const { itemId, ...body } = payload;
       const { data } = await apiClient.post(`/operations/inventory/${itemId}/restock`, body);
       return data;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['inventory', activeBranchId] });
+      queryClient.invalidateQueries({ queryKey: ['inventory-kpis', activeBranchId] });
+      queryClient.invalidateQueries({ queryKey: ['inventory-purchases', activeBranchId] });
       queryClient.invalidateQueries({ queryKey: ['inventory-issuances', activeBranchId] });
-      toast.success('Stock replenished and logged.');
+      queryClient.invalidateQueries({ queryKey: ['admission-kits', activeBranchId] });
+      toast.success('Stock replenished and purchase entry recorded.');
       onClose();
     },
     onError: (err: unknown) => {
@@ -89,10 +140,25 @@ export function RestockInventoryDialog({
       toast.error(Object.values(errors)[0] ?? 'Check replenishment details.');
       return;
     }
+
+    const parsedUnitCost = Number.parseFloat(unitCost || '0');
+    const parsedTotalAmount = Number.parseFloat(totalAmount || '0');
+
     setRestockErrors({});
     restockMutation.mutate({
       itemId: restockItemId,
       quantity: parsedQuantity,
+      ...(Number.isFinite(parsedUnitCost) && parsedUnitCost >= 0
+        ? { unitCost: Math.round(parsedUnitCost * 100) }
+        : {}),
+      ...(Number.isFinite(parsedTotalAmount) && parsedTotalAmount >= 0
+        ? { totalAmount: Math.round(parsedTotalAmount * 100) }
+        : {}),
+      ...(invoiceNumber.trim() ? { invoiceNumber: invoiceNumber.trim() } : {}),
+      ...(buyerName.trim() ? { buyerName: buyerName.trim() } : {}),
+      ...(supplierName.trim() ? { supplierName: supplierName.trim() } : {}),
+      ...(supplierContact.trim() ? { supplierContact: supplierContact.trim() } : {}),
+      ...(purchaseDate ? { purchaseDate } : {}),
       remarks: restockRemarks.trim() || undefined,
     });
   };
@@ -106,11 +172,11 @@ export function RestockInventoryDialog({
         }
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Replenish Stock</DialogTitle>
+          <DialogTitle>Replenish Stock &amp; Log Purchase</DialogTitle>
           <DialogDescription>
-            Add newly received units to existing catalog stock levels.
+            Record incoming stock quantity alongside vendor invoice, buyer, and purchase expense.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4 pt-1">
@@ -123,6 +189,10 @@ export function RestockInventoryDialog({
               onValueChange={(value) => {
                 setRestockErrors((prev) => ({ ...prev, itemId: undefined }));
                 setRestockItemId(value);
+                const match = inventory.find((inv) => inv.id === value);
+                if (match?.lastSupplierName && !supplierName) {
+                  setSupplierName(match.lastSupplierName);
+                }
               }}
             >
               <SelectTrigger id="restock-item" aria-label="Select item to restock">
@@ -140,35 +210,122 @@ export function RestockInventoryDialog({
               <p className="text-xs font-medium text-destructive">{restockErrors.itemId}</p>
             )}
           </div>
-          <div className="space-y-2">
-            <Label htmlFor="restock-qty">
-              Units Received <span className="text-destructive">*</span>
-            </Label>
-            <NumericInput
-              id="restock-qty"
-              allowDecimal={false}
-              placeholder="10"
-              required
-              aria-invalid={!!restockErrors.quantity}
-              value={restockQty}
-              onValueChange={(value) => {
-                setRestockErrors((prev) => ({ ...prev, quantity: undefined }));
-                setRestockQty(value);
-              }}
-            />
-            {restockErrors.quantity && (
-              <p className="text-xs font-medium text-destructive">{restockErrors.quantity}</p>
-            )}
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="space-y-2">
+              <Label htmlFor="restock-qty">
+                Units Received <span className="text-destructive">*</span>
+              </Label>
+              <NumericInput
+                id="restock-qty"
+                allowDecimal={false}
+                placeholder="10"
+                required
+                aria-invalid={!!restockErrors.quantity}
+                value={restockQty}
+                onValueChange={(value) => {
+                  setRestockErrors((prev) => ({ ...prev, quantity: undefined }));
+                  setRestockQty(value);
+                  recalcTotal(value, unitCost);
+                }}
+              />
+              {restockErrors.quantity && (
+                <p className="text-xs font-medium text-destructive">{restockErrors.quantity}</p>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="restock-unit-cost">Unit Cost (₹)</Label>
+              <NumericInput
+                id="restock-unit-cost"
+                allowDecimal
+                maxDecimals={2}
+                placeholder="250"
+                value={unitCost}
+                onValueChange={(value) => {
+                  setUnitCost(value);
+                  recalcTotal(restockQty, value);
+                }}
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="restock-total-amt">Total Bill (₹)</Label>
+              <NumericInput
+                id="restock-total-amt"
+                allowDecimal
+                maxDecimals={2}
+                placeholder="2500"
+                value={totalAmount}
+                onValueChange={(value) => {
+                  setTotalManuallyEdited(true);
+                  setTotalAmount(value);
+                }}
+              />
+            </div>
           </div>
-          <div className="space-y-2">
-            <Label htmlFor="restock-remarks">Supplier / PO Note (Optional)</Label>
-            <Input
-              id="restock-remarks"
-              value={restockRemarks}
-              onChange={(e) => setRestockRemarks(e.target.value)}
-              placeholder="e.g. Vendor invoice #PO-402"
-            />
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="restock-invoice">Invoice Number</Label>
+              <Input
+                id="restock-invoice"
+                value={invoiceNumber}
+                onChange={(e) => setInvoiceNumber(e.target.value)}
+                placeholder="e.g. INV-890"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="restock-date">Purchase Date</Label>
+              <Input
+                id="restock-date"
+                type="date"
+                className="numeric"
+                value={purchaseDate}
+                onChange={(e) => setPurchaseDate(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="restock-supplier">Supplier Name</Label>
+              <Input
+                id="restock-supplier"
+                value={supplierName}
+                onChange={(e) => setSupplierName(e.target.value)}
+                placeholder="e.g. Kota Print House"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="restock-contact">Supplier Contact</Label>
+              <Input
+                id="restock-contact"
+                value={supplierContact}
+                onChange={(e) => setSupplierContact(e.target.value)}
+                placeholder="e.g. +91 9876543210"
+              />
+            </div>
           </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="restock-buyer">Purchased By (Staff)</Label>
+              <Input
+                id="restock-buyer"
+                value={buyerName}
+                onChange={(e) => setBuyerName(e.target.value)}
+                placeholder="Staff buyer name"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="restock-remarks">Purchase Note (Optional)</Label>
+              <Input
+                id="restock-remarks"
+                value={restockRemarks}
+                onChange={(e) => setRestockRemarks(e.target.value)}
+                placeholder="e.g. Lot #4 delivered"
+              />
+            </div>
+          </div>
+
           <DialogFooter className="border-t border-border pt-4">
             <Button
               type="button"
@@ -179,7 +336,7 @@ export function RestockInventoryDialog({
               Cancel
             </Button>
             <Button type="submit" isLoading={restockMutation.isPending}>
-              {restockMutation.isPending ? 'Adding Stock…' : 'Add Stock'}
+              {restockMutation.isPending ? 'Recording Stock…' : 'Add Stock & Log Purchase'}
             </Button>
           </DialogFooter>
         </form>

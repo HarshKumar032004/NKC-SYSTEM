@@ -37,6 +37,14 @@ const CATEGORY_LABEL_MAP = new Map<string, string>(
   Object.entries(INVENTORY_CATEGORY_LABELS),
 );
 
+function todayYmd(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 interface InventoryItemDialogProps {
   isOpen: boolean;
   onClose: () => void;
@@ -62,6 +70,13 @@ export function InventoryItemDialog({
     initialStock: string;
     isStudentIssuable: boolean;
     isPaidForStudent: boolean;
+    unitPurchaseCost: string;
+    totalPurchaseAmount: string;
+    invoiceNumber: string;
+    buyerName: string;
+    supplierName: string;
+    supplierContact: string;
+    purchaseDate: string;
   }>({
     name: '',
     category: 'STUDY_MATERIAL',
@@ -72,7 +87,15 @@ export function InventoryItemDialog({
     initialStock: '0',
     isStudentIssuable: true,
     isPaidForStudent: false,
+    unitPurchaseCost: '0',
+    totalPurchaseAmount: '0',
+    invoiceNumber: '',
+    buyerName: '',
+    supplierName: '',
+    supplierContact: '',
+    purchaseDate: todayYmd(),
   });
+  const [totalManuallyEdited, setTotalManuallyEdited] = useState(false);
   const [itemErrors, setItemErrors] = useState<{
     name?: string;
     sku?: string;
@@ -83,8 +106,10 @@ export function InventoryItemDialog({
 
   useEffect(() => {
     if (!isOpen) return;
+    setTotalManuallyEdited(false);
     if (editingItem) {
       const pricePaise = editingItem.price || 0;
+      const costPaise = editingItem.unitPurchaseCost || 0;
       setItemForm({
         name: editingItem.name,
         category: (INVENTORY_CATEGORIES.includes(editingItem.category as InventoryCategory)
@@ -97,6 +122,15 @@ export function InventoryItemDialog({
         initialStock: String(editingItem.stockQuantity),
         isStudentIssuable: Boolean(editingItem.isStudentIssuable),
         isPaidForStudent: Boolean(editingItem.isPaidForStudent),
+        unitPurchaseCost: (costPaise / 100).toFixed(costPaise % 100 === 0 ? 0 : 2),
+        totalPurchaseAmount: '0',
+        invoiceNumber: editingItem.lastInvoiceNumber ?? '',
+        buyerName: editingItem.lastBuyerName ?? '',
+        supplierName: editingItem.lastSupplierName ?? '',
+        supplierContact: editingItem.lastSupplierContact ?? '',
+        purchaseDate: editingItem.lastPurchaseDate
+          ? new Date(editingItem.lastPurchaseDate).toISOString().slice(0, 10)
+          : todayYmd(),
       });
     } else {
       setItemForm({
@@ -109,10 +143,28 @@ export function InventoryItemDialog({
         initialStock: '0',
         isStudentIssuable: true,
         isPaidForStudent: false,
+        unitPurchaseCost: '0',
+        totalPurchaseAmount: '0',
+        invoiceNumber: '',
+        buyerName: '',
+        supplierName: '',
+        supplierContact: '',
+        purchaseDate: todayYmd(),
       });
     }
     setItemErrors({});
   }, [isOpen, editingItem]);
+
+  const recalcPurchaseTotal = (stockStr: string, costStr: string) => {
+    if (editingItem || totalManuallyEdited) return undefined;
+    const qty = Number(stockStr || '0');
+    const cost = Number.parseFloat(costStr || '0');
+    if (Number.isFinite(qty) && Number.isFinite(cost) && qty >= 0 && cost >= 0) {
+      const sum = qty * cost;
+      return Number.isInteger(sum) ? String(sum) : sum.toFixed(2);
+    }
+    return undefined;
+  };
 
   const saveItemMutation = useMutation({
     mutationFn: async (payload: {
@@ -126,6 +178,13 @@ export function InventoryItemDialog({
       initialStock?: number;
       isStudentIssuable: boolean;
       isPaidForStudent: boolean;
+      unitPurchaseCost?: number;
+      totalPurchaseAmount?: number;
+      invoiceNumber?: string;
+      buyerName?: string;
+      supplierName?: string;
+      supplierContact?: string;
+      purchaseDate?: string;
     }) => {
       const { id, ...body } = payload;
       if (id) {
@@ -137,6 +196,8 @@ export function InventoryItemDialog({
     },
     onSuccess: (_data, vars) => {
       queryClient.invalidateQueries({ queryKey: ['inventory', activeBranchId] });
+      queryClient.invalidateQueries({ queryKey: ['inventory-kpis', activeBranchId] });
+      queryClient.invalidateQueries({ queryKey: ['inventory-purchases', activeBranchId] });
       toast.success(vars.id ? 'Inventory item updated.' : 'Inventory item created.');
       onClose();
     },
@@ -158,6 +219,8 @@ export function InventoryItemDialog({
     const trimmedName = itemForm.name.trim();
     const trimmedSku = itemForm.sku.trim().toUpperCase();
     const parsedPriceRupees = Number.parseFloat(itemForm.price || '0');
+    const parsedUnitCostRupees = Number.parseFloat(itemForm.unitPurchaseCost || '0');
+    const parsedTotalPurchaseRupees = Number.parseFloat(itemForm.totalPurchaseAmount || '0');
     const parsedInitialStock = Number(itemForm.initialStock || '0');
     const parsedMinThreshold = Number(itemForm.minStockThreshold || '0');
 
@@ -195,6 +258,19 @@ export function InventoryItemDialog({
       minStockThreshold: parsedMinThreshold,
       isStudentIssuable: itemForm.isStudentIssuable,
       isPaidForStudent: itemForm.isStudentIssuable ? itemForm.isPaidForStudent : false,
+      ...(Number.isFinite(parsedUnitCostRupees) && parsedUnitCostRupees >= 0
+        ? { unitPurchaseCost: Math.round(parsedUnitCostRupees * 100) }
+        : {}),
+      ...(!editingItem && Number.isFinite(parsedTotalPurchaseRupees) && parsedTotalPurchaseRupees >= 0
+        ? { totalPurchaseAmount: Math.round(parsedTotalPurchaseRupees * 100) }
+        : {}),
+      ...(itemForm.invoiceNumber.trim() ? { invoiceNumber: itemForm.invoiceNumber.trim() } : {}),
+      ...(itemForm.buyerName.trim() ? { buyerName: itemForm.buyerName.trim() } : {}),
+      ...(itemForm.supplierName.trim() ? { supplierName: itemForm.supplierName.trim() } : {}),
+      ...(itemForm.supplierContact.trim()
+        ? { supplierContact: itemForm.supplierContact.trim() }
+        : {}),
+      ...(itemForm.purchaseDate ? { purchaseDate: itemForm.purchaseDate } : {}),
     });
   };
 
@@ -207,11 +283,11 @@ export function InventoryItemDialog({
         }
       }}
     >
-      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{editingItem ? 'Edit Inventory Item' : 'Add Inventory Item'}</DialogTitle>
           <DialogDescription>
-            Configure SKU pricing, unit of measure, and student fee auto-billing policy.
+            Configure SKU pricing, stock thresholds, supplier invoice provenance, and student issuance rules.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4 pt-1">
@@ -294,7 +370,7 @@ export function InventoryItemDialog({
 
             <div className="col-span-2 space-y-2 sm:col-span-1">
               <Label htmlFor="item-price">
-                Unit Price (₹) <span className="text-destructive">*</span>
+                Student Issue Price (₹) <span className="text-destructive">*</span>
               </Label>
               <NumericInput
                 id="item-price"
@@ -326,7 +402,12 @@ export function InventoryItemDialog({
                   value={itemForm.initialStock}
                   onValueChange={(value) => {
                     setItemErrors((prev) => ({ ...prev, initialStock: undefined }));
-                    setItemForm({ ...itemForm, initialStock: value });
+                    const nextTotal = recalcPurchaseTotal(value, itemForm.unitPurchaseCost);
+                    setItemForm((prev) => ({
+                      ...prev,
+                      initialStock: value,
+                      ...(nextTotal !== undefined ? { totalPurchaseAmount: nextTotal } : {}),
+                    }));
                   }}
                 />
                 {itemErrors.initialStock && (
@@ -358,6 +439,95 @@ export function InventoryItemDialog({
             </div>
           </div>
 
+          {/* Purchase & Supplier Provenance Section */}
+          <div className="space-y-3 rounded-xl border border-border bg-muted/25 p-4">
+            <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Purchase, Supplier &amp; Invoice Details (Optional)
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="item-invoice">Invoice / Bill No.</Label>
+                <Input
+                  id="item-invoice"
+                  value={itemForm.invoiceNumber}
+                  onChange={(e) => setItemForm({ ...itemForm, invoiceNumber: e.target.value })}
+                  placeholder="e.g. INV-2026-412"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="item-purchase-date">Purchase Date</Label>
+                <Input
+                  id="item-purchase-date"
+                  type="date"
+                  className="numeric"
+                  value={itemForm.purchaseDate}
+                  onChange={(e) => setItemForm({ ...itemForm, purchaseDate: e.target.value })}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="item-supplier">Supplier / Vendor Name</Label>
+                <Input
+                  id="item-supplier"
+                  value={itemForm.supplierName}
+                  onChange={(e) => setItemForm({ ...itemForm, supplierName: e.target.value })}
+                  placeholder="e.g. Kota Print House"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="item-supplier-contact">Supplier Phone / Contact</Label>
+                <Input
+                  id="item-supplier-contact"
+                  value={itemForm.supplierContact}
+                  onChange={(e) => setItemForm({ ...itemForm, supplierContact: e.target.value })}
+                  placeholder="e.g. +91 9876543210"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="item-buyer">Purchased By (Staff)</Label>
+                <Input
+                  id="item-buyer"
+                  value={itemForm.buyerName}
+                  onChange={(e) => setItemForm({ ...itemForm, buyerName: e.target.value })}
+                  placeholder="e.g. Ramesh Sharma"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="item-purchase-cost">Purchase Cost / Unit (₹)</Label>
+                <NumericInput
+                  id="item-purchase-cost"
+                  allowDecimal
+                  maxDecimals={2}
+                  placeholder="250"
+                  value={itemForm.unitPurchaseCost}
+                  onValueChange={(value) => {
+                    const nextTotal = recalcPurchaseTotal(itemForm.initialStock, value);
+                    setItemForm((prev) => ({
+                      ...prev,
+                      unitPurchaseCost: value,
+                      ...(nextTotal !== undefined ? { totalPurchaseAmount: nextTotal } : {}),
+                    }));
+                  }}
+                />
+              </div>
+            </div>
+            {!editingItem && (
+              <div className="space-y-1.5">
+                <Label htmlFor="item-purchase-total">Total Opening Purchase Amount (₹)</Label>
+                <NumericInput
+                  id="item-purchase-total"
+                  allowDecimal
+                  maxDecimals={2}
+                  placeholder="0"
+                  value={itemForm.totalPurchaseAmount}
+                  onValueChange={(value) => {
+                    setTotalManuallyEdited(true);
+                    setItemForm((prev) => ({ ...prev, totalPurchaseAmount: value }));
+                  }}
+                />
+              </div>
+            )}
+          </div>
+
           <div className="space-y-3 rounded-xl border border-border bg-muted/35 p-4">
             <div className="flex items-start gap-2.5">
               <Checkbox
@@ -377,7 +547,7 @@ export function InventoryItemDialog({
                   Issuable to Students
                 </Label>
                 <p className="text-muted-foreground">
-                  Enable for study books, uniforms, lab kits, or ID accessories distributed to learners.
+                  Enable for study books, uniforms, bags, modules, or accessories distributed to learners.
                 </p>
               </div>
             </div>
@@ -394,10 +564,10 @@ export function InventoryItemDialog({
                 />
                 <div className="space-y-0.5 text-xs">
                   <Label htmlFor="item-paid-toggle" className="cursor-pointer font-semibold">
-                    Paid Item (Auto-bill student Fee Ledger on issue)
+                    Paid Item by Default (Auto-bill student Fee Ledger on issue)
                   </Label>
                   <p className="text-muted-foreground">
-                    When enabled, issuing this item to a student automatically posts an Inventory Charge fee installment.
+                    First-time Admission Kit entitlements remain free automatically; repeat issues bill standard unit price.
                   </p>
                 </div>
               </div>

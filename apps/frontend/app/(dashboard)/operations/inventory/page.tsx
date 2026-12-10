@@ -10,19 +10,26 @@ import {
   History,
   IdCard,
   IndianRupee,
+  Layers,
   Package,
   PackagePlus,
   Pencil,
   Plus,
+  Receipt,
   Search,
   Send,
+  ShieldCheck,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
   INVENTORY_CATEGORIES,
   INVENTORY_CATEGORY_LABELS,
   INVENTORY_ISSUE_TYPE_LABELS,
+  INVENTORY_SETTLEMENT_STATUS_LABELS,
   type InventoryIssueType,
+  type InventoryKpiSummary,
+  type InventoryPurchaseRecord,
 } from '@nkc/shared-types';
 
 import { apiClient } from '@/lib/api/client';
@@ -34,6 +41,7 @@ import {
 } from './components/issue-inventory-dialog';
 import { InventoryItemDialog } from './components/inventory-item-dialog';
 import { RestockInventoryDialog } from './components/restock-inventory-dialog';
+import { AdmissionKitsTab } from './components/admission-kits-tab';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -85,6 +93,17 @@ interface InventoryIssuanceRecord {
   isPaid: boolean;
   unitPrice: number;
   totalAmount: number;
+  originalUnitPrice?: number;
+  chargedUnitPrice?: number;
+  totalChargedAmount?: number;
+  settlementStatus?: string;
+  wasPreviouslyIssued?: boolean;
+  isSuperAdminDiscounted?: boolean;
+  superAdminDiscountRemark?: string | null;
+  variantSize?: string | null;
+  variantColor?: string | null;
+  admissionTakenByName?: string | null;
+  issuedByName?: string | null;
   issuedAt: string;
   recipientNote?: string | null;
   item: {
@@ -95,6 +114,12 @@ interface InventoryIssuanceRecord {
     unit: string;
     price: number;
   };
+  kitItem?: {
+    id: string;
+    name: string;
+    subjectName?: string | null;
+    parent?: { id: string; name: string } | null;
+  } | null;
   student?: {
     id: string;
     firstName: string;
@@ -112,10 +137,16 @@ interface InventoryIssuanceRecord {
   } | null;
 }
 
+const SETTLEMENT_LABELS = new Map<string, string>(
+  Object.entries(INVENTORY_SETTLEMENT_STATUS_LABELS),
+);
+
 export default function InventoryDashboardPage() {
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
 
-  const [activeTab, setActiveTab] = useState<'catalog' | 'history'>('catalog');
+  const [activeTab, setActiveTab] = useState<'catalog' | 'kits' | 'purchases' | 'history'>(
+    'catalog',
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [issuableFilter, setIssuableFilter] = useState<'ALL' | 'STUDENT' | 'INTERNAL' | 'LOW'>('ALL');
@@ -157,6 +188,32 @@ export default function InventoryDashboardPage() {
       return Array.isArray(data) ? data : [];
     },
     enabled: !!activeBranchId && activeTab === 'history',
+    staleTime: 60_000,
+  });
+
+  const { data: kpis } = useQuery<InventoryKpiSummary>({
+    queryKey: ['inventory-kpis', activeBranchId],
+    queryFn: async () => {
+      const { data } = await apiClient.get<InventoryKpiSummary>('/operations/inventory/kpis');
+      return data;
+    },
+    enabled: !!activeBranchId,
+    staleTime: 30_000,
+  });
+
+  const {
+    data: purchases = [],
+    isLoading: loadingPurchases,
+    refetch: refetchPurchases,
+  } = useQuery<InventoryPurchaseRecord[]>({
+    queryKey: ['inventory-purchases', activeBranchId],
+    queryFn: async () => {
+      const { data } = await apiClient.get<InventoryPurchaseRecord[]>(
+        '/operations/inventory/purchases',
+      );
+      return Array.isArray(data) ? data : [];
+    },
+    enabled: !!activeBranchId && activeTab === 'purchases',
     staleTime: 60_000,
   });
 
@@ -292,16 +349,18 @@ export default function InventoryDashboardPage() {
             <Card>
               <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                 <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Catalog Items
+                  Total Purchased Amount
                 </CardTitle>
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-subtle text-primary">
-                  <Boxes className="h-4 w-4" aria-hidden="true" />
+                  <Receipt className="h-4 w-4" aria-hidden="true" />
                 </div>
               </CardHeader>
               <CardContent>
-                <div className="numeric text-2xl font-bold text-foreground">{stats.totalSkus}</div>
+                <div className="numeric text-2xl font-bold text-foreground">
+                  {formatCurrencyFromPaise(kpis?.totalPurchasedAmount ?? 0)}
+                </div>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  {stats.studentIssuableCount} student-issuable SKUs
+                  {kpis?.purchaseEntriesCount ?? 0} logged purchase &amp; restock bills
                 </p>
               </CardContent>
             </Card>
@@ -309,48 +368,53 @@ export default function InventoryDashboardPage() {
             <Card>
               <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                 <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Units On Hand
+                  Inventory Expense
                 </CardTitle>
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
-                  <Package className="h-4 w-4" aria-hidden="true" />
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500/10 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                  <Wallet className="h-4 w-4" aria-hidden="true" />
                 </div>
               </CardHeader>
               <CardContent>
                 <div className="numeric text-2xl font-bold text-foreground">
-                  {stats.totalUnits}
+                  {formatCurrencyFromPaise(kpis?.totalInventoryExpense ?? 0)}
                 </div>
-                <p className="mt-1 text-xs text-muted-foreground">Available stock across store</p>
+                <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <AlertTriangle
+                    className={cn(
+                      'h-3.5 w-3.5',
+                      stats.lowStockCount > 0
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-emerald-600',
+                    )}
+                  />
+                  {stats.lowStockCount} low-stock alert SKU(s)
+                </p>
               </CardContent>
             </Card>
 
             <Card>
               <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                 <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Low Stock Alerts
+                  Current Stock Value
                 </CardTitle>
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-500/10 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
-                  <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                  <Boxes className="h-4 w-4" aria-hidden="true" />
                 </div>
               </CardHeader>
               <CardContent>
-                <div
-                  className={cn(
-                    'numeric text-2xl font-bold',
-                    stats.lowStockCount > 0
-                      ? 'text-rose-700 dark:text-rose-400'
-                      : 'text-foreground',
-                  )}
-                >
-                  {stats.lowStockCount}
+                <div className="numeric text-2xl font-bold text-foreground">
+                  {formatCurrencyFromPaise(kpis?.currentStockValue ?? stats.stockValuePaise)}
                 </div>
-                <p className="mt-1 text-xs text-muted-foreground">At or below reorder threshold</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {stats.totalUnits} units across {stats.totalSkus} SKUs
+                </p>
               </CardContent>
             </Card>
 
             <Card>
               <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                 <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Stock Valuation
+                  Issued &amp; Settled Value
                 </CardTitle>
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-500/10 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
                   <IndianRupee className="h-4 w-4" aria-hidden="true" />
@@ -358,16 +422,20 @@ export default function InventoryDashboardPage() {
               </CardHeader>
               <CardContent>
                 <div className="numeric text-2xl font-bold text-foreground">
-                  {formatCurrencyFromPaise(stats.stockValuePaise)}
+                  {formatCurrencyFromPaise(kpis?.totalIssuedValue ?? 0)}
                 </div>
-                <p className="mt-1 text-xs text-muted-foreground">On-hand catalog value</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {kpis?.freeKitIssuedCount ?? 0} free kits · {kpis?.chargedRepeatCount ?? 0} repeat · {kpis?.superAdminDiscountCount ?? 0} overridden
+                </p>
               </CardContent>
             </Card>
           </div>
 
           <Tabs
             value={activeTab}
-            onValueChange={(val) => setActiveTab(val as 'catalog' | 'history')}
+            onValueChange={(val) =>
+              setActiveTab(val as 'catalog' | 'kits' | 'purchases' | 'history')
+            }
             className="space-y-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -378,6 +446,19 @@ export default function InventoryDashboardPage() {
                   <Badge variant="secondary" className="numeric ml-1 px-1.5 py-0 text-[10px]">
                     {inventory.length}
                   </Badge>
+                </TabsTrigger>
+                <TabsTrigger value="kits" className="gap-1.5">
+                  <Layers className="h-4 w-4" aria-hidden="true" />
+                  Admission Kits
+                </TabsTrigger>
+                <TabsTrigger value="purchases" className="gap-1.5">
+                  <Receipt className="h-4 w-4" aria-hidden="true" />
+                  Purchases &amp; Invoices
+                  {kpis?.purchaseEntriesCount ? (
+                    <Badge variant="secondary" className="numeric ml-1 px-1.5 py-0 text-[10px]">
+                      {kpis.purchaseEntriesCount}
+                    </Badge>
+                  ) : null}
                 </TabsTrigger>
                 <TabsTrigger value="history" className="gap-1.5">
                   <History className="h-4 w-4" aria-hidden="true" />
@@ -613,6 +694,97 @@ export default function InventoryDashboardPage() {
               </div>
             </TabsContent>
 
+            <TabsContent value="kits" className="space-y-4">
+              <AdmissionKitsTab
+                activeBranchId={activeBranchId}
+                inventory={inventory}
+                onOpenIssueForInventoryId={(inventoryItemId) => {
+                  const match = inventory.find((i) => i.id === inventoryItemId);
+                  if (match) openIssueModal(match);
+                }}
+              />
+            </TabsContent>
+
+            <TabsContent value="purchases" className="space-y-4">
+              <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+                {loadingPurchases ? (
+                  <TableSkeleton rows={5} columns={6} />
+                ) : purchases.length === 0 ? (
+                  <EmptyState
+                    type="inventory"
+                    title="No purchases or invoices logged yet"
+                    description="Add stock with invoice, buyer, and supplier details when creating or replenishing inventory."
+                    action={{ label: 'Refresh Purchases', onClick: () => void refetchPurchases() }}
+                  />
+                ) : (
+                  <Table aria-label="Inventory purchases log">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Purchase Date</TableHead>
+                        <TableHead>Item &amp; SKU</TableHead>
+                        <TableHead>Invoice No.</TableHead>
+                        <TableHead>Supplier &amp; Buyer</TableHead>
+                        <TableHead className="text-right">Qty</TableHead>
+                        <TableHead className="text-right">Total Expense</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {purchases.map((pur) => (
+                        <TableRow key={pur.id}>
+                          <TableCell className="numeric text-xs text-muted-foreground">
+                            {new Date(pur.purchaseDate).toLocaleDateString('en-IN', {
+                              day: 'numeric',
+                              month: 'short',
+                              year: 'numeric',
+                            })}
+                          </TableCell>
+                          <TableCell>
+                            <div className="font-medium text-foreground">
+                              {pur.itemName || 'Inventory Item'}
+                            </div>
+                            {pur.itemSku && (
+                              <div className="numeric text-xs text-muted-foreground">
+                                {pur.itemSku}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell className="numeric text-xs font-medium text-foreground">
+                            {pur.invoiceNumber || '—'}
+                          </TableCell>
+                          <TableCell>
+                            <div className="text-xs font-medium text-foreground">
+                              {pur.supplierName || 'Direct / Unspecified'}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {[
+                                pur.supplierContact,
+                                pur.buyerName ? `Buyer: ${pur.buyerName}` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ') || pur.recordedByName || '—'}
+                            </div>
+                          </TableCell>
+                          <TableCell className="numeric text-right font-semibold text-foreground">
+                            +{pur.quantity}
+                          </TableCell>
+                          <TableCell className="numeric text-right">
+                            <div className="font-semibold text-foreground">
+                              {formatCurrencyFromPaise(pur.totalAmount)}
+                            </div>
+                            {pur.unitCost > 0 && (
+                              <div className="text-[11px] text-muted-foreground">
+                                @ {formatCurrencyFromPaise(pur.unitCost)}/unit
+                              </div>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                )}
+              </div>
+            </TabsContent>
+
             <TabsContent value="history" className="space-y-4">
               <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3.5 shadow-xs">
                 <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
@@ -680,23 +852,36 @@ export default function InventoryDashboardPage() {
                             })}
                           </TableCell>
                           <TableCell>
-                            <div className="font-medium text-foreground">{row.item.name}</div>
+                            <div className="font-medium text-foreground">
+                              {row.kitItem?.parent?.name
+                                ? `${row.kitItem.parent.name} → ${row.kitItem.name}`
+                                : row.item.name}
+                            </div>
                             <div className="numeric text-xs text-muted-foreground">
                               {row.item.sku}
+                              {row.variantSize ? ` · Size ${row.variantSize}` : ''}
+                              {row.variantColor ? ` · ${row.variantColor}` : ''}
                             </div>
                           </TableCell>
                           <TableCell>
-                            <Badge
-                              variant={
-                                row.issueType === 'STUDENT_ISSUE'
-                                  ? 'primary'
-                                  : row.issueType === 'RESTOCK'
-                                    ? 'success'
-                                    : 'secondary'
-                              }
-                            >
-                              {ISSUE_TYPE_LABEL_MAP.get(row.issueType) ?? row.issueType}
-                            </Badge>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Badge
+                                variant={
+                                  row.issueType === 'STUDENT_ISSUE'
+                                    ? 'primary'
+                                    : row.issueType === 'RESTOCK'
+                                      ? 'success'
+                                      : 'secondary'
+                                }
+                              >
+                                {ISSUE_TYPE_LABEL_MAP.get(row.issueType) ?? row.issueType}
+                              </Badge>
+                              {row.wasPreviouslyIssued && (
+                                <Badge variant="warning" className="text-[10px]">
+                                  Repeat Issue
+                                </Badge>
+                              )}
+                            </div>
                           </TableCell>
                           <TableCell>
                             {row.student ? (
@@ -708,6 +893,18 @@ export default function InventoryDashboardPage() {
                                   {row.student.firstName} {row.student.lastName}
                                   <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
                                 </Link>
+                                {(row.issuedByName || row.admissionTakenByName) && (
+                                  <p className="text-[11px] text-muted-foreground">
+                                    {[
+                                      row.issuedByName ? `Issued by ${row.issuedByName}` : null,
+                                      row.admissionTakenByName
+                                        ? `Admitted by ${row.admissionTakenByName}`
+                                        : null,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </p>
+                                )}
                                 {row.recipientNote && (
                                   <p className="text-xs text-muted-foreground">{row.recipientNote}</p>
                                 )}
@@ -723,7 +920,22 @@ export default function InventoryDashboardPage() {
                           </TableCell>
                           <TableCell className="text-right">
                             {row.issueType === 'STUDENT_ISSUE' ? (
-                              row.isPaid && row.totalAmount > 0 ? (
+                              row.isSuperAdminDiscounted ? (
+                                <div className="flex flex-col items-end gap-1">
+                                  <span className="numeric font-semibold text-foreground">
+                                    {formatCurrencyFromPaise(row.totalAmount)}
+                                  </span>
+                                  <Badge variant="primary" className="gap-1 text-[10px]">
+                                    <ShieldCheck className="h-3 w-3" />
+                                    Super Admin Settled
+                                  </Badge>
+                                  {row.superAdminDiscountRemark && (
+                                    <span className="text-[10px] text-muted-foreground">
+                                      {row.superAdminDiscountRemark}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : row.isPaid && row.totalAmount > 0 ? (
                                 <div className="flex flex-col items-end gap-1">
                                   <span className="numeric font-semibold text-foreground">
                                     {formatCurrencyFromPaise(row.totalAmount)}
@@ -737,7 +949,10 @@ export default function InventoryDashboardPage() {
                                   )}
                                 </div>
                               ) : (
-                                <Badge variant="success">Free Issue</Badge>
+                                <Badge variant="success">
+                                  {SETTLEMENT_LABELS.get(row.settlementStatus || '') ??
+                                    'Free Issue'}
+                                </Badge>
                               )
                             ) : (
                               <span className="text-xs text-muted-foreground">—</span>

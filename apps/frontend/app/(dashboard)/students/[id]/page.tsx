@@ -34,7 +34,10 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
-import { INVENTORY_CATEGORY_LABELS } from '@nkc/shared-types';
+import {
+  INVENTORY_CATEGORY_LABELS,
+  INVENTORY_SETTLEMENT_STATUS_LABELS,
+} from '@nkc/shared-types';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useRef, useState, type ChangeEvent, type DragEvent, type ReactNode } from 'react';
@@ -210,6 +213,16 @@ interface StudentIssuedInventoryItem {
   isPaid: boolean;
   unitPrice: number;
   totalAmount: number;
+  originalUnitPrice?: number;
+  chargedUnitPrice?: number;
+  settlementStatus?: string;
+  wasPreviouslyIssued?: boolean;
+  isSuperAdminDiscounted?: boolean;
+  superAdminDiscountRemark?: string | null;
+  variantSize?: string | null;
+  variantColor?: string | null;
+  issuedByName?: string | null;
+  admissionTakenByName?: string | null;
   issuedAt: string;
   recipientNote?: string | null;
   item: {
@@ -220,8 +233,16 @@ interface StudentIssuedInventoryItem {
     unit: string;
     price: number;
   };
+  kitItem?: {
+    id: string;
+    name: string;
+    category: string;
+    subjectName?: string | null;
+    parent?: { id: string; name: string; subjectName?: string | null } | null;
+  } | null;
   session?: { id: string; name: string } | null;
   issuedBy?: { id: string; name?: string | null; email: string } | null;
+  admissionTakenBy?: { id: string; name?: string | null; email: string } | null;
   feeInstallment?: {
     id: string;
     amountDue: number;
@@ -1521,15 +1542,18 @@ function IssuedItemsTab({ student }: { student: StudentProfile }) {
   const categoryLabels = new Map<string, string>(
     Object.entries(INVENTORY_CATEGORY_LABELS),
   );
+  const settlementLabels = new Map<string, string>(
+    Object.entries(INVENTORY_SETTLEMENT_STATUS_LABELS),
+  );
   const items = student.issuedInventory ?? [];
 
   return (
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         <div>
-          <ProfileSectionTitle>Issued Inventory &amp; Materials</ProfileSectionTitle>
+          <ProfileSectionTitle>Issued Inventory &amp; Admission Kits</ProfileSectionTitle>
           <CardDescription>
-            Study kits, books, uniforms, and supplies distributed to this student with live fee billing status.
+            Admission kits, subject modules, uniforms, and supplies distributed to this student with issuer &amp; fee status.
           </CardDescription>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1546,64 +1570,124 @@ function IssuedItemsTab({ student }: { student: StudentProfile }) {
           <Table aria-label="Student issued inventory">
             <TableHeader>
               <TableRow>
-                <TableHead>Item &amp; SKU</TableHead>
-                <TableHead>Category</TableHead>
+                <TableHead>Item / Module &amp; Variant</TableHead>
+                <TableHead>Staff Provenance</TableHead>
                 <TableHead className="text-right">Qty</TableHead>
                 <TableHead>Issued Date</TableHead>
-                <TableHead className="text-right">Billing</TableHead>
+                <TableHead className="text-right">Billing &amp; Settlement</TableHead>
                 <TableHead className="text-right">Fee Status</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {items.map((issuance) => (
-                <TableRow key={issuance.id}>
-                  <TableCell>
-                    <div className="font-medium text-foreground">{issuance.item.name}</div>
-                    <div className="numeric text-xs text-muted-foreground">
-                      {issuance.item.sku}
-                      {issuance.recipientNote ? ` · ${issuance.recipientNote}` : ''}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="outline">
-                      {categoryLabels.get(issuance.item.category) ?? issuance.item.category}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="numeric text-right font-semibold text-foreground">
-                    {issuance.quantity} {issuance.item.unit || 'pcs'}
-                  </TableCell>
-                  <TableCell className="numeric text-xs text-muted-foreground">
-                    {formatDate(issuance.issuedAt)}
-                  </TableCell>
-                  <TableCell className="numeric text-right">
-                    {issuance.isPaid && issuance.totalAmount > 0 ? (
-                      <span className="font-semibold text-foreground">
-                        {formatCurrencyFromPaise(issuance.totalAmount)}
-                      </span>
-                    ) : (
-                      <Badge variant="success">Free</Badge>
-                    )}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {issuance.isPaid && issuance.feeInstallment ? (
-                      <Link href={`/fees/${student.id}`}>
-                        <StatusBadge status={issuance.feeInstallment.status} />
-                      </Link>
-                    ) : issuance.isPaid ? (
-                      <Badge variant="warning">Billed</Badge>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">No charge</span>
-                    )}
-                  </TableCell>
-                </TableRow>
-              ))}
+              {items.map((issuance) => {
+                const displayTitle = issuance.kitItem?.parent?.name
+                  ? `${issuance.kitItem.parent.name} → ${issuance.kitItem.name}`
+                  : issuance.kitItem?.name || issuance.item.name;
+                const issuedByLabel =
+                  issuance.issuedByName ||
+                  issuance.issuedBy?.name ||
+                  issuance.issuedBy?.email ||
+                  null;
+                const admittedByLabel =
+                  issuance.admissionTakenByName ||
+                  issuance.admissionTakenBy?.name ||
+                  issuance.admissionTakenBy?.email ||
+                  null;
+
+                return (
+                  <TableRow key={issuance.id}>
+                    <TableCell>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-medium text-foreground">{displayTitle}</span>
+                        <Badge variant="outline" className="text-[10px]">
+                          {categoryLabels.get(issuance.item.category) ?? issuance.item.category}
+                        </Badge>
+                        {issuance.wasPreviouslyIssued && (
+                          <Badge variant="warning" className="text-[10px]">
+                            Repeat Issue
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="numeric text-xs text-muted-foreground">
+                        {issuance.item.sku}
+                        {issuance.variantSize ? ` · Size ${issuance.variantSize}` : ''}
+                        {issuance.variantColor ? ` · ${issuance.variantColor}` : ''}
+                        {issuance.recipientNote ? ` · ${issuance.recipientNote}` : ''}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      <div className="space-y-0.5">
+                        {issuedByLabel && (
+                          <div className="text-foreground">
+                            Issued by: <span className="font-medium">{issuedByLabel}</span>
+                          </div>
+                        )}
+                        {admittedByLabel && (
+                          <div className="text-muted-foreground">
+                            Admitted by: <span className="font-medium">{admittedByLabel}</span>
+                          </div>
+                        )}
+                        {!issuedByLabel && !admittedByLabel && (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell className="numeric text-right font-semibold text-foreground">
+                      {issuance.quantity} {issuance.item.unit || 'pcs'}
+                    </TableCell>
+                    <TableCell className="numeric text-xs text-muted-foreground">
+                      {formatDate(issuance.issuedAt)}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {issuance.isSuperAdminDiscounted ? (
+                        <div className="flex flex-col items-end gap-1">
+                          <span className="numeric font-semibold text-foreground">
+                            {formatCurrencyFromPaise(issuance.totalAmount)}
+                          </span>
+                          <Badge variant="primary" className="gap-1 text-[10px]">
+                            <ShieldCheck className="h-3 w-3" />
+                            Super Admin Discount
+                          </Badge>
+                          {issuance.superAdminDiscountRemark && (
+                            <span className="max-w-[210px] text-[10px] text-muted-foreground">
+                              {issuance.superAdminDiscountRemark}
+                            </span>
+                          )}
+                        </div>
+                      ) : issuance.isPaid && issuance.totalAmount > 0 ? (
+                        <span className="numeric font-semibold text-foreground">
+                          {formatCurrencyFromPaise(issuance.totalAmount)}
+                        </span>
+                      ) : (
+                        <Badge variant="success">
+                          {settlementLabels.get(issuance.settlementStatus || '') ??
+                            'Free Admission Kit'}
+                        </Badge>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {issuance.isSuperAdminDiscounted ? (
+                        <Badge variant="success">Settled (₹0 due)</Badge>
+                      ) : issuance.isPaid && issuance.feeInstallment ? (
+                        <Link href={`/fees/${student.id}`}>
+                          <StatusBadge status={issuance.feeInstallment.status} />
+                        </Link>
+                      ) : issuance.isPaid ? (
+                        <Badge variant="warning">Billed</Badge>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">No charge</span>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         ) : (
           <EmptyState
             type="inventory"
             title="No inventory items issued"
-            description="Books, uniforms, and study kits issued from Inventory Store appear here automatically."
+            description="Admission kits, uniforms, and study modules issued to this learner appear here automatically."
             action={{ label: 'Go to Inventory', href: '/operations/inventory' }}
             className="py-8"
           />
