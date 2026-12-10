@@ -15,14 +15,27 @@ import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import PDFDocument from 'pdfkit';
 import { ConfigService } from '@nestjs/config';
-import { ExamStatus } from '@prisma/client';
+import { AuditAction, ExamStatus } from '@prisma/client';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { Cron, CronExpression } from '@nestjs/schedule';
+import { tenantAls } from '../../common/tenant/tenant.context';
 
 import { STORAGE_CLIENT } from '../storage/storage.module';
-import { BulkMarksDto, CreateExamDto, ExamResultEntryDto, SaveExamResultsDto } from './dto/exams.dto';
+import {
+  BulkMarksDto,
+  CreateExamDto,
+  ExamResultEntryDto,
+  SaveExamResultsDto,
+  UploadCsvMarksDto,
+} from './dto/exams.dto';
 import { resolveGradeFromPercentage, roundPercentage } from '../../common/utils/grading.util';
+import {
+  generateMarksCsvTemplate,
+  getIstTodayStartAsUtcDate,
+  validateAndMapCsvMarksRows,
+} from './exam-analytics.util';
 
-export { BulkMarksDto, SaveExamResultsDto };
+export { BulkMarksDto, SaveExamResultsDto, UploadCsvMarksDto };
 
 const RICH_ROOM_SELECT = {
   id: true,
@@ -39,6 +52,7 @@ const RICH_ROOM_SELECT = {
 @Injectable()
 export class ExamsService {
   private readonly logger = new Logger(ExamsService.name);
+  private readonly examSyncTimestamps = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -268,7 +282,7 @@ export class ExamsService {
     const nextStatus =
       publish === true
         ? ExamStatus.PUBLISHED
-        : exam.status === ExamStatus.SCHEDULED
+        : exam.status === ExamStatus.SCHEDULED || exam.status === ExamStatus.DONE
           ? ExamStatus.MARKING
           : exam.status;
 
@@ -692,6 +706,7 @@ export class ExamsService {
     }
 
     const totalMarks = subjects.reduce((sum, s) => sum + s.maxMarks, 0);
+    this.examSyncTimestamps.delete(branchId);
 
     return this.prisma.exam.create({
       data: {
@@ -725,11 +740,73 @@ export class ExamsService {
     });
   }
 
-  async listExams(branchId: string, sessionId?: string) {
+  /**
+   * Automatically marks overdue SCHEDULED exams (strictly before today in IST Asia/Kolkata) as DONE.
+   * Respects a 30-second branch cooldown when invoked from read endpoints unless force = true.
+   */
+  async syncOverdueScheduledExams(
+    branchId?: string,
+    options?: { force?: boolean; now?: Date },
+  ): Promise<number> {
+    const updateManyFn = (this.prisma as any).exam?.updateMany;
+    if (typeof updateManyFn !== 'function') {
+      return 0;
+    }
+
+    const cacheKey = branchId || '__ALL__';
+    const now = options?.now ?? new Date();
+    if (!options?.force && branchId) {
+      const lastSync = this.examSyncTimestamps.get(cacheKey);
+      if (lastSync && Date.now() - lastSync < 30_000) {
+        return 0;
+      }
+    }
+
+    const istTodayStart = getIstTodayStartAsUtcDate(now);
+    const res = await this.prisma.exam.updateMany({
+      where: {
+        ...(branchId ? { branchId } : {}),
+        status: ExamStatus.SCHEDULED,
+        examDate: { lt: istTodayStart },
+      },
+      data: {
+        status: ExamStatus.DONE,
+      },
+    });
+
+    if (branchId) {
+      this.examSyncTimestamps.set(cacheKey, Date.now());
+    }
+    return Number(res?.count ?? 0);
+  }
+
+  /**
+   * Hourly + midnight-IST cron sweep converting any past-date SCHEDULED exam across all branches to DONE.
+   */
+  @Cron('5 0 * * *', { timeZone: 'Asia/Kolkata' })
+  @Cron(CronExpression.EVERY_HOUR)
+  async handleScheduledExamAutoDoneSweep() {
+    try {
+      const updatedCount = await tenantAls.run(
+        { bypassRls: true, requestId: `cron-exam-done-${Date.now()}` },
+        async () => this.syncOverdueScheduledExams(undefined, { force: true }),
+      );
+      if (updatedCount > 0) {
+        this.logger.log(`[ExamAutoDone] Transitioned ${updatedCount} past-date SCHEDULED exam(s) to DONE.`);
+      }
+    } catch (err: any) {
+      this.logger.warn(`[ExamAutoDone] Cron sweep skipped: ${err?.message}`);
+    }
+  }
+
+  async listExams(branchId: string, sessionId?: string, status?: ExamStatus) {
+    await this.syncOverdueScheduledExams(branchId);
+
     return this.prisma.exam.findMany({
       where: {
         branchId,
         ...(sessionId ? { sessionId } : {}),
+        ...(status ? { status } : {}),
       },
       include: {
         batch: {
@@ -748,6 +825,8 @@ export class ExamsService {
   }
 
   async getExam(branchId: string, examId: string) {
+    await this.syncOverdueScheduledExams(branchId);
+
     const exam = await this.prisma.exam.findFirst({
       where: { id: examId, branchId },
       include: {
@@ -763,5 +842,140 @@ export class ExamsService {
     });
     if (!exam) throw new NotFoundException('Exam not found');
     return exam;
+  }
+
+  /**
+   * Generates a UTF-8 CSV template pre-populated with every enrolled student in the exam's Session + Batch.
+   */
+  async getMarksTemplateCsv(branchId: string, examId: string, subjectId?: string) {
+    const roster = await this.getMarksRoster(branchId, examId);
+    if (subjectId && !roster.subjects.some((s) => s.id === subjectId)) {
+      throw new BadRequestException('Selected subject does not belong to this exam.');
+    }
+
+    const csvContent = generateMarksCsvTemplate({
+      exam: {
+        id: roster.exam.id,
+        name: roster.exam.name,
+        subjects: roster.subjects,
+      },
+      students: roster.students,
+      subjectId,
+    });
+    const safeSlug = roster.exam.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+
+    return {
+      filename: `${safeSlug || 'exam'}-marks-template.csv`,
+      csvContent,
+    };
+  }
+
+  /**
+   * Parses, validates (dryRun preview), and atomically saves bulk exam marks from CSV with AuditLog recording.
+   */
+  async uploadMarksCsv(
+    branchId: string,
+    examId: string,
+    dto: UploadCsvMarksDto,
+    actor?: { id?: string; name?: string | null; email?: string | null; role?: string | null; ip?: string; userAgent?: string },
+  ) {
+    const roster = await this.getMarksRoster(branchId, examId);
+    if (dto.subjectId && !roster.subjects.some((s) => s.id === dto.subjectId)) {
+      throw new BadRequestException('Selected subject does not belong to this exam.');
+    }
+
+    const parsed = validateAndMapCsvMarksRows({
+      csvContent: dto.csvContent,
+      subjects: roster.subjects,
+      rosterStudents: roster.students,
+      explicitSubjectId: dto.subjectId,
+    });
+
+    const dryRun = dto.dryRun !== false;
+    const totalExamMaxMarks =
+      roster.subjects.reduce((sum, s) => sum + s.maxMarks, 0) || roster.exam.totalMarks;
+
+    if (dryRun) {
+      return {
+        examId: roster.exam.id,
+        examTitle: roster.exam.name,
+        maxMarks: totalExamMaxMarks,
+        dryRun: true,
+        totalRows: parsed.previewRows.length,
+        validCount: parsed.validCount,
+        errorCount: parsed.errorCount,
+        committedCount: 0,
+        status: roster.exam.status,
+        previewRows: parsed.previewRows,
+      };
+    }
+
+    if (parsed.errorCount > 0 && !dto.skipInvalid) {
+      const sampleErrors = parsed.previewRows
+        .filter((r) => !r.valid)
+        .slice(0, 3)
+        .map((r) => `Row ${r.rowNumber}: ${r.error}`)
+        .join(' | ');
+      throw new BadRequestException(
+        `CSV contains ${parsed.errorCount} validation error(s). ${sampleErrors}`,
+      );
+    }
+
+    if (parsed.validEntries.length === 0) {
+      throw new BadRequestException('No valid student marks rows found to save.');
+    }
+
+    const saveResult = await this.persistExamEntries(
+      branchId,
+      examId,
+      parsed.validEntries,
+      dto.publish,
+    );
+
+    if (actor?.id && typeof (this.prisma as any).auditLog?.create === 'function') {
+      const uniqueStudentsUpdated = new Set(parsed.validEntries.map((e) => e.studentId)).size;
+      await (this.prisma as any).auditLog.create({
+        data: {
+          userId: actor.id,
+          branchId,
+          actorName: actor.name || actor.email || 'Staff',
+          actorRole: actor.role ?? null,
+          module: 'EXAMS',
+          action: AuditAction.EXAM_MARKS_CSV_UPLOADED,
+          entity: 'Exam',
+          entityId: examId,
+          summary: `Uploaded CSV marks for "${roster.exam.name}" (${uniqueStudentsUpdated} student(s), ${parsed.validEntries.length} subject mark entries)`,
+          newData: {
+            examId,
+            examName: roster.exam.name,
+            batchId: roster.batch?.id ?? roster.exam.batchId,
+            batchName: roster.batch?.name ?? null,
+            fileName: dto.fileName || 'marks.csv',
+            countUpdated: parsed.validEntries.length,
+            studentsUpdated: uniqueStudentsUpdated,
+            status: saveResult.status,
+          },
+          ipAddress: actor.ip ?? null,
+          userAgent: actor.userAgent ?? null,
+        },
+      });
+    }
+
+    return {
+      examId: roster.exam.id,
+      examTitle: roster.exam.name,
+      maxMarks: totalExamMaxMarks,
+      dryRun: false,
+      totalRows: parsed.previewRows.length,
+      validCount: parsed.validCount,
+      errorCount: parsed.errorCount,
+      committedCount: parsed.validEntries.length,
+      status: saveResult.status,
+      previewRows: parsed.previewRows,
+    };
   }
 }

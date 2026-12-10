@@ -72,6 +72,18 @@ export class StudentsController {
     return this.studentsService.getPerformance(id, branchId);
   }
 
+  @Get(':id/exam-performance')
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Read, 'Student') || ability.can(Action.Read, 'ExamResult'),
+  )
+  getExamPerformance(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @ActiveBranch() branchId: string,
+  ) {
+    return this.studentsService.getStudentExamPerformance(id, branchId);
+  }
+
   @Get(':id/inventory')
   @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
   getInventory(@Param('id', new ParseUUIDPipe()) id: string, @ActiveBranch() branchId: string) {

@@ -112,6 +112,7 @@ const HANDLED_EXPLICITLY: Array<{ method: string; regex: RegExp }> = [
   { method: 'PATCH', regex: /^\/bank-accounts\/[^/]+\/balance\/?$/i },
   { method: 'POST', regex: /^\/operations\/inventory\/[^/]+\/issue\/?$/i },
   { method: 'POST', regex: /^\/operations\/inventory\/issue-kit\/?$/i },
+  { method: 'POST', regex: /^\/exams\/[^/]+\/marks\/upload-csv\/?$/i },
   { method: 'POST', regex: /^\/admissions\/leads\/[^/]+\/convert\/?$/i },
   { method: 'POST', regex: /^\/auth\/mfa\/disable\/?$/i },
 ];

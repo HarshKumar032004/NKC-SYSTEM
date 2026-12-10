@@ -12,6 +12,7 @@ import { Redis } from 'ioredis';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { maskPii } from '../../utils/mask-pii.util';
 import { buildStudentExamHistory } from '../../common/utils/grading.util';
+import { computeStudentExamPerformanceSummary } from '../exams/exam-analytics.util';
 import {
   getCachedPresignedUrl,
   invalidateCachedPresignedUrl,
@@ -1192,6 +1193,61 @@ export class StudentsService {
       summary,
       exams,
     };
+  }
+
+  async getStudentExamPerformance(id: string, activeBranchId: string) {
+    const student = await this.prisma.student.findFirst({
+      where: { id, branchId: activeBranchId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!student) {
+      throw new NotFoundException(`Student with ID ${id} not found in your branch`);
+    }
+
+    const studentExamIdsRows = await this.prisma.examResult.findMany({
+      where: {
+        studentId: id,
+        student: { branchId: activeBranchId, deletedAt: null },
+      },
+      distinct: ['examId'],
+      select: { examId: true },
+    });
+
+    const examIds = studentExamIdsRows.map((r) => r.examId);
+    if (examIds.length === 0) {
+      return computeStudentExamPerformanceSummary(id, [], []);
+    }
+
+    const [exams, allResults] = await Promise.all([
+      this.prisma.exam.findMany({
+        where: { branchId: activeBranchId, id: { in: examIds } },
+        select: {
+          id: true,
+          name: true,
+          examDate: true,
+          totalMarks: true,
+          session: { select: { id: true, name: true } },
+          batch: { select: { id: true, name: true } },
+          subjects: { select: { id: true, name: true, maxMarks: true } },
+        },
+      }),
+      this.prisma.examResult.findMany({
+        where: {
+          examId: { in: examIds },
+          student: { branchId: activeBranchId, deletedAt: null },
+        },
+        select: {
+          examId: true,
+          studentId: true,
+          subjectId: true,
+          marksObtained: true,
+          isAbsent: true,
+          subject: { select: { id: true, name: true, maxMarks: true } },
+        },
+      }),
+    ]);
+
+    return computeStudentExamPerformanceSummary(id, exams, allResults);
   }
 
   async update(id: string, dto: BackendUpdateStudentDto, activeBranchId: string, user: User, auditContext?: { ip?: string; userAgent?: string }) {

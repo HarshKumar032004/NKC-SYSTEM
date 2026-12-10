@@ -117,8 +117,8 @@ Select batch → date → mark PRESENT/ABSENT/LATE/EXCUSED per student.
 
 ### `/exams`
 
-List (filterable by status & `?sessionId=`, showing Batch, Session, and optional Room metadata), schedule exam (`batchId` + synced `sessionId` + optional active `roomId` + strict subject validation), pre-joined enrolled marks roster (`GET /exams/:id/marks-roster` with decimal marks & `AB` absent toggle), save draft or publish results (`POST /exams/:id/results` / `POST /exams/:id/marks`), view rankings, download report card PDF.  
-**Endpoints used:** `GET /exams`, `POST /exams`, `GET /exams/:id/marks-roster`, `POST /exams/:id/marks`, `PUT /exams/:id/marks`, `POST /exams/:id/results`, `GET /exams/:id/rankings`, `GET /exams/:id/report-card/:studentId`.
+List (filterable by status including `Done` & `?sessionId=`, showing Batch, Session, and optional Room metadata), schedule exam (`batchId` + synced `sessionId` + optional active `roomId` + strict subject validation), pre-joined enrolled marks roster (`GET /exams/:id/marks-roster` with decimal marks & `AB` absent toggle), **Download Roster CSV** (`GET /exams/:id/marks-template.csv`) & **Upload CSV Marks** modal (`POST /exams/:id/marks/upload-csv` with `dryRun` preview & atomic commit), save draft or publish results (`POST /exams/:id/results` / `POST /exams/:id/marks`), view rankings, download report card PDF, plus quick link to **Batch Rank Analytics** (`/reports#batch-exam-analytics`). Past-date `SCHEDULED` exams transition automatically to `DONE` (`IST Asia/Kolkata`).  
+**Endpoints used:** `GET /exams`, `POST /exams`, `GET /exams/:id/marks-roster`, `GET /exams/:id/marks-template.csv`, `POST /exams/:id/marks/upload-csv`, `POST /exams/:id/marks`, `PUT /exams/:id/marks`, `POST /exams/:id/results`, `GET /exams/:id/rankings`, `GET /exams/:id/report-card/:studentId`.
 
 ### `/fees` + `/fees/[studentId]`
 
@@ -147,7 +147,7 @@ Weekly grid with Academic Session filter toolbar (`?sessionId=`, defaulted to `c
 - `/rooms` — Manage classrooms, labs, halls & facilities (`roomType`, `floor`, `building`, facility presets/tags, `description`, `isActive` scheduling status, filter by room type).
 - `/batches` — Academic Session filtering and standalone Batch CRUD (`7th`–`12th`, `NEET`, `JEE`, custom cohorts) with automatic start/end date sync from the selected `AcademicSession`.
 - `/maintenance` — Rich repair & operating expense ledger (`18` categories, priority, work status, vendor/invoice fields, optional room metadata, `UNPAID`/`PARTIAL`/`PAID` tracking, and `Mark Paid` modal) synced directly to `ReportsService.getDashboardKpis`.
-- `/reports` — Dashboard KPI trends, async CSV exports, and live **Exam & Cohort Performance** analytics (`GET /reports/academic-performance`) filterable by Session and Batch.
+- `/reports` — Dashboard KPI trends, async CSV exports, live **Exam & Cohort Performance** analytics (`GET /reports/academic-performance`), and **Batch & Session Rank-Wise Comparison** charts & leaderboard (`GET /reports/batch-exam-performance`) comparing cohorts across Academic Sessions (`2025-26` vs `2026-27`).
 
 ---
 
@@ -262,9 +262,9 @@ Verify current password. HIBP check. Update hash and revoke all user sessions (`
 Always scoped to `branchId`; always `deletedAt: null`. Includes `course` and `session` summaries.
 **Response:** `{ data: Student[], meta: { hasMore: boolean, nextCursor: string | null } }`
 
-### Students — `GET /students/:id`, `GET /students/:id/performance`
+### Students — `GET /students/:id`, `GET /students/:id/performance`, `GET /students/:id/exam-performance`
 
-`GET /students/:id` includes full personal/address/emergency fields, `session`, full `guardians` (`id`, `name`, `relationship`, `phone`, `email`, `occupation`, `isPrimary`), enrollments+batch+session, documents, enriched `examResults` (`isAbsent`, `remarks`, session, batch, room), grouped `examHistory` with percentage/grade/pass-fail summary, `performanceSummary`, and last 20 audit logs. `GET /students/:id/performance` returns `{ student, summary, exams }` directly.
+`GET /students/:id` includes full personal/address/emergency fields, `session`, full `guardians` (`id`, `name`, `relationship`, `phone`, `email`, `occupation`, `isPrimary`), enrollments+batch+session, documents, enriched `examResults` (`isAbsent`, `remarks`, session, batch, room), grouped `examHistory` with percentage/grade/pass-fail summary, `performanceSummary`, and last 30 audit logs. `GET /students/:id/performance` returns `{ student, summary, exams }` directly. `GET /students/:id/exam-performance` computes chronological overall improvement (`overallImprovementDelta`, competition `rank`, `batchAveragePercent`) and per-subject improvement trajectories (`subjectBreakdown`) across all exams.
 
 ### Students — `PATCH /students/:id`
 
@@ -454,7 +454,12 @@ Verifies `batch` belongs to `branchId` and optional `roomId` belongs to `branchI
 
 ### Exams — `GET /exams`, `GET /exams/:examId`, `GET /exams/:examId/marks-roster`
 
-List or get single exam with `batch` (`session` attached), `subjects`, `session`, and `room`. `GET /exams` supports `?sessionId=` filter. `GET /exams/:examId/marks-roster` returns exam metadata alongside all actively enrolled non-deleted batch students pre-joined with existing `ExamResult` rows (`marksObtained`, `isAbsent`, `remarks`), computed totals, percentage, grade, and pass/fail status.
+List or get single exam with `batch` (`session` attached), `subjects`, `session`, and `room`. Invokes `syncOverdueScheduledExams(branchId)` (plus hourly + midnight-IST `@Cron` sweep) so past-date `SCHEDULED` exams strictly before today in IST (`Asia/Kolkata`) automatically become `DONE` while today's/future exams remain `SCHEDULED`. `GET /exams` supports `?sessionId=` and `?status=` (`DONE` / `COMPLETED` alias supported). `GET /exams/:examId/marks-roster` returns exam metadata alongside all actively enrolled non-deleted batch students pre-joined with existing `ExamResult` rows (`marksObtained`, `isAbsent`, `remarks`), computed totals, percentage, grade, and pass/fail status.
+
+### Exams — `GET /exams/:examId/marks-template.csv` & `POST /exams/:examId/marks/upload-csv`
+
+- `GET /exams/:examId/marks-template.csv` — Streams a UTF-8 BOM CSV pre-populated with every enrolled batch student (`enrollment_no, roll_no, student_name, [subject], marks_obtained, max_marks, absent, remarks`) with formula-injection protection.
+- `POST /exams/:examId/marks/upload-csv` — Accepts `{ csvContent, dryRun?, skipInvalid?, subjectId?, fileName?, publish? }` (up to 2 MB), resolves students strictly against the exam's enrolled batch roster, handles `YES`/`AB`/`TRUE`/`1` absent values and fractional scores within `[0, subject.maxMarks]`, returns per-row validation results without DB writes when `dryRun: true`, and commits atomically via `persistExamEntries` + `AuditAction.EXAM_MARKS_CSV_UPLOADED` log when `dryRun: false`.
 
 ### Exams — `POST /exams/:examId/marks`, `PUT /exams/:examId/marks`, `POST /exams/:examId/results`
 
@@ -654,10 +659,11 @@ Staff directory and management (`name`, `phone`, `designation`, `email`, `roleNa
 **Fallback:** If views don't exist (PG error 42P01) → empty arrays for chart data, real-time queries still run. If real-time queries also fail → all zeros.  
 **Caching & Invalidation:** Results are cached in Redis (`dashboard:kpis:<branchId>`) with a 60-second TTL (`EX 60`). The cache is invalidated event-driven via `@OnEvent('dashboard.kpis.invalidate')` emitted asynchronously after transaction commits in `StudentsService.createStudent`, `AdmissionsService.createLead`, `AdmissionsService.updateLeadStatus`, `AdmissionsService.convertLeadToStudent`, and `FeesService.processPayment`, as well as on hourly cron completion in `refreshMaterializedViews()` using non-blocking multi-page `redis.scan` cursor iteration.
 
-### Reports — `GET /reports/academic-performance?sessionId=&batchId=`
+### Reports — `GET /reports/academic-performance?sessionId=&batchId=` & `GET /reports/batch-exam-performance`
 
 **Permission:** `Read` on `Branch`, `Report`, or `Exam`  
-Live, non-cached branch-scoped analytics aggregating `Exam` and `ExamResult` rows filtered by optional `sessionId` and `batchId`. Returns overall `summary` (`totalExams`, `evaluatedSubmissions`, `totalResultRows`, `averagePercentage`, `passRate`), per-exam performance breakdowns (`passRate`, `averagePercentage`, `highestPercentage`, `lowestPercentage`, `enrolledCount`, `room`), and `subjectAverages`.
+- `GET /reports/academic-performance`: Live, non-cached branch-scoped analytics aggregating `Exam` and `ExamResult` rows filtered by optional `sessionId` and `batchId`. Returns overall `summary`, per-exam performance breakdowns, and `subjectAverages`.
+- `GET /reports/batch-exam-performance?batchName=&batchId=&sessionId=&examId=&subject=`: Groups cohorts across Academic Sessions to compare `sessionComparison` (`averagePercent`, `top10AveragePercent`, `highestPercent`, `passPercent`), chronological `examProgression` (`rankTiers` Top-10 / 11–25 / 26–50 / >50), and top 50 `rankLeaderboard` rows.
 
 ### Reports — `POST /reports/export`
 

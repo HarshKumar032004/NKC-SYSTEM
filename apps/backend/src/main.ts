@@ -73,6 +73,7 @@ async function bootstrap(): Promise<void> {
   }
 
   const adapter = new FastifyAdapter({
+    bodyLimit: 3 * 1024 * 1024,
     logger: {
       level: process.env.NODE_ENV === 'production' ? 'info' : 'debug',
       serializers: {

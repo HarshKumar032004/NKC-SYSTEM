@@ -16,7 +16,9 @@ import { FeesService } from '../../modules/fees/fees.service';
 import { AdmissionsService } from '../../modules/admissions/admissions.service';
 import { BankAccountsService } from '../../modules/bank-accounts/bank-accounts.service';
 import { MaintenanceService } from '../../modules/maintenance/maintenance.service';
-import { ExpenseCategory, ExpensePaymentStatus } from '@prisma/client';
+import { ExamsService } from '../../modules/exams/exams.service';
+import { ReportsService } from '../../modules/reports/reports.service';
+import { ExpenseCategory, ExpensePaymentStatus, ExamStatus } from '@prisma/client';
 import * as argon2 from 'argon2';
 
 // Authenticate directly as the non-superuser, unprivileged runtime role nkc_app
@@ -2507,6 +2509,271 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
         }
         if (batchId) await tx.batch.deleteMany({ where: { id: batchId } });
         if (sessionId) await tx.academicSession.deleteMany({ where: { id: sessionId } });
+      });
+    }
+  });
+
+  it('ADV-34 & ADV-35: Past-date SCHEDULED exam auto-DONE transition, CSV upload, Student improvement, & Batch/Session comparison under nkc_app', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const mockRedis = { get: async () => null, set: async () => 'OK', del: async () => 1 } as any;
+    const examsService = new ExamsService(
+      prismaService,
+      mockRedis,
+      { get: () => 'nkc-ims-vault' } as any,
+      {} as any,
+      { emit: () => true } as any,
+    );
+    const reportsService = new ReportsService(
+      prismaService,
+      { add: async () => ({}) } as any,
+      mockRedis,
+    );
+    const studentsService = new StudentsService(
+      prismaService,
+      {} as any,
+      { get: () => 'nkc-ims-vault' } as any,
+      { incr: async () => Number(suffix), set: async () => 'OK', del: async () => 1 } as any,
+      { emit: () => true } as any,
+    );
+
+    const adminUser = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv34-actor' },
+      async () =>
+        prismaService.user.findFirst({
+          where: { role: { name: 'SUPER_ADMIN' } },
+          select: { id: true, branchId: true, email: true, name: true },
+        }),
+    );
+    assert.ok(adminUser?.id);
+
+    const cohortName = `ADV35_NEET_${suffix}`;
+    let sessAId: string | undefined;
+    let sessBId: string | undefined;
+    let batchAId: string | undefined;
+    let batchBId: string | undefined;
+    let stu1Id: string | undefined;
+    let stu2Id: string | undefined;
+    let pastExamId: string | undefined;
+    let futureExamId: string | undefined;
+    let exam2026Id: string | undefined;
+
+    try {
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'req-adv34-setup' },
+        async () => {
+          const [sessA, sessB] = await Promise.all([
+            prismaService.academicSession.create({
+              data: {
+                branchId: MAIN_BRANCH_ID,
+                name: `2081-${suffix.slice(-2)}`,
+                startDate: new Date('2081-04-01'),
+                endDate: new Date('2082-03-31'),
+                isActive: true,
+                isCurrent: false,
+              },
+            }),
+            prismaService.academicSession.create({
+              data: {
+                branchId: MAIN_BRANCH_ID,
+                name: `2082-${suffix.slice(-2)}`,
+                startDate: new Date('2082-04-01'),
+                endDate: new Date('2083-03-31'),
+                isActive: true,
+                isCurrent: false,
+              },
+            }),
+          ]);
+          sessAId = sessA.id;
+          sessBId = sessB.id;
+
+          const [batchA, batchB] = await Promise.all([
+            prismaService.batch.create({
+              data: {
+                branchId: MAIN_BRANCH_ID,
+                sessionId: sessA.id,
+                name: cohortName,
+                startDate: new Date('2081-04-01'),
+                endDate: new Date('2082-03-31'),
+                capacity: 60,
+              },
+            }),
+            prismaService.batch.create({
+              data: {
+                branchId: MAIN_BRANCH_ID,
+                sessionId: sessB.id,
+                name: cohortName,
+                startDate: new Date('2082-04-01'),
+                endDate: new Date('2083-03-31'),
+                capacity: 60,
+              },
+            }),
+          ]);
+          batchAId = batchA.id;
+          batchBId = batchB.id;
+
+          const [stu1, stu2] = await Promise.all([
+            prismaService.student.create({
+              data: {
+                branchId: MAIN_BRANCH_ID,
+                enrollmentNumber: `ADV35-A-${suffix}`,
+                firstName: 'Kavya',
+                lastName: 'Nair',
+                dob: new Date('2009-01-10'),
+                gender: 'FEMALE',
+                sessionId: sessA.id,
+                status: 'ENROLLED',
+                enrollments: {
+                  create: [
+                    { batchId: batchA.id, sessionId: sessA.id, status: 'ACTIVE' },
+                    { batchId: batchB.id, sessionId: sessB.id, status: 'ACTIVE' },
+                  ],
+                },
+              },
+            }),
+            prismaService.student.create({
+              data: {
+                branchId: MAIN_BRANCH_ID,
+                enrollmentNumber: `ADV35-B-${suffix}`,
+                firstName: 'Dev',
+                lastName: 'Malhotra',
+                dob: new Date('2009-02-12'),
+                gender: 'MALE',
+                sessionId: sessA.id,
+                status: 'ENROLLED',
+                enrollments: {
+                  create: [
+                    { batchId: batchA.id, sessionId: sessA.id, status: 'ACTIVE' },
+                    { batchId: batchB.id, sessionId: sessB.id, status: 'ACTIVE' },
+                  ],
+                },
+              },
+            }),
+          ]);
+          stu1Id = stu1.id;
+          stu2Id = stu2.id;
+
+          // Past-date scheduled exam + future scheduled exam
+          const pastEx = await prismaService.exam.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              batchId: batchA.id,
+              sessionId: sessA.id,
+              name: `ADV34 Past Exam ${suffix}`,
+              examDate: new Date('2024-05-10'),
+              totalMarks: 100,
+              status: ExamStatus.SCHEDULED,
+              subjects: { create: [{ name: 'Biology', maxMarks: 100, passingMarks: 35 }] },
+            },
+          });
+          pastExamId = pastEx.id;
+
+          const futEx = await prismaService.exam.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              batchId: batchA.id,
+              sessionId: sessA.id,
+              name: `ADV34 Future Exam ${suffix}`,
+              examDate: new Date('2099-05-10'),
+              totalMarks: 100,
+              status: ExamStatus.SCHEDULED,
+              subjects: { create: [{ name: 'Biology', maxMarks: 100, passingMarks: 35 }] },
+            },
+          });
+          futureExamId = futEx.id;
+
+          const ex2 = await prismaService.exam.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              batchId: batchB.id,
+              sessionId: sessB.id,
+              name: `ADV35 Next Session ${suffix}`,
+              examDate: new Date('2025-05-10'),
+              totalMarks: 100,
+              status: ExamStatus.SCHEDULED,
+              subjects: { create: [{ name: 'Biology', maxMarks: 100, passingMarks: 35 }] },
+            },
+          });
+          exam2026Id = ex2.id;
+        },
+      );
+
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'req-adv34-verify' },
+        async () => {
+          // ADV-34: listExams triggers automatic DONE status on pastExamId while keeping futureExamId SCHEDULED
+          const examsInSessA = await examsService.listExams(MAIN_BRANCH_ID, sessAId);
+          const pastRow = examsInSessA.find((e) => e.id === pastExamId);
+          const futureRow = examsInSessA.find((e) => e.id === futureExamId);
+          assert.strictEqual(pastRow?.status, 'DONE');
+          assert.strictEqual(futureRow?.status, 'SCHEDULED');
+
+          // ADV-35: Upload CSV marks to pastExamId (Kavya 60, Dev 80) and exam2026Id (Kavya 92, Dev 75)
+          const tpl = await examsService.getMarksTemplateCsv(MAIN_BRANCH_ID, pastExamId!);
+          assert.ok(tpl.csvContent.includes(`ADV35-A-${suffix}`));
+
+          await examsService.uploadMarksCsv(
+            MAIN_BRANCH_ID,
+            pastExamId!,
+            {
+              dryRun: false,
+              csvContent: [
+                'enrollment_no,marks_obtained,absent,remarks',
+                `ADV35-A-${suffix},60,NO,Baseline`,
+                `ADV35-B-${suffix},80,NO,Top in S1`,
+              ].join('\n'),
+              fileName: 'adv35-s1.csv',
+            },
+            { id: adminUser.id, name: 'Admin', role: 'SUPER_ADMIN' },
+          );
+
+          await examsService.uploadMarksCsv(
+            MAIN_BRANCH_ID,
+            exam2026Id!,
+            {
+              dryRun: false,
+              csvContent: [
+                'enrollment_no,marks_obtained,absent,remarks',
+                `ADV35-A-${suffix},92,NO,Huge improvement`,
+                `ADV35-B-${suffix},75,NO,Consistent`,
+              ].join('\n'),
+              fileName: 'adv35-s2.csv',
+            },
+            { id: adminUser.id, name: 'Admin', role: 'SUPER_ADMIN' },
+          );
+
+          const studentPerf = await studentsService.getStudentExamPerformance(stu1Id!, MAIN_BRANCH_ID);
+          assert.strictEqual(studentPerf.summary.totalExams, 2);
+          assert.strictEqual(studentPerf.summary.overallImprovementDelta, 32); // 92 - 60 = +32%
+          assert.strictEqual(studentPerf.summary.bestRank, 1);
+
+          const batchPerf = await reportsService.getBatchExamPerformance(MAIN_BRANCH_ID, {
+            batchName: cohortName,
+          });
+          assert.strictEqual(batchPerf.sessionComparison.length, 2);
+          assert.strictEqual(batchPerf.sessionComparison[0].averagePercent, 70); // (60+80)/2
+          assert.strictEqual(batchPerf.sessionComparison[1].averagePercent, 83.5); // (92+75)/2
+          assert.strictEqual(batchPerf.rankLeaderboard[0].studentId, stu1Id);
+          assert.strictEqual(batchPerf.rankLeaderboard[0].rank, 1);
+        },
+      );
+    } finally {
+      await runTestCleanup(async (tx) => {
+        const examIds = [pastExamId, futureExamId, exam2026Id].filter(Boolean) as string[];
+        if (examIds.length > 0) {
+          await tx.auditLog.deleteMany({ where: { entityId: { in: examIds } } });
+          await tx.examResult.deleteMany({ where: { examId: { in: examIds } } });
+          await tx.examSubject.deleteMany({ where: { examId: { in: examIds } } });
+          await tx.exam.deleteMany({ where: { id: { in: examIds } } });
+        }
+        const stuIds = [stu1Id, stu2Id].filter(Boolean) as string[];
+        if (stuIds.length > 0) {
+          await tx.enrollment.deleteMany({ where: { studentId: { in: stuIds } } });
+          await tx.student.deleteMany({ where: { id: { in: stuIds } } });
+        }
+        const bIds = [batchAId, batchBId].filter(Boolean) as string[];
+        if (bIds.length > 0) await tx.batch.deleteMany({ where: { id: { in: bIds } } });
+        const sIds = [sessAId, sessBId].filter(Boolean) as string[];
+        if (sIds.length > 0) await tx.academicSession.deleteMany({ where: { id: { in: sIds } } });
       });
     }
   });

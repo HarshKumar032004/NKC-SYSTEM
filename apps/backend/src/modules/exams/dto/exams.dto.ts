@@ -138,3 +138,33 @@ export class SaveExamResultsDto {
   @IsBoolean()
   publish?: boolean;
 }
+
+export class UploadCsvMarksDto {
+  @IsString()
+  @IsNotEmpty({ message: 'CSV file content cannot be empty' })
+  @MaxLength(2 * 1024 * 1024, { message: 'CSV upload exceeds 2 MB size limit' })
+  csvContent!: string;
+
+  @IsOptional()
+  @IsBoolean()
+  dryRun?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  skipInvalid?: boolean;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsUUID('4', { message: 'Invalid subjectId format' })
+  subjectId?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsString()
+  @MaxLength(255)
+  fileName?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  publish?: boolean;
+}

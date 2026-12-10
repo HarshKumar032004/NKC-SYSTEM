@@ -140,6 +140,14 @@
   3. **History-Driven Free vs Repeat Charging + `SUPER_ADMIN`-Only Immediate Settlement (`admission-kit.util.ts`):** First-time kit allotment at admission (`StudentsService.createStudent`) or via `/operations/inventory` is automatically ₹0 (`FREE_ADMISSION_KIT`); subsequent issues check prior `STUDENT_ISSUE` counts per student & item/kit node and auto-generate an `INVENTORY_ITEM` (`otherComponent`) `FeeInstallment` integrated with Sprint B's 4-head ledger. Only `SUPER_ADMIN` can pass `customUnitPrice` (`403` for all other roles), creating a `SUPER_ADMIN_SETTLED` row with ₹0 ledger debt and explicit discount audit remark.
 - **Reason:** Keeping purchase history, kit hierarchy, and shared `issueAdmissionKitSelectionsInTx` / `computeStudentIssuePricing` helpers in one pure domain module prevents duplicate stock/billing drift between admission enrollment and post-admission counter issuance while preserving strict multi-tenant PostgreSQL RLS and `nkc_app` least-privilege isolation.
 
+## 27. Why IST-Anchored Auto-DONE Exam Sync, Fastify JSON CSV Marks Upload, and Batched Cohort Analytics?
+- **Decision:**
+  1. **IST Calendar Date Auto-Sync (`ExamStatus.DONE`):** Past-date `SCHEDULED` exams compare strictly against IST (`Asia/Kolkata`, UTC+05:30) midnight expressed as UTC `@db.Date` in both read-path (`listExams`, `getExam` with 30s per-branch cooldown) and scheduled `@Cron` reconciliation under `tenantAls.run({ bypassRls: true })`, preserving `SCHEDULED` throughout the exam day while transitioning immediately after midnight IST.
+  2. **Fastify-Native UTF-8 CSV Template + Preview Upload (`upload-csv`):** Instead of adding Express/Multer middleware, `/exams/:id/marks/upload-csv` validates a 2 MB JSON-wrapped CSV payload (`dryRun: true` preview before atomic `dryRun: false` transaction commit) directly inside Fastify (with `bodyLimit: 3 MiB` and `EXAM_MARKS_CSV_UPLOADED` explicit audit logging), paired with formula-neutralized `GET /exams/:id/marks-template.csv`.
+  3. **Batched In-Memory Rank & Improvement Calculations (`exam-analytics.util.ts`):** Both `GET /students/:id/exam-performance` and `GET /reports/batch-exam-performance` load peer results for matching exams in a single indexed query and compute competition ranks (`1 + count(higher)`), Top-10 ranker averages, subject trends, and cross-session cohort comparisons without N+1 queries.
+- **Reason:** Anchoring `DONE` checks in IST avoids timezone-boundary flips around midnight IST; validating CSVs in preview mode prevents partial/erroneous roster writes; batched result aggregation computes accurate peer ranks cleanly across sessions and subjects.
+
+
 
 
 

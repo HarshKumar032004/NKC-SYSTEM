@@ -7,6 +7,7 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { Redis } from 'ioredis';
 import { REDIS_CLIENT } from '../../redis/redis.module';
 import { roundPercentage } from '../../common/utils/grading.util';
+import { computeBatchExamAnalytics } from '../exams/exam-analytics.util';
 
 @Injectable()
 export class ReportsService {
@@ -644,6 +645,76 @@ export class ReportsService {
       exams: examSummaries,
       subjectAverages,
     };
+  }
+
+  async getBatchExamPerformance(
+    branchId: string,
+    filters?: {
+      batchName?: string;
+      batchId?: string;
+      sessionId?: string;
+      examId?: string;
+      subject?: string;
+    },
+  ) {
+    const cleanBatchName = filters?.batchName?.trim() || undefined;
+    const cleanBatchId = filters?.batchId?.trim() || undefined;
+    const cleanSessionId = filters?.sessionId?.trim() || undefined;
+    const cleanExamId = filters?.examId?.trim() || undefined;
+    const cleanSubject = filters?.subject?.trim() || undefined;
+
+    const [allBatches, exams] = await Promise.all([
+      this.prisma.batch.findMany({
+        where: { branchId },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+      this.prisma.exam.findMany({
+        where: {
+          branchId,
+          ...(cleanExamId ? { id: cleanExamId } : {}),
+          ...(cleanSessionId ? { sessionId: cleanSessionId } : {}),
+          ...(cleanBatchName
+            ? { batch: { name: { equals: cleanBatchName, mode: 'insensitive' } } }
+            : cleanBatchId
+              ? { batchId: cleanBatchId }
+              : {}),
+        },
+        include: {
+          session: { select: { id: true, name: true, startDate: true } },
+          batch: { select: { id: true, name: true } },
+          subjects: { select: { id: true, name: true, maxMarks: true, passingMarks: true } },
+          results: {
+            where: {
+              student: { branchId, deletedAt: null },
+            },
+            select: {
+              studentId: true,
+              subjectId: true,
+              marksObtained: true,
+              isAbsent: true,
+              student: {
+                select: {
+                  id: true,
+                  firstName: true,
+                  lastName: true,
+                  enrollmentNumber: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: { examDate: 'asc' },
+        take: 250,
+      }),
+    ]);
+
+    return computeBatchExamAnalytics({
+      allBatches,
+      exams,
+      subjectFilter: cleanSubject,
+      selectedExamId: cleanExamId,
+    });
   }
 
   @Cron(CronExpression.EVERY_HOUR)

@@ -1,6 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { ReportsService } from './reports.service';
+import {
+  computeBatchExamAnalytics,
+  computeStudentExamPerformanceSummary,
+} from '../exams/exam-analytics.util';
 
 describe('ReportsService Dashboard KPI Caching & Invalidation', () => {
   const branchId = '11111111-1111-1111-1111-111111111111';
@@ -235,5 +239,115 @@ describe('ReportsService Dashboard KPI Caching & Invalidation', () => {
     await service.refreshMaterializedViews();
 
     assert.strictEqual(invalidationTriggered, true, 'Hourly refresh must trigger global KPI cache invalidation');
+  });
+});
+
+describe('Sprint D Exam Improvement & Batch/Session Rank Analytics Helpers', () => {
+  it('computes student overall timeline, improvement delta, competition ranks, and subject breakdown', () => {
+    const exams = [
+      {
+        id: 'ex-2',
+        name: 'Test 2 (Dec)',
+        examDate: '2026-12-05T00:00:00.000Z',
+        totalMarks: 200,
+        session: { name: '2026-27' },
+        batch: { name: 'NEET' },
+        subjects: [
+          { id: 's2-phy', name: 'Physics', maxMarks: 100 },
+          { id: 's2-chem', name: 'Chemistry', maxMarks: 100 },
+        ],
+      },
+      {
+        id: 'ex-1',
+        name: 'Test 1 (Nov)',
+        examDate: '2026-11-05T00:00:00.000Z',
+        totalMarks: 200,
+        session: { name: '2026-27' },
+        batch: { name: 'NEET' },
+        subjects: [
+          { id: 's1-phy', name: 'Physics', maxMarks: 100 },
+          { id: 's1-chem', name: 'Chemistry', maxMarks: 100 },
+        ],
+      },
+    ];
+
+    const results = [
+      // Test 1: Target student scores 60 + 70 = 130 (65%), peer scores 160 (80%) -> Rank #2, Batch Avg 72.5%
+      { examId: 'ex-1', studentId: 'stu-1', subjectId: 's1-phy', marksObtained: 60 },
+      { examId: 'ex-1', studentId: 'stu-1', subjectId: 's1-chem', marksObtained: 70 },
+      { examId: 'ex-1', studentId: 'stu-2', subjectId: 's1-phy', marksObtained: 80 },
+      { examId: 'ex-1', studentId: 'stu-2', subjectId: 's1-chem', marksObtained: 80 },
+      // Test 2: Target student improves to 90 + 80 = 170 (85%), peer scores 140 (70%) -> Rank #1, Batch Avg 77.5%
+      { examId: 'ex-2', studentId: 'stu-1', subjectId: 's2-phy', marksObtained: 90 },
+      { examId: 'ex-2', studentId: 'stu-1', subjectId: 's2-chem', marksObtained: 80 },
+      { examId: 'ex-2', studentId: 'stu-2', subjectId: 's2-phy', marksObtained: 70 },
+      { examId: 'ex-2', studentId: 'stu-2', subjectId: 's2-chem', marksObtained: 70 },
+    ];
+
+    const perf = computeStudentExamPerformanceSummary('stu-1', exams, results);
+    assert.strictEqual(perf.summary.totalExams, 2);
+    assert.strictEqual(perf.summary.overallAveragePercent, 75);
+    assert.strictEqual(perf.summary.bestRank, 1);
+    assert.strictEqual(perf.summary.overallImprovementDelta, 20);
+    assert.strictEqual(perf.overallTimeline[0].examId, 'ex-1');
+    assert.strictEqual(perf.overallTimeline[0].rank, 2);
+    assert.strictEqual(perf.overallTimeline[0].batchAveragePercent, 72.5);
+    assert.strictEqual(perf.overallTimeline[1].rank, 1);
+
+    const phy = perf.subjectBreakdown.find((s) => s.subjectName === 'Physics');
+    assert.ok(phy);
+    assert.strictEqual(phy.improvementDelta, 30);
+    assert.strictEqual(phy.bestRank, 1);
+  });
+
+  it('compares same batch across multiple sessions with top-10 average %, rank tiers, and leaderboard', () => {
+    const res = computeBatchExamAnalytics({
+      allBatches: [
+        { id: 'b-25', name: 'NEET' },
+        { id: 'b-26', name: 'NEET' },
+      ],
+      exams: [
+        {
+          id: 'ex-25',
+          name: 'NEET Final 2025',
+          examDate: '2026-02-10T00:00:00.000Z',
+          totalMarks: 100,
+          sessionId: 'sess-25',
+          batchId: 'b-25',
+          session: { id: 'sess-25', name: '2025-26', startDate: '2025-04-01' },
+          batch: { id: 'b-25', name: 'NEET' },
+          subjects: [{ id: 'sub-25', name: 'Biology', maxMarks: 100, passingMarks: 40 }],
+          results: [
+            { studentId: 's1', subjectId: 'sub-25', marksObtained: 70, student: { id: 's1', firstName: 'A', lastName: 'One', enrollmentNumber: 'E1' } },
+            { studentId: 's2', subjectId: 'sub-25', marksObtained: 50, student: { id: 's2', firstName: 'B', lastName: 'Two', enrollmentNumber: 'E2' } },
+          ],
+        },
+        {
+          id: 'ex-26',
+          name: 'NEET Unit Test 2026',
+          examDate: '2026-08-10T00:00:00.000Z',
+          totalMarks: 100,
+          sessionId: 'sess-26',
+          batchId: 'b-26',
+          session: { id: 'sess-26', name: '2026-27', startDate: '2026-04-01' },
+          batch: { id: 'b-26', name: 'NEET' },
+          subjects: [{ id: 'sub-26', name: 'Biology', maxMarks: 100, passingMarks: 40 }],
+          results: [
+            { studentId: 's3', subjectId: 'sub-26', marksObtained: 95, student: { id: 's3', firstName: 'C', lastName: 'Three', enrollmentNumber: 'E3' } },
+            { studentId: 's4', subjectId: 'sub-26', marksObtained: 85, student: { id: 's4', firstName: 'D', lastName: 'Four', enrollmentNumber: 'E4' } },
+          ],
+        },
+      ],
+    });
+
+    assert.strictEqual(res.availableBatches.length, 1);
+    assert.strictEqual(res.sessionComparison.length, 2);
+    assert.strictEqual(res.sessionComparison[0].sessionName, '2025-26');
+    assert.strictEqual(res.sessionComparison[0].averagePercent, 60);
+    assert.strictEqual(res.sessionComparison[1].sessionName, '2026-27');
+    assert.strictEqual(res.sessionComparison[1].averagePercent, 90);
+    assert.strictEqual(res.sessionComparison[1].top10AveragePercent, 90);
+    assert.strictEqual(res.rankLeaderboard[0].studentId, 's3');
+    assert.strictEqual(res.rankLeaderboard[0].rank, 1);
   });
 });

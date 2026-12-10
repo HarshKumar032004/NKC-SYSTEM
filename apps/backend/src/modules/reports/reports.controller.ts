@@ -51,6 +51,43 @@ export class ReportsController {
     );
   }
 
+  @Get('batch-exam-performance')
+  @CheckPolicies(
+    (ability: AppAbility) =>
+      ability.can(Action.Read, 'Branch') ||
+      ability.can(Action.Read, 'Report') ||
+      ability.can(Action.Read, 'Exam'),
+  )
+  async getBatchExamPerformance(
+    @ActiveBranch() branchId: string,
+    @Query('batchName') batchName?: string,
+    @Query('batchId') batchId?: string,
+    @Query('sessionId') sessionId?: string,
+    @Query('examId') examId?: string,
+    @Query('subject') subject?: string,
+  ) {
+    if (!branchId) throw new BadRequestException('Branch ID is required');
+    const trimmedBatchId = batchId?.trim();
+    const trimmedSessionId = sessionId?.trim();
+    const trimmedExamId = examId?.trim();
+    if (trimmedBatchId && !UUID_REGEX.test(trimmedBatchId)) {
+      throw new BadRequestException('Invalid batchId filter format; expected UUID');
+    }
+    if (trimmedSessionId && !UUID_REGEX.test(trimmedSessionId)) {
+      throw new BadRequestException('Invalid sessionId filter format; expected UUID');
+    }
+    if (trimmedExamId && !UUID_REGEX.test(trimmedExamId)) {
+      throw new BadRequestException('Invalid examId filter format; expected UUID');
+    }
+    return this.reportsService.getBatchExamPerformance(branchId, {
+      batchName: batchName?.trim() || undefined,
+      batchId: trimmedBatchId || undefined,
+      sessionId: trimmedSessionId || undefined,
+      examId: trimmedExamId || undefined,
+      subject: subject?.trim() || undefined,
+    });
+  }
+
   @Post('export')
   @CheckPolicies((ability: AppAbility) => ability.can(Action.Read, 'Branch') || ability.can(Action.Read, 'Report'))
   @UsePipes(new ZodValidationPipe(TriggerExportSchema))

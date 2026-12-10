@@ -456,4 +456,160 @@ describe('ExamsService — findFirst Scoping & Soft-Delete Model Separation', ()
     assert.strictEqual(rankings.students[0].passed, true);
     assert.strictEqual(rankings.median, 92);
   });
+
+  it('syncOverdueScheduledExams marks strictly past-date SCHEDULED exams as DONE while keeping today & future SCHEDULED', async () => {
+    let capturedWhere: any;
+    let capturedData: any;
+    const service = createService({
+      exam: {
+        updateMany: async ({ where, data }: any) => {
+          capturedWhere = where;
+          capturedData = data;
+          return { count: 2 };
+        },
+      },
+    });
+
+    // At 01:00 IST on 2026-12-11 (which is 2026-12-10T19:30:00.000Z in UTC),
+    // today in IST is 2026-12-11 -> lt 2026-12-11T00:00:00.000Z
+    const istEarlyMorning = new Date('2026-12-10T19:30:00.000Z');
+    const count = await service.syncOverdueScheduledExams(branchId, {
+      force: true,
+      now: istEarlyMorning,
+    });
+
+    assert.strictEqual(count, 2);
+    assert.strictEqual(capturedData.status, 'DONE');
+    assert.strictEqual(capturedWhere.branchId, branchId);
+    assert.strictEqual(capturedWhere.status, 'SCHEDULED');
+    assert.strictEqual(
+      capturedWhere.examDate.lt.toISOString(),
+      '2026-12-11T00:00:00.000Z',
+    );
+  });
+
+  it('generates marks CSV template with formula protection and validates + commits bulk CSV upload with AuditLog', async () => {
+    const upserted: any[] = [];
+    const auditLogs: any[] = [];
+    let updatedStatus: string | null = null;
+
+    const studentAId = '22222222-2222-2222-2222-222222222222';
+    const studentBId = '44444444-4444-4444-4444-444444444444';
+
+    const mockPrisma: any = {
+      exam: {
+        findFirst: async () => ({
+          id: examId,
+          branchId,
+          batchId: 'batch-1',
+          sessionId: 'sess-1',
+          name: 'NEET Mock Test 1',
+          examDate: new Date('2026-12-01'),
+          totalMarks: 100,
+          status: 'DONE',
+          subjects: [{ id: 'sub-1', name: 'Physics', maxMarks: 100, passingMarks: 35 }],
+          batch: { id: 'batch-1', name: 'NEET Morning', sessionId: 'sess-1', session: { id: 'sess-1', name: '2026-27' } },
+          session: { id: 'sess-1', name: '2026-27' },
+          room: null,
+        }),
+        update: async ({ data }: any) => {
+          updatedStatus = data.status;
+          return { id: examId, status: data.status };
+        },
+      },
+      examResult: {
+        findMany: async () => [],
+        upsert: async ({ create }: any) => {
+          upserted.push(create);
+          return create;
+        },
+      },
+      enrollment: {
+        findMany: async () => [
+          {
+            studentId: studentAId,
+            student: {
+              id: studentAId,
+              firstName: '=Aarav',
+              lastName: 'Sharma',
+              enrollmentNumber: 'NKC-001',
+              email: null,
+              phone: null,
+            },
+          },
+          {
+            studentId: studentBId,
+            student: {
+              id: studentBId,
+              firstName: 'Meera',
+              lastName: 'Patel',
+              enrollmentNumber: 'NKC-002',
+              email: null,
+              phone: null,
+            },
+          },
+        ],
+      },
+      student: {
+        findMany: async ({ where }: any) =>
+          (where.id.in as string[]).map((id) => ({ id, firstName: 'Student', lastName: id.slice(0, 4) })),
+      },
+      auditLog: {
+        create: async ({ data }: any) => {
+          auditLogs.push(data);
+          return { id: 'audit-1', ...data };
+        },
+      },
+      $transaction: async (cb: any) => cb(mockPrisma),
+    };
+
+    const service = createService(mockPrisma);
+
+    const tpl = await service.getMarksTemplateCsv(branchId, examId);
+    assert.ok(tpl.csvContent.includes('enrollment_no,roll_no,student_name,marks_obtained,max_marks,absent,remarks'));
+    assert.ok(tpl.csvContent.includes("'=Aarav Sharma"), 'CSV template must neutralize leading = formula prefix');
+    assert.ok(tpl.csvContent.includes('NKC-002'));
+
+    // Dry-run validation catching out-of-range, unknown enrollment, duplicate, and ABSENT
+    const dryRunRes = await service.uploadMarksCsv(branchId, examId, {
+      dryRun: true,
+      csvContent: [
+        'enrollment_no,marks_obtained,absent,remarks',
+        'NKC-001,88,NO,Good work',
+        'NKC-002,120,NO,Exceeds max marks',
+        'UNKNOWN-99,50,NO,Not enrolled',
+        'NKC-001,75,NO,Duplicate row',
+      ].join('\n'),
+    });
+
+    assert.strictEqual(dryRunRes.dryRun, true);
+    assert.strictEqual(dryRunRes.validCount, 1);
+    assert.strictEqual(dryRunRes.errorCount, 3);
+    assert.strictEqual(upserted.length, 0, 'Dry-run must not write DB rows');
+
+    // Commit valid CSV including YES absent flag
+    const commitRes = await service.uploadMarksCsv(
+      branchId,
+      examId,
+      {
+        dryRun: false,
+        fileName: 'neet-mock-1.csv',
+        csvContent: [
+          'enrollment_no,marks_obtained,absent,remarks',
+          'NKC-001,88.5,NO,Improved mechanics',
+          'NKC-002,,YES,Medical leave',
+        ].join('\n'),
+      },
+      { id: 'user-admin', name: 'Principal', role: 'SUPER_ADMIN' },
+    );
+
+    assert.strictEqual(commitRes.committedCount, 2);
+    assert.strictEqual(commitRes.status, 'MARKING');
+    assert.strictEqual(updatedStatus, 'MARKING');
+    assert.strictEqual(upserted[0].marksObtained, 88.5);
+    assert.strictEqual(upserted[1].isAbsent, true);
+    assert.strictEqual(upserted[1].marksObtained, 0);
+    assert.strictEqual(auditLogs.length, 1);
+    assert.strictEqual(auditLogs[0].action, 'EXAM_MARKS_CSV_UPLOADED');
+  });
 });

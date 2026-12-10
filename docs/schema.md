@@ -22,7 +22,7 @@
 | `EnrollmentStatus` | `ACTIVE` `DROPPED` `COMPLETED` `TRANSFERRED` |
 | `AttendanceStatus` | `PRESENT` `ABSENT` `LATE` `EXCUSED` |
 | `FeeStatus` | `PENDING` `PAID` `OVERDUE` `WAIVED` |
-| `AuditAction` | `CREATE` `UPDATE` `DELETE` `LOGIN` `LOGOUT` `PASSWORD_CHANGE` `EXPORT` `SECURITY` `NO_DUES_CERTIFICATE_GENERATED` |
+| `AuditAction` | `CREATE` `UPDATE` `DELETE` `LOGIN` `LOGOUT` `PASSWORD_CHANGE` `EXPORT` `PAYMENT` `ISSUE` `SECURITY` `NO_DUES_CERTIFICATE_GENERATED` `EXAM_MARKS_CSV_UPLOADED` |
 | `LeadStatus` | `NEW` `CONTACTED` `DEMO_SCHEDULED` `COUNSELED` `ADMISSION_PENDING` `CONVERTED` `LOST` |
 | `InstallmentStatus` | `PENDING` `PARTIALLY_PAID` `PAID` `OVERDUE` `WAIVED` |
 | `PaymentMethod` | `CASH` `UPI` `BANK_TRANSFER` `CHEQUE` `CARD` `ONLINE` `SWAP_MACHINE` `OTHER` |
@@ -33,7 +33,7 @@
 | `FeeSplitHead` | `TUITION` `HOSTEL` `MESS` `OTHER` |
 | `PaymentType` | `LUMP_SUM` `INSTALLMENT` |
 | `DayOfWeek` | `MONDAY` `TUESDAY` `WEDNESDAY` `THURSDAY` `FRIDAY` `SATURDAY` `SUNDAY` |
-| `ExamStatus` | `SCHEDULED` `MARKING` `PUBLISHED` |
+| `ExamStatus` | `SCHEDULED` `DONE` `MARKING` `PUBLISHED` |
 | `NotificationRecipientType` | `STUDENT` `GUARDIAN` `STAFF` |
 | `NotificationChannel` | `IN_APP` `WHATSAPP` `SMS` `EMAIL` |
 | `NotificationStatus` | `QUEUED` `SENT` `DELIVERED` `FAILED` |
@@ -824,6 +824,7 @@ Each view has a **UNIQUE index** required for `REFRESH MATERIALIZED VIEW CONCURR
 | `prisma/migrations/20261210123000_sprint_a_hostel_fines_carryover_permanent_logs/` | Added `student_hostel_stays` and `student_fines_complaints` tables (with FORCE RLS, `tenant_isolation` policies, and `nkc_app` grants), `fee_installments.session_id`, `audit_logs.student_id` + index `(branch_id, student_id, created_at)`, `WAIVED` / `FINE` / `NO_DUES_CERTIFICATE_GENERATED` enum values, and permanent retention `BEFORE DELETE` DB triggers on `leads` and `audit_logs` |
 | `prisma/migrations/20261210150000_sprint_b_split_fees_bank_accounts_tuition_rebate_receipts/` | Added `branches.receipt_display_name`, `students.tuition_discount_percent/amount`, `fee_structures.admission_*_amount`, `fee_installments.{other_component,is_admission_fee}`, `receipt_sequences`, `bank_accounts`, `bank_account_transactions`, `fee_payment_splits`, expanded `receipts` & `payment_transactions` metadata, `bank_account_id` + `bank_deducted_amount` on `maintenance_expenses`/`payroll_records`, seeded 3 reference accounts + `bank_accounts` permissions, FORCE RLS + `nkc_app` grants |
 | `prisma/migrations/20261210170000_sprint_c_inventory_purchases_admission_kits_overrides/` | Added `AdmissionKitCategory` & `InventorySettlementStatus` enums, `students.admitted_by_id`, `inventory_items` supplier/invoice/cost fields, `inventory_purchases` & hierarchical `admission_kit_items` tables (with FORCE RLS, `tenant_isolation` policies, and `nkc_app` grants), and extended `inventory_issuances` for kit linking, size/color variants, repeat tracking, issuer/admitted-by provenance, and `SUPER_ADMIN` price overrides |
+| `prisma/migrations/20261210190000_sprint_d_exam_done_status/` | Added `ExamStatus.DONE` for past-date scheduled exam auto-transition and `AuditAction.EXAM_MARKS_CSV_UPLOADED` for bulk CSV exam marks commit audit entries |
 | `prisma/migrations/materialized_views.sql` | **Manual SQL** — not a Prisma migration; must be run separately |
 
 ---
