@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-10
+> Last verified against codebase: 2026-12-13
 > Update this file when: any Prisma migration runs, a column is added/changed/removed, or a new enum value is introduced.
 
 # NKC IMS — Database Schema Reference
@@ -22,7 +22,7 @@
 | `EnrollmentStatus` | `ACTIVE` `DROPPED` `COMPLETED` `TRANSFERRED` |
 | `AttendanceStatus` | `PRESENT` `ABSENT` `LATE` `EXCUSED` |
 | `FeeStatus` | `PENDING` `PAID` `OVERDUE` `WAIVED` |
-| `AuditAction` | `CREATE` `UPDATE` `DELETE` `LOGIN` `LOGOUT` `PASSWORD_CHANGE` `EXPORT` `PAYMENT` `ISSUE` `SECURITY` `NO_DUES_CERTIFICATE_GENERATED` `EXAM_MARKS_CSV_UPLOADED` |
+| `AuditAction` | `CREATE` `UPDATE` `DELETE` `LOGIN` `LOGOUT` `PASSWORD_CHANGE` `EXPORT` `PAYMENT` `ISSUE` `SECURITY` `NO_DUES_CERTIFICATE_GENERATED` `EXAM_MARKS_CSV_UPLOADED` `WHATSAPP_DISPATCH` |
 | `LeadStatus` | `NEW` `CONTACTED` `DEMO_SCHEDULED` `COUNSELED` `ADMISSION_PENDING` `CONVERTED` `LOST` |
 | `InstallmentStatus` | `PENDING` `PARTIALLY_PAID` `PAID` `OVERDUE` `WAIVED` |
 | `PaymentMethod` | `CASH` `UPI` `BANK_TRANSFER` `CHEQUE` `CARD` `ONLINE` `SWAP_MACHINE` `OTHER` |
@@ -58,6 +58,10 @@
 | `RoomType` | `CLASSROOM` `SCIENCE_LAB` `COMPUTER_LAB` `SEMINAR_HALL` `AUDITORIUM` `LIBRARY` `OFFICE` `OTHER` |
 | `AdmissionKitCategory` | `BAG` `MODULE` `APPAREL` `ACCESSORY` `OTHER` |
 | `InventorySettlementStatus` | `FREE_ADMISSION_KIT` `CHARGED_TO_FEE_LEDGER` `PAID_ON_ISSUE` `SUPER_ADMIN_SETTLED` |
+| `WhatsappCategory` | `ABSENT` `EXAM_RESULT` `FINE` `COMPLAIN` `FEE_DEFAULTER` `PREVIOUS_FEE_DEFAULTER` |
+| `WhatsappTemplateStatus` | `DRAFT` `PENDING` `APPROVED` `REJECTED` |
+| `WhatsappDeliveryStatus` | `QUEUED` `SENT` `DELIVERED` `READ` `FAILED` |
+| `WhatsappProviderMode` | `MOCK` `CLOUD_API` |
 
 ---
 
@@ -792,6 +796,46 @@
 | `body_template` | Text | Mustache-style `{{variable}}` |
 - **Unique:** `(branch_id, code, channel)`
 
+### `whatsapp_templates` (`@@map("whatsapp_templates")`, RLS enabled)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK → `branches` | Multi-tenant branch owner |
+| `category` | WhatsappCategory | `ABSENT`, `EXAM_RESULT`, `FINE`, `COMPLAIN`, `FEE_DEFAULTER`, `PREVIOUS_FEE_DEFAULTER` |
+| `title` | VarChar(150) | Human-readable label |
+| `body` | Text | Mustache-style named template body (max 1024 chars) |
+| `meta_template_name` | VarChar(120) | Versioned Meta template identifier (e.g., `nkc_absent_v1`) |
+| `meta_language` | VarChar(20) | Default `'en'` |
+| `variable_order` | JsonB | Default `[]` — compiled positional parameter order for Meta `{{1}}..{{N}}` |
+| `meta_status` | WhatsappTemplateStatus | Default `DRAFT` (`APPROVED` in `MOCK`, `PENDING`/`REJECTED`/`APPROVED` in `CLOUD_API`) |
+| `meta_rejection_note` | Text? | Optional Meta review rejection message |
+| `version` | Int | Default `1`, increments on every template update/reset |
+| `is_active` | Boolean | Default `true` |
+| `updated_by_id` | UUID? FK → `users` | Last editor (`onDelete: SetNull`) |
+| `created_at`, `updated_at` | Timestamptz | |
+- **Unique:** `(branch_id, category)`
+
+### `whatsapp_logs` (`@@map("whatsapp_logs")`, RLS enabled)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK → `branches` | Multi-tenant branch owner |
+| `batch_job_id` | UUID? | Groups bulk dispatch batch runs |
+| `student_id` | UUID? FK → `students` | Target student (`onDelete: SetNull`) |
+| `category` | WhatsappCategory | |
+| `recipient_phone` | VarChar(30) | Normalized `91XXXXXXXXXX` Indian mobile number |
+| `recipient_name` | VarChar(150)? | Parent/guardian display name |
+| `template_name` | VarChar(120) | Meta template version used |
+| `rendered_message` | Text | Final rendered WhatsApp alert text |
+| `provider_mode` | WhatsappProviderMode | `MOCK` or `CLOUD_API` |
+| `meta_message_id` | VarChar(150)? | UNIQUE (`mock_<jobId>` or Meta WAMID) |
+| `status` | WhatsappDeliveryStatus | Default `QUEUED` (`QUEUED`, `SENT`, `DELIVERED`, `READ`, `FAILED`) |
+| `error_message` | Text? | Failure reason if rejected or timed out |
+| `sent_by_id` | UUID? FK → `users` | Dispatching user (`onDelete: SetNull`) |
+| `sent_at`, `delivered_at`, `read_at` | Timestamptz? | Updated by worker / Meta `SECURITY DEFINER` webhook helper `update_whatsapp_log_status_by_meta_id` |
+| `created_at` | Timestamptz | |
+- **Indexes:** `(branch_id, category, created_at DESC)`, `(branch_id, student_id)`, `(branch_id, status, created_at DESC)`, `(branch_id, batch_job_id)`
+
 ---
 
 ## Materialized Views
@@ -825,6 +869,7 @@ Each view has a **UNIQUE index** required for `REFRESH MATERIALIZED VIEW CONCURR
 | `prisma/migrations/20261210150000_sprint_b_split_fees_bank_accounts_tuition_rebate_receipts/` | Added `branches.receipt_display_name`, `students.tuition_discount_percent/amount`, `fee_structures.admission_*_amount`, `fee_installments.{other_component,is_admission_fee}`, `receipt_sequences`, `bank_accounts`, `bank_account_transactions`, `fee_payment_splits`, expanded `receipts` & `payment_transactions` metadata, `bank_account_id` + `bank_deducted_amount` on `maintenance_expenses`/`payroll_records`, seeded 3 reference accounts + `bank_accounts` permissions, FORCE RLS + `nkc_app` grants |
 | `prisma/migrations/20261210170000_sprint_c_inventory_purchases_admission_kits_overrides/` | Added `AdmissionKitCategory` & `InventorySettlementStatus` enums, `students.admitted_by_id`, `inventory_items` supplier/invoice/cost fields, `inventory_purchases` & hierarchical `admission_kit_items` tables (with FORCE RLS, `tenant_isolation` policies, and `nkc_app` grants), and extended `inventory_issuances` for kit linking, size/color variants, repeat tracking, issuer/admitted-by provenance, and `SUPER_ADMIN` price overrides |
 | `prisma/migrations/20261210190000_sprint_d_exam_done_status/` | Added `ExamStatus.DONE` for past-date scheduled exam auto-transition and `AuditAction.EXAM_MARKS_CSV_UPLOADED` for bulk CSV exam marks commit audit entries |
+| `prisma/migrations/20261213201500_add_whatsapp_templates_and_logs/` | Added `WhatsappCategory`, `WhatsappTemplateStatus`, `WhatsappDeliveryStatus`, `WhatsappProviderMode`, `AuditAction.WHATSAPP_DISPATCH`, `whatsapp_templates` & `whatsapp_logs` tables (FORCE RLS + `tenant_isolation` + `nkc_app` grants), `SECURITY DEFINER` function `update_whatsapp_log_status_by_meta_id(...)`, and seeded `'whatsapp'` role permissions |
 | `prisma/migrations/materialized_views.sql` | **Manual SQL** — not a Prisma migration; must be run separately |
 
 ---

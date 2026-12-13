@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-08
+> Last verified against codebase: 2026-12-13
 > Update this file when: new environment variables are added, the local setup changes, or a new manual step is required.
 
 # NKC IMS — Operations Runbook
@@ -84,6 +84,12 @@ After startup:
 | `SMTP_PORT` | No | `587` | Legacy SMTP port (optional) |
 | `SMTP_USER` | No | — | Legacy SMTP username (optional) |
 | `SMTP_PASS` | No | — | Legacy SMTP password (optional) |
+| `WHATSAPP_PROVIDER` | No | `MOCK` | `MOCK` (synthetic `mock_` logs) or `CLOUD_API` (live Meta WhatsApp Cloud API Graph v21.0) |
+| `WHATSAPP_ACCESS_TOKEN` | When `CLOUD_API` | — | Meta System User permanent WhatsApp access token |
+| `WHATSAPP_PHONE_NUMBER_ID` | When `CLOUD_API` | — | Meta WhatsApp Business Phone Number ID |
+| `WHATSAPP_WABA_ID` | When `CLOUD_API` | — | Meta WhatsApp Business Account ID (used for `UTILITY` template submission) |
+| `WHATSAPP_APP_SECRET` | When `CLOUD_API` | — | Meta App Secret for `X-Hub-Signature-256` HMAC-SHA256 webhook verification |
+| `WHATSAPP_VERIFY_TOKEN` | When `CLOUD_API` | — | Shared webhook challenge verification token (`GET /api/v1/whatsapp/webhook`) |
 
 ### Frontend — `apps/frontend/.env.local`
 

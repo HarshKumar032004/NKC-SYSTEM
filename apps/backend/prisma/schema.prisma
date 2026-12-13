@@ -73,6 +73,7 @@ enum AuditAction {
   SECURITY
   NO_DUES_CERTIFICATE_GENERATED
   EXAM_MARKS_CSV_UPLOADED
+  WHATSAPP_DISPATCH
 }
 
 enum LeadStatus {
@@ -363,6 +364,35 @@ enum InventorySettlementStatus {
   SUPER_ADMIN_SETTLED
 }
 
+enum WhatsappCategory {
+  ABSENT
+  EXAM_RESULT
+  FINE
+  COMPLAIN
+  FEE_DEFAULTER
+  PREVIOUS_FEE_DEFAULTER
+}
+
+enum WhatsappTemplateStatus {
+  DRAFT
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum WhatsappDeliveryStatus {
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+
+enum WhatsappProviderMode {
+  MOCK
+  CLOUD_API
+}
+
 // Top-level multi-tenant isolation unit. Every domain entity links back here.
 
 model Branch {
@@ -420,6 +450,8 @@ model Branch {
   branchReceipts          Receipt[]                @relation("ReceiptBranch")
   inventoryPurchases      InventoryPurchase[]
   admissionKitItems       AdmissionKitItem[]
+  whatsappTemplates       WhatsappTemplate[]
+  whatsappLogs            WhatsappLog[]
 
   @@map("branches")
 }
@@ -538,6 +570,8 @@ model User {
   admittedStudents           Student[]                @relation("StudentAdmittedBy")
   recordedInventoryPurchases InventoryPurchase[]      @relation("InventoryPurchaseRecorder")
   admissionTakenIssuances     InventoryIssuance[]      @relation("InventoryAdmissionTakenBy")
+  updatedWhatsappTemplates   WhatsappTemplate[]       @relation("WhatsappTemplateUpdatedBy")
+  sentWhatsappLogs           WhatsappLog[]            @relation("WhatsappLogSentBy")
 
   @@index([branchId, createdAt])
   @@index([branchId, isActive])
@@ -599,6 +633,7 @@ model Student {
   hostelStays         StudentHostelStay[]
   finesComplaints     StudentFineComplaint[]
   auditLogs           AuditLog[]
+  whatsappLogs        WhatsappLog[]
 
   @@index([branchId, createdAt])
   @@index([branchId, status])
@@ -1769,4 +1804,62 @@ model FeePaymentSplit {
   @@index([transactionId])
   @@index([bankAccountId])
   @@map("fee_payment_splits")
+}
+
+// ─── WhatsApp Alerts & Cloud API Messaging ────────────────────────────────────
+
+model WhatsappTemplate {
+  id                String                 @id @default(uuid()) @db.Uuid
+  branchId          String                 @map("branch_id") @db.Uuid
+  category          WhatsappCategory
+  title             String                 @db.VarChar(150)
+  body              String                 @db.Text
+  metaTemplateName  String                 @map("meta_template_name") @db.VarChar(120)
+  metaLanguage      String                 @default("en") @map("meta_language") @db.VarChar(20)
+  variableOrder     Json                   @default("[]") @map("variable_order")
+  metaStatus        WhatsappTemplateStatus @default(DRAFT) @map("meta_status")
+  metaRejectionNote String?                @map("meta_rejection_note") @db.Text
+  version           Int                    @default(1)
+  isActive          Boolean                @default(true) @map("is_active")
+  updatedById       String?                @map("updated_by_id") @db.Uuid
+  createdAt         DateTime               @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime               @updatedAt @map("updated_at") @db.Timestamptz
+
+  branch    Branch @relation(fields: [branchId], references: [id])
+  updatedBy User?  @relation("WhatsappTemplateUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@unique([branchId, category])
+  @@index([branchId])
+  @@map("whatsapp_templates")
+}
+
+model WhatsappLog {
+  id              String                 @id @default(uuid()) @db.Uuid
+  branchId        String                 @map("branch_id") @db.Uuid
+  batchJobId      String?                @map("batch_job_id") @db.Uuid
+  studentId       String?                @map("student_id") @db.Uuid
+  category        WhatsappCategory
+  recipientPhone  String                 @map("recipient_phone") @db.VarChar(30)
+  recipientName   String?                @map("recipient_name") @db.VarChar(150)
+  templateName    String                 @map("template_name") @db.VarChar(120)
+  renderedMessage String                 @map("rendered_message") @db.Text
+  providerMode    WhatsappProviderMode   @default(MOCK) @map("provider_mode")
+  metaMessageId   String?                @unique @map("meta_message_id") @db.VarChar(150)
+  status          WhatsappDeliveryStatus @default(QUEUED)
+  errorMessage    String?                @map("error_message") @db.Text
+  sentById        String?                @map("sent_by_id") @db.Uuid
+  sentAt          DateTime?              @map("sent_at") @db.Timestamptz
+  deliveredAt     DateTime?              @map("delivered_at") @db.Timestamptz
+  readAt          DateTime?              @map("read_at") @db.Timestamptz
+  createdAt       DateTime               @default(now()) @map("created_at") @db.Timestamptz
+
+  branch  Branch   @relation(fields: [branchId], references: [id])
+  student Student? @relation(fields: [studentId], references: [id], onDelete: SetNull)
+  sentBy  User?    @relation("WhatsappLogSentBy", fields: [sentById], references: [id], onDelete: SetNull)
+
+  @@index([branchId, category, createdAt(sort: Desc)])
+  @@index([branchId, studentId])
+  @@index([branchId, status, createdAt(sort: Desc)])
+  @@index([branchId, batchJobId])
+  @@map("whatsapp_logs")
 }

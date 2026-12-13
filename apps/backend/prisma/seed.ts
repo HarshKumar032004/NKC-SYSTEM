@@ -56,6 +56,7 @@ const RESOURCES = [
   'settings',
   'reports',
   'audit_logs',
+  'whatsapp',
 ] as const;
 
 const ACTIONS = ['create', 'read', 'update', 'delete', 'export', 'manage'] as const;
@@ -99,6 +100,8 @@ const TEACHER_PERMISSIONS: PermissionKey[] = [
   'notices:create',
   'notices:read',
   'notifications:read',
+  'whatsapp:create',
+  'whatsapp:read',
 ];
 
 // ─── Role definitions: which resource.action each role may use ────────────────
@@ -136,6 +139,7 @@ const ROLE_PERMISSIONS: Record<string, PermissionKey[]> = {
     ...expandCrudManage('stock'),
     ...expandCrudManage('expenses'),
     ...expandCrudManage('settings'),
+    ...expandCrudManage('whatsapp', true),
     'reports:read',
     'reports:export',
     'audit_logs:read',
@@ -170,6 +174,8 @@ const ROLE_PERMISSIONS: Record<string, PermissionKey[]> = {
     'fees:read',
     'notices:read',
     'notifications:read',
+    'whatsapp:create',
+    'whatsapp:read',
   ],
 
   ACCOUNTANT: [
@@ -202,6 +208,8 @@ const ROLE_PERMISSIONS: Record<string, PermissionKey[]> = {
     'reports:export',
     'notices:read',
     'notifications:read',
+    'whatsapp:create',
+    'whatsapp:read',
   ],
 
   RECEPTIONIST: [
@@ -228,6 +236,8 @@ const ROLE_PERMISSIONS: Record<string, PermissionKey[]> = {
     'fees:update',
     'notices:read',
     'notifications:read',
+    'whatsapp:create',
+    'whatsapp:read',
   ],
 
   STAFF: [
@@ -255,6 +265,8 @@ const ROLE_PERMISSIONS: Record<string, PermissionKey[]> = {
     'reports:read',
     'notices:read',
     'notifications:read',
+    'whatsapp:create',
+    'whatsapp:read',
   ],
 
   STUDENT: [

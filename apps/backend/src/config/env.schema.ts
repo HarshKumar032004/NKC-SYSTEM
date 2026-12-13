@@ -107,6 +107,13 @@ export const envValidationSchema = Joi.object({
   SMTP_PORT: Joi.number().default(587).optional(),
   SMTP_USER: Joi.string().allow('').optional(),
   SMTP_PASS: Joi.string().allow('').optional(),
+  // WhatsApp Messaging (MOCK | CLOUD_API)
+  WHATSAPP_PROVIDER: Joi.string().valid('MOCK', 'CLOUD_API').default('MOCK'),
+  WHATSAPP_ACCESS_TOKEN: Joi.string().allow('').optional(),
+  WHATSAPP_PHONE_NUMBER_ID: Joi.string().allow('').optional(),
+  WHATSAPP_WABA_ID: Joi.string().allow('').optional(),
+  WHATSAPP_APP_SECRET: Joi.string().allow('').optional(),
+  WHATSAPP_VERIFY_TOKEN: Joi.string().allow('').optional(),
 });
 
 export interface EnvVars {
@@ -142,4 +149,10 @@ export interface EnvVars {
   SMTP_PORT?: number;
   SMTP_USER?: string;
   SMTP_PASS?: string;
+  WHATSAPP_PROVIDER: 'MOCK' | 'CLOUD_API';
+  WHATSAPP_ACCESS_TOKEN?: string;
+  WHATSAPP_PHONE_NUMBER_ID?: string;
+  WHATSAPP_WABA_ID?: string;
+  WHATSAPP_APP_SECRET?: string;
+  WHATSAPP_VERIFY_TOKEN?: string;
 }
