@@ -10,6 +10,7 @@ import {
   IdCard,
   Layers,
   LayoutDashboard,
+  MessageSquare,
   Package,
   Settings,
   TrendingUp,
@@ -41,6 +42,7 @@ const SIDEBAR_ICON_MAP = new Map<SidebarIconKey, LucideIcon>([
   ['employees', IdCard],
   ['hr', UserCheck],
   ['maintenance', Wrench],
+  ['whatsapp', MessageSquare],
   ['settings', Settings],
 ]);
 

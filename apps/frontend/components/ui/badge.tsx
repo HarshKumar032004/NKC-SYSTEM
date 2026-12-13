@@ -102,6 +102,13 @@ const STATUS_BADGE_MAP = new Map<string, { label: string; variant: BadgeProps["v
   ["ARCHIVED",          { label: "Archived",      variant: "inactive" }],
   ["APPROVED",          { label: "Approved",      variant: "success"  }],
   ["REJECTED",          { label: "Rejected",      variant: "error"    }],
+  // WhatsApp delivery & template statuses
+  ["DRAFT",             { label: "Draft",         variant: "inactive" }],
+  ["QUEUED",            { label: "Queued",        variant: "pending"  }],
+  ["SENT",              { label: "Sent",          variant: "info"     }],
+  ["DELIVERED",         { label: "Delivered",     variant: "success"  }],
+  ["READ",              { label: "Read",          variant: "primary"  }],
+  ["FAILED",            { label: "Failed",        variant: "error"    }],
 ])
 
 export function StatusBadge({ status }: { status: string }) {

@@ -97,6 +97,7 @@ const PAGE_SEG_MAP = new Map<string, string>([
   ['inventory', 'Inventory'],
   ['id-cards', 'ID Cards'],
   ['maintenance', 'Maintenance'],
+  ['whatsapp', 'WhatsApp Alerts'],
   ['settings', 'Settings'],
   ['notifications', 'Notifications'],
   ['branches', 'Branches'],

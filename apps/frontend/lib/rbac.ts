@@ -55,6 +55,7 @@ export type SidebarIconKey =
   | 'employees'
   | 'hr'
   | 'maintenance'
+  | 'whatsapp'
   | 'settings';
 
 export interface SidebarModuleSpec {
@@ -107,6 +108,7 @@ export const SIDEBAR_MODULE_SPECS: readonly SidebarModuleSpec[] = [
     iconKey: 'id-cards',
     parentId: 'inventory',
   },
+  { id: 'whatsapp', name: 'WhatsApp Alerts', group: 'Operations', href: '/whatsapp', iconKey: 'whatsapp' },
   { id: 'branches', name: 'Branches', group: 'Operations', href: '/branches', iconKey: 'branches' },
 
   // Human Resources
@@ -160,6 +162,7 @@ const ROUTE_RULES: readonly RouteRule[] = [
   { pattern: '/operations/inventory', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.ACCOUNTANT, ROLES.STAFF]) },
   { pattern: '/operations/id-cards', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.COUNSELOR, ROLES.RECEPTIONIST, ROLES.STAFF]) },
   { pattern: '/operations', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.ACCOUNTANT, ROLES.STAFF]) },
+  { pattern: '/whatsapp', allowedRoles: ALL_STAFF },
 ];
 
 export function isStudentRole(role?: string | null): boolean {

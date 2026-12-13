@@ -5,12 +5,9 @@ import Link from 'next/link';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
-  ArrowUpRight,
   CalendarRange,
-  Check,
   CheckCircle2,
   Clock,
-  Copy,
   Eye,
   IndianRupee,
   Landmark,
@@ -29,6 +26,10 @@ import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
 import { useBatches } from '@/lib/hooks/use-batches';
 import { AssignFeePlanDialog } from './components/assign-fee-plan-dialog';
 import { BankAccountsTab } from './components/bank-accounts-tab';
+import {
+  FeeDefaultersTab,
+  type FeeDefaulterStudent,
+} from './components/fee-defaulters-tab';
 import { FeeStructureModal } from './components/fee-structure-modal';
 import {
   UnifiedCollectFeeDialog,
@@ -83,6 +84,14 @@ interface FeeLedgerStudent {
   lastName: string;
   enrollmentNumber?: string | null;
   phone?: string | null;
+  emergencyContactPhone?: string | null;
+  guardians?: Array<{
+    id?: string;
+    name?: string | null;
+    relationship?: string | null;
+    phone?: string | null;
+    isPrimary?: boolean | null;
+  }>;
   isHosteler?: boolean;
   discountPercent?: number | string | null;
   tuitionDiscountPercent?: number;
@@ -271,7 +280,7 @@ export default function FeesGlobalLedgerPage() {
   };
 
   const handleCopyReminder = async (
-    student: FeeLedgerStudent,
+    student: FeeDefaulterStudent,
     overdueAmount: number,
     earliestDueDate: Date | null,
   ) => {
@@ -747,175 +756,12 @@ export default function FeesGlobalLedgerPage() {
 
             {/* Tab 2: Defaulters */}
             <TabsContent value="defaulters">
-              <Card className="overflow-hidden border-rose-500/25">
-                <CardHeader className="border-b border-border bg-rose-500/5">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <CardTitle className="flex items-center gap-2 text-base text-rose-700 dark:text-rose-300">
-                        <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-                        Overdue Defaulters Queue
-                      </CardTitle>
-                      <CardDescription>
-                        Copy templated parent reminders or open the ledger to collect pending dues.
-                      </CardDescription>
-                    </div>
-                    <Badge variant="error" className="numeric">
-                      {defaulters.length} overdue {defaulters.length === 1 ? 'account' : 'accounts'}
-                    </Badge>
-                  </div>
-                </CardHeader>
-                <CardContent className="p-0">
-                  {defaulters.length === 0 ? (
-                    <EmptyState
-                      type="fees"
-                      title="Zero overdue accounts"
-                      description="All billed student installments for this branch are up to date."
-                    />
-                  ) : (
-                    <Table aria-label="Overdue student accounts">
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Student</TableHead>
-                          <TableHead>Contact Phone</TableHead>
-                          <TableHead>Earliest Due</TableHead>
-                          <TableHead className="text-right">Overdue Balance</TableHead>
-                          <TableHead className="text-right">Actions</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {defaulters.map((student) => {
-                          const summary = summarizeStudentFees(student);
-                          const isCopied = copiedStudentId === student.id;
-                          const initials = `${student.firstName.charAt(0)}${student.lastName.charAt(0)}`.toUpperCase();
-                          const prevDueAmount = student.previousSessionDueAmount ?? 0;
-                          const overdueAmount =
-                            student.overdueAmount ?? summary.overdueAmount ?? 0;
-                          const totalDueForDefaulter =
-                            student.totalCombinedDueAmount ??
-                            Math.max(overdueAmount, summary.balance, prevDueAmount);
-                          const overdueCount =
-                            student.overdueCount ?? summary.overdueCount ?? 0;
-                          const earliestOverdue = student.earliestOverdueDate
-                            ? new Date(student.earliestOverdueDate)
-                            : summary.earliestOverdueDate;
-
-                          return (
-                            <TableRow key={student.id}>
-                              <TableCell>
-                                <div className="flex items-center gap-3">
-                                  <Avatar className="h-8 w-8 rounded-lg border border-rose-500/25">
-                                    <AvatarFallback className="rounded-lg bg-rose-500/10 text-xs font-semibold text-rose-700 dark:text-rose-300">
-                                      {initials}
-                                    </AvatarFallback>
-                                  </Avatar>
-                                  <div>
-                                    <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
-                                      <span>
-                                        {student.firstName} {student.lastName}
-                                      </span>
-                                      {student.session?.name && (
-                                        <Badge variant="outline" className="numeric px-1.5 py-0 text-[10px]">
-                                          {student.session.name}
-                                        </Badge>
-                                      )}
-                                    </div>
-                                    <div className="numeric text-xs text-muted-foreground">
-                                      {overdueCount > 0
-                                        ? `${overdueCount} overdue ${overdueCount === 1 ? 'installment' : 'installments'}`
-                                        : 'Prior session pending balance'}
-                                    </div>
-                                    {student.hasPreviousSessionDues && prevDueAmount > 0 && (
-                                      <div className="mt-1 flex flex-wrap gap-1">
-                                        {(student.previousSessionDueBreakdown?.length
-                                          ? student.previousSessionDueBreakdown
-                                          : [
-                                              {
-                                                sessionId: null,
-                                                sessionName: 'Prior Session',
-                                                pendingAmount: prevDueAmount,
-                                                overdueCount: 0,
-                                              },
-                                            ]
-                                        ).map((item) => (
-                                          <Badge
-                                            key={`${student.id}-${item.sessionName}`}
-                                            variant="warning"
-                                            className="numeric border-rose-500/35 bg-rose-500/10 px-1.5 py-0 text-[10px] text-rose-700 dark:text-rose-300"
-                                          >
-                                            Prev. Session Due ({item.sessionName}):{' '}
-                                            {formatCurrencyFromPaise(item.pendingAmount)}
-                                          </Badge>
-                                        ))}
-                                      </div>
-                                    )}
-                                  </div>
-                                </div>
-                              </TableCell>
-                              <TableCell className="numeric text-sm text-muted-foreground">
-                                {student.phone || 'N/A'}
-                              </TableCell>
-                              <TableCell className="numeric text-xs text-muted-foreground">
-                                {earliestOverdue
-                                  ? earliestOverdue.toLocaleDateString('en-IN', {
-                                      day: 'numeric',
-                                      month: 'short',
-                                      year: 'numeric',
-                                    })
-                                  : 'N/A'}
-                              </TableCell>
-                              <TableCell className="numeric text-right font-bold text-rose-700 dark:text-rose-400">
-                                <div>{formatCurrencyFromPaise(totalDueForDefaulter)}</div>
-                                {prevDueAmount > 0 && overdueAmount > 0 && totalDueForDefaulter > prevDueAmount && (
-                                  <div className="text-[11px] font-normal text-muted-foreground">
-                                    Overdue: {formatCurrencyFromPaise(overdueAmount)}
-                                  </div>
-                                )}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                <div className="flex flex-wrap items-center justify-end gap-2">
-                                  <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={() =>
-                                      handleCopyReminder(
-                                        student,
-                                        totalDueForDefaulter,
-                                        earliestOverdue,
-                                      )
-                                    }
-                                  >
-                                    {isCopied ? (
-                                      <>
-                                        <Check
-                                          className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
-                                          aria-hidden="true"
-                                        />
-                                        Copied
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                                        Copy Reminder
-                                      </>
-                                    )}
-                                  </Button>
-                                  <Button size="sm" asChild>
-                                    <Link href={`/fees/${student.id}`}>
-                                      Collect Payment
-                                      <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-                                    </Link>
-                                  </Button>
-                                </div>
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
-                  )}
-                </CardContent>
-              </Card>
+              <FeeDefaultersTab
+                defaulters={defaulters}
+                sessionFilter={sessionFilter}
+                copiedStudentId={copiedStudentId}
+                onCopyReminder={handleCopyReminder}
+              />
             </TabsContent>
 
             {/* Tab 3: Bank Accounts */}
