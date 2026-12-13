@@ -93,6 +93,8 @@ const SKIP_PATHS = [
   '/auth/csrf',
   '/health',
   '/students/check-aadhar',
+  '/whatsapp/webhook',
+  '/whatsapp/preview',
 ];
 
 // Routes whose services already emit explicit transactional audit_logs rows
@@ -114,6 +116,7 @@ const HANDLED_EXPLICITLY: Array<{ method: string; regex: RegExp }> = [
   { method: 'POST', regex: /^\/operations\/inventory\/issue-kit\/?$/i },
   { method: 'POST', regex: /^\/exams\/[^/]+\/marks\/upload-csv\/?$/i },
   { method: 'POST', regex: /^\/admissions\/leads\/[^/]+\/convert\/?$/i },
+  { method: 'POST', regex: /^\/whatsapp\/dispatch\/?$/i },
   { method: 'POST', regex: /^\/auth\/mfa\/disable\/?$/i },
 ];
 
@@ -399,6 +402,18 @@ export function classifyHttpAuditEvent(
         : upperMethod === 'DELETE'
           ? `Archived ${entity.toLowerCase()}`
           : `Updated ${entity.toLowerCase()} "${label}"`;
+  } else if (path.startsWith('/whatsapp')) {
+    module = 'WHATSAPP';
+    if (path.includes('/templates')) {
+      entity = 'WhatsappTemplate';
+      summary = path.includes('/reset')
+        ? `Reset WhatsApp template "${body?.category || response?.category || 'default'}" to default`
+        : `Updated WhatsApp template "${response?.title || body?.title || 'template'}"`;
+    } else if (path.includes('/retry')) {
+      entity = 'WhatsappLog';
+      action = AuditAction.WHATSAPP_DISPATCH;
+      summary = 'Re-queued failed WhatsApp alert message for retry';
+    }
   } else if (path.startsWith('/reports/export')) {
     module = 'OPERATIONS';
     entity = 'Report';

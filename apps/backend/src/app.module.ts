@@ -33,6 +33,7 @@ import { AuditModule } from './modules/audit/audit.module';
 import { EmployeesModule } from './modules/employees/employees.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { BankAccountsModule } from './modules/bank-accounts/bank-accounts.module';
+import { WhatsappModule } from './modules/whatsapp/whatsapp.module';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 
 @Module({
@@ -130,6 +131,7 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
     EmployeesModule,
     SettingsModule,
     BankAccountsModule,
+    WhatsappModule,
     EventEmitterModule.forRoot(),
   ],
   providers: [

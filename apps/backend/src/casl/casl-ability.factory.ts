@@ -66,6 +66,8 @@ type AppSubjects =
   InstituteSettings: Prisma.InstituteSettingsDelegate;
   StudentHostelStay: Prisma.StudentHostelStayDelegate;
   StudentFineComplaint: Prisma.StudentFineComplaintDelegate;
+  WhatsappTemplate: Prisma.WhatsappTemplateDelegate;
+  WhatsappLog: Prisma.WhatsappLogDelegate;
   AuditLog: Prisma.AuditLogDelegate;
 }>;
 
@@ -143,6 +145,7 @@ export class CaslAbilityFactory {
             'settings': 'InstituteSettings',
             'reports': 'Report',
             'audit_logs': 'AuditLog',
+            'whatsapp': ['WhatsappTemplate', 'WhatsappLog'],
           };
           
           const mappedResource = resourceMap[resourceString] || resourceString;

@@ -18,8 +18,11 @@ import { BankAccountsService } from '../../modules/bank-accounts/bank-accounts.s
 import { MaintenanceService } from '../../modules/maintenance/maintenance.service';
 import { ExamsService } from '../../modules/exams/exams.service';
 import { ReportsService } from '../../modules/reports/reports.service';
+import { WhatsappService } from '../../modules/whatsapp/whatsapp.service';
+import { WhatsappProcessor } from '../../modules/whatsapp/whatsapp.processor';
 import { ExpenseCategory, ExpensePaymentStatus, ExamStatus } from '@prisma/client';
 import * as argon2 from 'argon2';
+import * as crypto from 'crypto';
 
 // Authenticate directly as the non-superuser, unprivileged runtime role nkc_app
 const APP_DATABASE_URL =
@@ -2774,6 +2777,200 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
         if (bIds.length > 0) await tx.batch.deleteMany({ where: { id: { in: bIds } } });
         const sIds = [sessAId, sessBId].filter(Boolean) as string[];
         if (sIds.length > 0) await tx.academicSession.deleteMany({ where: { id: { in: sIds } } });
+      });
+    }
+  });
+
+  it('ADV-36 & ADV-37: Enforces strict RLS on whatsapp_templates/logs AND updates delivery status safely via SECURITY DEFINER webhook helper under nkc_app', async () => {
+    const suffix = Date.now().toString(36).slice(-5);
+    const appSecret = 'adv37_meta_secret';
+    let studentMainId: string | undefined;
+    let studentNoPhoneId: string | undefined;
+    let batchMainId: string | undefined;
+    const createdLogIds: string[] = [];
+
+    const mockConfig: any = {
+      get: (key: string) => {
+        if (key === 'WHATSAPP_PROVIDER') return 'MOCK';
+        if (key === 'WHATSAPP_APP_SECRET') return appSecret;
+        if (key === 'WHATSAPP_VERIFY_TOKEN') return 'adv37_verify';
+        return undefined;
+      },
+    };
+    const enqueuedJobs: any[] = [];
+    const mockQueue: any = {
+      addBulk: async (jobs: any[]) => {
+        enqueuedJobs.push(...jobs);
+      },
+    };
+    const whatsappService = new WhatsappService(prismaService, mockConfig, undefined, mockQueue);
+    const whatsappProcessor = new WhatsappProcessor(prismaService, mockConfig);
+
+    try {
+      const adminUser = await tenantAls.run({ bypassRls: true, requestId: 'adv36-admin' }, async () =>
+        prismaService.user.findFirst({ where: { branchId: MAIN_BRANCH_ID } }),
+      );
+      assert.ok(adminUser, 'Main branch user required for ADV-36');
+
+      await tenantAls.run({ branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'adv36-seed' }, async () => {
+        const b = await prismaService.batch.create({
+          data: {
+            branchId: MAIN_BRANCH_ID,
+            name: `ADV36-Batch-${suffix}`,
+            startDate: new Date('2026-04-01'),
+            endDate: new Date('2027-03-31'),
+          },
+        });
+        batchMainId = b.id;
+
+        const st1 = await prismaService.student.create({
+          data: {
+            branchId: MAIN_BRANCH_ID,
+            enrollmentNumber: `ADV36-A-${suffix}`,
+            firstName: 'Aarav',
+            lastName: 'ParentPhone',
+            dob: new Date('2008-05-10'),
+            gender: 'MALE',
+            guardians: {
+              create: [
+                { name: 'Rajesh Test', relationship: 'Father', phone: '9876501234', isPrimary: true },
+              ],
+            },
+            enrollments: { create: { batchId: b.id, status: 'ACTIVE' } },
+          },
+        });
+        studentMainId = st1.id;
+
+        const st2 = await prismaService.student.create({
+          data: {
+            branchId: MAIN_BRANCH_ID,
+            enrollmentNumber: `ADV36-B-${suffix}`,
+            firstName: 'NoPhone',
+            lastName: 'Student',
+            dob: new Date('2008-07-12'),
+            gender: 'FEMALE',
+            enrollments: { create: { batchId: b.id, status: 'ACTIVE' } },
+          },
+        });
+        studentNoPhoneId = st2.id;
+
+        // 1. Auto-seed all 6 templates & compile version update
+        const seeded = await whatsappService.getTemplates(MAIN_BRANCH_ID);
+        assert.strictEqual(seeded.length, 6);
+        const beforeAbsent = seeded.find((t) => t.category === 'ABSENT')!;
+        const expectedVersion = beforeAbsent.version + 1;
+
+        const updatedTpl = await whatsappService.updateTemplate(
+          MAIN_BRANCH_ID,
+          'ABSENT',
+          { body: 'Alert from {{institute_name}}: {{student_name}} ({{batch_name}}) absent on {{date}}.' },
+          { id: adminUser.id, role: 'BRANCH_ADMIN' },
+        );
+        assert.strictEqual(updatedTpl.version, expectedVersion);
+        assert.strictEqual(updatedTpl.metaTemplateName, `nkc_absent_v${expectedVersion}`);
+        assert.deepStrictEqual(updatedTpl.variableOrder, ['institute_name', 'student_name', 'batch_name', 'date']);
+
+        // 2. Preview + Bulk Dispatch (skips student without phone cleanly)
+        const dispatched = await whatsappService.dispatchBulk(
+          MAIN_BRANCH_ID,
+          {
+            category: 'ABSENT',
+            studentIds: [studentMainId, studentNoPhoneId],
+            context: { date: '2026-12-13' },
+          },
+          { id: adminUser.id, name: adminUser.name, role: 'BRANCH_ADMIN' },
+        );
+        assert.strictEqual(dispatched.queuedCount, 1);
+        assert.strictEqual(dispatched.skippedCount, 1);
+        createdLogIds.push(...dispatched.queuedLogIds);
+      });
+
+      // 3. Process BullMQ job cleanly under nkc_app RLS
+      assert.strictEqual(enqueuedJobs.length, 1);
+      const job = enqueuedJobs[0];
+      const jobRes = await whatsappProcessor.process({
+        id: job.opts.jobId,
+        data: job.data,
+        attemptsMade: 0,
+        opts: job.opts,
+      } as any);
+      assert.strictEqual(jobRes.status, 'SENT');
+      const syntheticMetaId = jobRes.metaMessageId!;
+      assert.ok(syntheticMetaId.startsWith('mock_'));
+
+      // 4. ADV-36 Cross-branch RLS check: NORTH_BRANCH_ID sees 0 rows of MAIN_BRANCH_ID templates/logs
+      await tenantAls.run({ branchId: NORTH_BRANCH_ID, bypassRls: false, requestId: 'adv36-cross' }, async () => {
+        const crossLogs = await prismaService.whatsappLog.findMany({
+          where: { id: { in: createdLogIds } },
+        });
+        assert.strictEqual(crossLogs.length, 0, 'North branch MUST NOT read Main branch WhatsApp logs');
+      });
+
+      // 5. Missing tenant context (fail-closed) returns 0 rows on raw Prisma query
+      const unauthLogsCount = await prisma.whatsappLog.count({
+        where: { id: { in: createdLogIds } },
+      });
+      assert.strictEqual(unauthLogsCount, 0, 'Unscoped nkc_app must see 0 whatsapp_logs rows');
+
+      // 6. ADV-37: Unauthenticated Meta Webhook updates status safely via SECURITY DEFINER helper
+      const webhookPayload = {
+        object: 'whatsapp_business_account',
+        entry: [
+          {
+            changes: [
+              {
+                value: {
+                  statuses: [
+                    { id: syntheticMetaId, status: 'delivered', timestamp: '1765630000' },
+                    { id: syntheticMetaId, status: 'read', timestamp: '1765630100' },
+                    // Out-of-order delayed 'sent' event MUST NOT downgrade 'READ' back to 'SENT'
+                    { id: syntheticMetaId, status: 'sent', timestamp: '1765629900' },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const rawBuf = Buffer.from(JSON.stringify(webhookPayload));
+      const validSig = 'sha256=' + crypto.createHmac('sha256', appSecret).update(rawBuf).digest('hex');
+
+      await assert.rejects(
+        () => whatsappService.processWebhook(rawBuf, 'sha256=' + 'f'.repeat(64), webhookPayload),
+        /Invalid Meta WhatsApp webhook signature/,
+      );
+
+      // Run OUTSIDE tenantAls.run (simulating @Public() Meta webhook call as nkc_app!)
+      const webhookRes = await whatsappService.processWebhook(rawBuf, validSig, webhookPayload);
+      assert.strictEqual(webhookRes.received, true);
+      assert.strictEqual(webhookRes.updatedCount, 3);
+
+      // Confirm persisted state inside MAIN_BRANCH_ID RLS context
+      await tenantAls.run({ branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'adv37-verify' }, async () => {
+        const updatedLog = await prismaService.whatsappLog.findFirst({
+          where: { id: createdLogIds[0] },
+        });
+        assert.strictEqual(updatedLog?.status, 'READ');
+        assert.ok(updatedLog?.sentAt);
+        assert.ok(updatedLog?.deliveredAt);
+        assert.ok(updatedLog?.readAt);
+      });
+    } finally {
+      await runTestCleanup(async (tx) => {
+        if (createdLogIds.length > 0) {
+          await tx.whatsappLog.deleteMany({ where: { id: { in: createdLogIds } } });
+        }
+        await tx.whatsappTemplate.deleteMany({ where: { branchId: MAIN_BRANCH_ID } });
+        const stuIds = [studentMainId, studentNoPhoneId].filter(Boolean) as string[];
+        if (stuIds.length > 0) {
+          await tx.auditLog.deleteMany({ where: { studentId: { in: stuIds } } });
+          await tx.enrollment.deleteMany({ where: { studentId: { in: stuIds } } });
+          await tx.guardian.deleteMany({ where: { studentId: { in: stuIds } } });
+          await tx.student.deleteMany({ where: { id: { in: stuIds } } });
+        }
+        if (batchMainId) {
+          await tx.batch.deleteMany({ where: { id: batchMainId } });
+        }
       });
     }
   });

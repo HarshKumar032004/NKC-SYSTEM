@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-10
+> Last verified against codebase: 2026-12-13
 > Update this file when: a significant architectural choice is made or changed.
 
 # NKC IMS — Architectural Decisions
@@ -146,6 +146,13 @@
   2. **Fastify-Native UTF-8 CSV Template + Preview Upload (`upload-csv`):** Instead of adding Express/Multer middleware, `/exams/:id/marks/upload-csv` validates a 2 MB JSON-wrapped CSV payload (`dryRun: true` preview before atomic `dryRun: false` transaction commit) directly inside Fastify (with `bodyLimit: 3 MiB` and `EXAM_MARKS_CSV_UPLOADED` explicit audit logging), paired with formula-neutralized `GET /exams/:id/marks-template.csv`.
   3. **Batched In-Memory Rank & Improvement Calculations (`exam-analytics.util.ts`):** Both `GET /students/:id/exam-performance` and `GET /reports/batch-exam-performance` load peer results for matching exams in a single indexed query and compute competition ranks (`1 + count(higher)`), Top-10 ranker averages, subject trends, and cross-session cohort comparisons without N+1 queries.
 - **Reason:** Anchoring `DONE` checks in IST avoids timezone-boundary flips around midnight IST; validating CSVs in preview mode prevents partial/erroneous roster writes; batched result aggregation computes accurate peer ranks cleanly across sessions and subjects.
+
+## 28. Why Dual-Mode Official Meta WhatsApp Cloud API + Rate-Limited BullMQ + SECURITY DEFINER Webhook Updates?
+- **Decision:**
+  1. **Unified Dispatch Pipeline (`MOCK` vs `CLOUD_API`):** Both modes execute identical Zod validation (`max 500/batch`), parent phone prioritization (`Father` -> `Mother` -> `Guardian` normalized to `91XXXXXXXXXX`), template variable compilation (`{{1}}..{{N}}`), PostgreSQL `QUEUED` logging, and BullMQ `whatsapp-dispatch` execution (`concurrency: 5`, rate limit `{ max: 15, duration: 1000 }`). `MOCK` resolves jobs to `SENT` with `mock_<jobId>`, whereas `CLOUD_API` invokes Meta Graph API v21.0 with exponential backoff on HTTP `429`/`5xx` and immediate `UnrecoverableError` `FAILED` marking on permanent `4xx` errors.
+  2. **`SECURITY DEFINER` Monotonic Webhook Updater (`update_whatsapp_log_status_by_meta_id`):** Meta's unauthenticated delivery status webhook (`POST /whatsapp/webhook`, verified strictly via HMAC-SHA256 `X-Hub-Signature-256` against Fastify `rawBody`) updates timestamps/status strictly by `meta_message_id` inside a `SET search_path = public, pg_temp` `SECURITY DEFINER` function rather than bypassing RLS on `whatsapp_logs` for application reads.
+  3. **Strict Domain UI Boundary:** `/whatsapp` handles only general alerts (`ABSENT`, `EXAM_RESULT`, `FINE`, `COMPLAIN`), templates, and delivery logs, while `FEE_DEFAULTER` and `PREVIOUS_FEE_DEFAULTER` bulk/single reminders and inline fee template editing remain exclusively inside `/fees`.
+- **Reason:** Keeps table-level PostgreSQL `FORCE ROW LEVEL SECURITY` fail-closed for unauthenticated contexts, guards against out-of-order Meta webhook status regressions (`READ` never downgrades to `SENT`), paces 200+ parent dispatches safely within Meta throughput envelopes, and ensures finance teams never leave `/fees` when pursuing current or carryover fee defaulters.
 
 
 

@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-10
+> Last verified against codebase: 2026-12-13
 > Update this file when: a new page is added, an endpoint is added/changed, or a business rule changes.
 
 # NKC IMS — Frontend & Backend Reference
@@ -48,7 +48,7 @@ Standard email-submission / token-consumption pages (`app/forgot-password/page.t
 ### `(dashboard)/layout.tsx` & `layout-client.tsx` — Sidebar Shell
 
 **Branch switcher & Role Shell:** `GET /branches` via React Query (`staleTime: 5m`, enabled only for `SUPER_ADMIN`); non-`SUPER_ADMIN` staff see a locked read-only branch pill (`user.branchName`). Navigation groups (`SIDEBAR_MODULE_SPECS`, `getVisibleSidebarGroups`), Command Palette (`⌘K`) items, and fail-closed client/middleware route guards follow `lib/rbac.ts` (`canAccessRoute` granting unconditional full portal access to `SUPER_ADMIN`, `getDefaultRouteForRole`, excluding `STUDENT`). Changing branch for `SUPER_ADMIN` calls `setBranchId()` → React Query clears and refetches branch-scoped queries. Includes `<RouteProgress />` (with `startRouteProgress()` triggered on `<a>` clicks, `popstate`, and programmatic `router.push` calls), App Router `loading.tsx` skeletons across dashboard routes, and `<AccountMenu />` with a `Signing out…` transition state calling `POST /auth/logout` once cleanly.  
-**Sidebar nav groups:** Overview (Dashboard, Reports) / Academics (Admissions, Students, Attendance, Exams, Batches, Academic Sessions) / Finance (Fees, Payroll Runs for Accountants) / Operations (Timetable, Rooms, Inventory + ID Cards child, Branches) / Human Resources (Staff & Access, Employees, HR & Payroll, Maintenance) / System (Settings).  
+**Sidebar nav groups:** Overview (Dashboard, Reports) / Academics (Admissions, Students, Attendance, Exams, Batches, Academic Sessions) / Finance (Fees, Payroll Runs for Accountants) / Operations (Timetable, Rooms, Inventory + ID Cards child, WhatsApp Alerts, Branches) / Human Resources (Staff & Access, Employees, HR & Payroll, Maintenance) / System (Settings).  
 **Logout:** `POST /auth/logout` → clear Zustand → `window.location.href = '/login'`.
 
 ### `/settings`
@@ -147,6 +147,8 @@ Weekly grid with Academic Session filter toolbar (`?sessionId=`, defaulted to `c
 - `/rooms` — Manage classrooms, labs, halls & facilities (`roomType`, `floor`, `building`, facility presets/tags, `description`, `isActive` scheduling status, filter by room type).
 - `/batches` — Academic Session filtering and standalone Batch CRUD (`7th`–`12th`, `NEET`, `JEE`, custom cohorts) with automatic start/end date sync from the selected `AcademicSession`.
 - `/maintenance` — Rich repair & operating expense ledger (`18` categories, priority, work status, vendor/invoice fields, optional room metadata, `UNPAID`/`PARTIAL`/`PAID` tracking, and `Mark Paid` modal) synced directly to `ReportsService.getDashboardKpis`.
+- `/whatsapp` — 3-tab Parent WhatsApp Alerts command center (`Send Alerts` strictly scoped to the 4 non-fee categories `ABSENT`, `EXAM_RESULT`, `FINE`, `COMPLAIN`; `Templates` covering all 6 categories with cursor-inserted variable chips & live WhatsApp bubble preview; `Delivery Logs` with category/status/date filters and failed-message retry).
+- `/fees` (Defaulters tab) — Exclusive location for `FEE_DEFAULTER` (Current Fee Defaulters) and `PREVIOUS_FEE_DEFAULTER` (Previous Session Carryover) multi-select bulk & single-row WhatsApp reminders plus an inline Fee Template Editor modal (`WhatsappPreviewModal` + `WhatsappTemplateEditor`).
 - `/reports` — Dashboard KPI trends, async CSV exports, live **Exam & Cohort Performance** analytics (`GET /reports/academic-performance`), and **Batch & Session Rank-Wise Comparison** charts & leaderboard (`GET /reports/batch-exam-performance`) comparing cohorts across Academic Sessions (`2025-26` vs `2026-27`).
 
 ---
@@ -677,6 +679,15 @@ Queues a BullMQ `data-export` job. Requests are validated via `ZodValidationPipe
 - `PATCH /notifications/:id/read` — Marks a single notification read in `metadata` (scoped to `id`, `recipientId`, `branchId`).
 - `PATCH /notifications/read-all` — Marks all unread notifications for the caller in the active branch as read.
 - `GET /notifications/templates`, `POST /notifications/templates`, `PATCH /notifications/templates/:id`, `DELETE /notifications/templates/:id` — Branch-scoped `NotificationTemplate` CRUD restricted to `SUPER_ADMIN` and `BRANCH_ADMIN`.
+
+### WhatsApp Alerts & Cloud API Messaging — `/whatsapp`
+
+- `GET /whatsapp/templates` — Auto-seeds all 6 canonical category templates lazily per branch and returns them (`ABSENT`, `EXAM_RESULT`, `FINE`, `COMPLAIN`, `FEE_DEFAULTER`, `PREVIOUS_FEE_DEFAULTER`).
+- `PATCH /whatsapp/templates/:category` & `POST /whatsapp/templates/:category/reset` (Admin/SuperAdmin RBAC) — Validates allowed placeholders (`validateTemplateVariables`), compiles positional `variableOrder`, bumps `version`, and marks `APPROVED` (`MOCK`) or submits UTILITY template to Graph API v21.0 (`PENDING`/`REJECTED` in `CLOUD_API`).
+- `GET /whatsapp/candidates/absent`, `GET /whatsapp/candidates/exam-results`, `GET /whatsapp/candidates/fines-complaints` — Hydrates non-fee candidate lists with prioritized Indian parent phone normalization (`Father` -> `Mother` -> `Guardian`).
+- `POST /whatsapp/preview` & `POST /whatsapp/dispatch` — Validates up to 500 students per batch, enforces `FeeInstallment` Read CASL check for fee categories, skips missing/invalid phones cleanly, creates `QUEUED` `whatsapp_logs`, writes `AuditAction.WHATSAPP_DISPATCH`, and bulk-enqueues into BullMQ `whatsapp-dispatch` (`concurrency: 5`, rate limiter `{ max: 15, duration: 1000 }`).
+- `GET /whatsapp/logs` & `POST /whatsapp/logs/:id/retry` — Paginated audit table + one-click retry on `FAILED` logs.
+- `GET /whatsapp/webhook` (`@Public()`) & `POST /whatsapp/webhook` (`@Public()`) — Verifies `hub.verify_token` challenge (`text/plain`), validates `X-Hub-Signature-256` HMAC-SHA256 over raw body bytes (`WHATSAPP_APP_SECRET`), and applies delivery status updates (`SENT` -> `DELIVERED` -> `READ` -> `FAILED`) via PostgreSQL `SECURITY DEFINER` function `update_whatsapp_log_status_by_meta_id`.
 
 ---
 
