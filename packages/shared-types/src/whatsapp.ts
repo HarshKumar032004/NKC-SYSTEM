@@ -45,6 +45,22 @@ export type WhatsappDeliveryStatus = (typeof WHATSAPP_DELIVERY_STATUSES)[number]
 export const WHATSAPP_PROVIDERS = ['MOCK', 'CLOUD_API'] as const;
 export type WhatsappProviderMode = (typeof WHATSAPP_PROVIDERS)[number];
 
+export const WHATSAPP_CONNECTION_STATUSES = [
+  'CONNECTED',
+  'MOCK_ACTIVE',
+  'MISCONFIGURED',
+  'ERROR',
+] as const;
+export type WhatsappConnectionStatus = (typeof WHATSAPP_CONNECTION_STATUSES)[number];
+
+export const WHATSAPP_QUALITY_RATINGS = [
+  'GREEN',
+  'YELLOW',
+  'RED',
+  'UNKNOWN',
+] as const;
+export type WhatsappQualityRating = (typeof WHATSAPP_QUALITY_RATINGS)[number];
+
 export interface WhatsappTemplateDefaultDefinition {
   category: WhatsappCategory;
   group: 'GENERAL' | 'FEE';
@@ -493,5 +509,145 @@ export interface WhatsappFineComplaintCandidateDto extends WhatsappCandidateBase
   incidentDate: string;
   fineAmountPaise: number;
   status: string;
+}
+
+// ─── Settings Diagnostics & Usage Analytics ──────────────────────────────────
+
+export const WHATSAPP_META_UTILITY_BASE_INR = 0.14;
+export const WHATSAPP_META_GST_MULTIPLIER = 1.18;
+export const WHATSAPP_QUEUE_RATE_LIMIT_PER_SEC = 15;
+
+export const WhatsappSettingsStatusQuerySchema = z.object({
+  refresh: z.preprocess((v) => {
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'string') {
+      const normalized = v.trim().toLowerCase();
+      if (normalized === 'true' || normalized === '1') return true;
+      if (normalized === 'false' || normalized === '0' || normalized === '') return false;
+    }
+    return v;
+  }, z.boolean().default(false)),
+});
+
+export type WhatsappSettingsStatusQueryInput = z.infer<typeof WhatsappSettingsStatusQuerySchema>;
+
+export const WhatsappUsageQuerySchema = z.object({
+  month: z.preprocess(
+    (v) => {
+      if (v === null || v === undefined) return undefined;
+      if (typeof v === 'string') {
+        const trimmed = v.trim();
+        return trimmed === '' ? undefined : trimmed;
+      }
+      return v;
+    },
+    z
+      .string()
+      .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month must be in YYYY-MM format')
+      .optional(),
+  ),
+});
+
+export type WhatsappUsageQueryInput = z.infer<typeof WhatsappUsageQuerySchema>;
+
+export interface WhatsappConnectionInfoDto {
+  status: WhatsappConnectionStatus;
+  displayPhoneNumber?: string;
+  verifiedBusinessName?: string;
+  qualityRating?: WhatsappQualityRating;
+  messagingLimitTier?: string;
+  maskedPhoneNumberId?: string;
+  maskedWabaId?: string;
+  lastCheckedAt: string;
+  errorMessage?: string;
+}
+
+export interface WhatsappSettingsStatusResponse {
+  providerMode: WhatsappProviderMode;
+  connection: WhatsappConnectionInfoDto;
+  envChecklist: {
+    accessToken: boolean;
+    phoneNumberId: boolean;
+    wabaId: boolean;
+    appSecret: boolean;
+    verifyToken: boolean;
+  };
+  webhook: {
+    callbackPath: '/api/v1/whatsapp/webhook';
+    verifyTokenConfigured: boolean;
+    signatureCheckEnabled: boolean;
+    lastWebhookReceivedAt: string | null;
+  };
+  queue: {
+    name: 'whatsapp-dispatch';
+    waiting: number;
+    active: number;
+    completed: number;
+    failed: number;
+    delayed: number;
+    rateLimitPerSec: number;
+  };
+  templateSummary: {
+    total: number;
+    approved: number;
+    pending: number;
+    rejected: number;
+    draft: number;
+  };
+}
+
+export interface WhatsappTestConnectionResponse {
+  ok: boolean;
+  latencyMs: number;
+  providerMode: WhatsappProviderMode;
+  connection: WhatsappConnectionInfoDto;
+  error?: string;
+}
+
+export interface WhatsappSyncTemplatesResponse {
+  ok: boolean;
+  providerMode: WhatsappProviderMode;
+  message: string;
+  matchedCount: number;
+  updatedCount: number;
+  templateSummary: WhatsappSettingsStatusResponse['templateSummary'];
+  templates: WhatsappTemplateDto[];
+}
+
+export interface WhatsappUsageCategoryItem {
+  category: WhatsappCategory;
+  total: number;
+  delivered: number;
+  failed: number;
+}
+
+export interface WhatsappUsageDailyPoint {
+  date: string;
+  sent: number;
+  delivered: number;
+  failed: number;
+}
+
+export interface WhatsappUsageStatsResponse {
+  period: {
+    month: string;
+    startDate: string;
+    endDate: string;
+  };
+  totals: {
+    todaySent: number;
+    monthTotal: number;
+    queued: number;
+    sent: number;
+    delivered: number;
+    read: number;
+    failed: number;
+    deliveryRatePercent: number;
+    readRatePercent: number;
+    actualEstimatedCostInr: number;
+    projectedCloudCostInr: number;
+  };
+  byCategory: WhatsappUsageCategoryItem[];
+  dailySeries: WhatsappUsageDailyPoint[];
 }
 

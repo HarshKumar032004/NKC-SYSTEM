@@ -21,10 +21,14 @@ import {
   PreviewWhatsappSchema,
   UpdateWhatsappTemplateSchema,
   WhatsappLogQuerySchema,
+  WhatsappSettingsStatusQuerySchema,
+  WhatsappUsageQuerySchema,
   type DispatchWhatsappInput,
   type PreviewWhatsappInput,
   type UpdateWhatsappTemplateInput,
   type WhatsappLogQueryInput,
+  type WhatsappSettingsStatusQueryInput,
+  type WhatsappUsageQueryInput,
 } from '@nkc/shared-types';
 import { Action } from '../../casl/action.enum';
 import { CaslAbilityFactory } from '../../casl/casl-ability.factory';
@@ -209,6 +213,66 @@ export class WhatsappController {
   @UsePipes(new ZodValidationPipe(WhatsappLogQuerySchema))
   getLogs(@Query() query: WhatsappLogQueryInput, @ActiveBranch() branchId: string) {
     return this.whatsappService.getLogs(branchId, query);
+  }
+
+  @Get('settings/status')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Update, 'WhatsappTemplate') ||
+      ability.can(Action.Manage, 'WhatsappTemplate') ||
+      ability.can(Action.Manage, 'all'),
+  )
+  @UsePipes(new ZodValidationPipe(WhatsappSettingsStatusQuerySchema))
+  getSettingsStatus(
+    @Query() query: WhatsappSettingsStatusQueryInput,
+    @ActiveBranch() branchId: string,
+    @Req() req: any,
+  ) {
+    return this.whatsappService.getSettingsStatus(branchId, Boolean(query.refresh), req.user);
+  }
+
+  @Post('settings/test-connection')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Update, 'WhatsappTemplate') ||
+      ability.can(Action.Manage, 'WhatsappTemplate') ||
+      ability.can(Action.Manage, 'all'),
+  )
+  testSettingsConnection(@ActiveBranch() branchId: string, @Req() req: any) {
+    return this.whatsappService.testConnection(branchId, req.user);
+  }
+
+  @Post('settings/sync-templates')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Update, 'WhatsappTemplate') ||
+      ability.can(Action.Manage, 'WhatsappTemplate') ||
+      ability.can(Action.Manage, 'all'),
+  )
+  syncTemplatesFromMeta(@ActiveBranch() branchId: string, @Req() req: any) {
+    return this.whatsappService.syncTemplatesFromMeta(branchId, req.user);
+  }
+
+  @Get('settings/usage')
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
+  @CheckPolicies(
+    (ability) =>
+      ability.can(Action.Update, 'WhatsappTemplate') ||
+      ability.can(Action.Manage, 'WhatsappTemplate') ||
+      ability.can(Action.Manage, 'all'),
+  )
+  @UsePipes(new ZodValidationPipe(WhatsappUsageQuerySchema))
+  getUsageStats(
+    @Query() query: WhatsappUsageQueryInput,
+    @ActiveBranch() branchId: string,
+    @Req() req: any,
+  ) {
+    return this.whatsappService.getUsageStats(branchId, query.month, req.user);
   }
 
   @Get('webhook')

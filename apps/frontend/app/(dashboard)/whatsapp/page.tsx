@@ -1,6 +1,7 @@
 'use client';
 
-import { useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import {
   FileText,
@@ -15,14 +16,28 @@ import { apiClient } from '@/lib/api/client';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
 import { PageHeader } from '@/components/ui/page-header';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { SendAlertsTab } from './components/SendAlertsTab';
 import { TemplatesTab } from './components/TemplatesTab';
 import { DeliveryLogsTab } from './components/DeliveryLogsTab';
 
-export default function WhatsappAlertsPage() {
+function WhatsappAlertsContent() {
+  const searchParams = useSearchParams();
+  const requestedTab = searchParams.get('tab');
+  const requestedStatus = searchParams.get('status') ?? undefined;
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
-  const [activeTab, setActiveTab] = useState<'send' | 'templates' | 'logs'>('send');
+  const [activeTab, setActiveTab] = useState<'send' | 'templates' | 'logs'>(() => {
+    if (requestedTab === 'templates') return 'templates';
+    if (requestedTab === 'logs') return 'logs';
+    return 'send';
+  });
+
+  useEffect(() => {
+    if (requestedTab === 'templates') setActiveTab('templates');
+    else if (requestedTab === 'logs') setActiveTab('logs');
+    else if (requestedTab === 'send') setActiveTab('send');
+  }, [requestedTab]);
 
   const { data: logsProbe } = useQuery<WhatsappLogsListResponseDto>({
     queryKey: ['whatsapp-logs', activeBranchId, 'probe'],
@@ -91,9 +106,24 @@ export default function WhatsappAlertsPage() {
         </TabsContent>
 
         <TabsContent value="logs">
-          <DeliveryLogsTab />
+          <DeliveryLogsTab initialStatus={requestedStatus} />
         </TabsContent>
       </Tabs>
     </div>
+  );
+}
+
+export default function WhatsappAlertsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="space-y-4">
+          <Skeleton className="h-16 w-full rounded-xl" />
+          <Skeleton className="h-80 w-full rounded-xl" />
+        </div>
+      }
+    >
+      <WhatsappAlertsContent />
+    </Suspense>
   );
 }

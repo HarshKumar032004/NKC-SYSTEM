@@ -1,8 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -56,6 +57,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { InstituteSettingsTab } from '@/components/settings/institute-settings-tab';
 import { AuditLogsTab } from '@/components/settings/audit-logs-tab';
+import { WhatsappSettingsTab } from '@/components/settings/whatsapp-settings-tab';
 import { cn } from '@/lib/utils';
 
 interface MfaStatusResponse {
@@ -80,7 +82,9 @@ const THEME_OPTIONS: Array<{ value: ThemeMode; label: string; icon: typeof Sun }
   { value: 'system', label: 'System', icon: Monitor },
 ];
 
-export default function SettingsPage() {
+function SettingsPageContent() {
+  const searchParams = useSearchParams();
+  const requestedTab = searchParams.get('tab');
   const user = useAuthStore((s) => s.user);
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const queryClient = useQueryClient();
@@ -89,7 +93,22 @@ export default function SettingsPage() {
   const isBranchAdmin = user?.role === 'BRANCH_ADMIN';
   const canEditInstitute = isSuperAdmin || isBranchAdmin;
   const canViewAuditLogs = isSuperAdmin || isBranchAdmin;
-  const [activeTab, setActiveTab] = useState(() => (canEditInstitute ? 'institute' : 'account'));
+  const [activeTab, setActiveTab] = useState(() => {
+    if (requestedTab === 'whatsapp' && canEditInstitute) return 'whatsapp';
+    if (requestedTab === 'audit' && canViewAuditLogs) return 'audit';
+    if (requestedTab === 'admin' && canEditInstitute) return 'admin';
+    if (requestedTab === 'account') return 'account';
+    return canEditInstitute ? 'institute' : 'account';
+  });
+
+  useEffect(() => {
+    if (!requestedTab) return;
+    if (requestedTab === 'whatsapp' && canEditInstitute) setActiveTab('whatsapp');
+    else if (requestedTab === 'audit' && canViewAuditLogs) setActiveTab('audit');
+    else if (requestedTab === 'admin' && canEditInstitute) setActiveTab('admin');
+    else if (requestedTab === 'institute') setActiveTab('institute');
+    else if (requestedTab === 'account') setActiveTab('account');
+  }, [requestedTab, canEditInstitute, canViewAuditLogs]);
 
   // SuperAdmin MFA State
   const [mfaSetupData, setMfaSetupData] = useState<MfaSetupResponse | null>(null);
@@ -330,6 +349,9 @@ export default function SettingsPage() {
           <TabsTrigger value="account">Account &amp; Security</TabsTrigger>
           {canViewAuditLogs ? (
             <TabsTrigger value="audit">Activity Audit Logs</TabsTrigger>
+          ) : null}
+          {canManageTemplates ? (
+            <TabsTrigger value="whatsapp">WhatsApp API</TabsTrigger>
           ) : null}
           {canManageTemplates ? (
             <TabsTrigger value="admin">Admin Tools</TabsTrigger>
@@ -1067,6 +1089,12 @@ export default function SettingsPage() {
         ) : null}
 
         {canManageTemplates ? (
+          <TabsContent value="whatsapp">
+            <WhatsappSettingsTab />
+          </TabsContent>
+        ) : null}
+
+        {canManageTemplates ? (
           <TabsContent value="admin">
             <div className="grid gap-4 md:grid-cols-3">
               <Card>
@@ -1126,5 +1154,20 @@ export default function SettingsPage() {
         ) : null}
       </Tabs>
     </div>
+  );
+}
+
+export default function SettingsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="space-y-4">
+          <Skeleton className="h-16 w-full rounded-xl" />
+          <Skeleton className="h-80 w-full rounded-xl" />
+        </div>
+      }
+    >
+      <SettingsPageContent />
+    </Suspense>
   );
 }

@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-13
+> Last verified against codebase: 2026-12-14
 > Update this file when: a new page is added, an endpoint is added/changed, or a business rule changes.
 
 # NKC IMS — Frontend & Backend Reference
@@ -147,7 +147,8 @@ Weekly grid with Academic Session filter toolbar (`?sessionId=`, defaulted to `c
 - `/rooms` — Manage classrooms, labs, halls & facilities (`roomType`, `floor`, `building`, facility presets/tags, `description`, `isActive` scheduling status, filter by room type).
 - `/batches` — Academic Session filtering and standalone Batch CRUD (`7th`–`12th`, `NEET`, `JEE`, custom cohorts) with automatic start/end date sync from the selected `AcademicSession`.
 - `/maintenance` — Rich repair & operating expense ledger (`18` categories, priority, work status, vendor/invoice fields, optional room metadata, `UNPAID`/`PARTIAL`/`PAID` tracking, and `Mark Paid` modal) synced directly to `ReportsService.getDashboardKpis`.
-- `/whatsapp` — 3-tab Parent WhatsApp Alerts command center (`Send Alerts` strictly scoped to the 4 non-fee categories `ABSENT`, `EXAM_RESULT`, `FINE`, `COMPLAIN`; `Templates` covering all 6 categories with cursor-inserted variable chips & live WhatsApp bubble preview; `Delivery Logs` with category/status/date filters and failed-message retry).
+- `/whatsapp` — 3-tab Parent WhatsApp Alerts command center (`Send Alerts` strictly scoped to the 4 non-fee categories `ABSENT`, `EXAM_RESULT`, `FINE`, `COMPLAIN`; `Templates` covering all 6 categories with cursor-inserted variable chips & live WhatsApp bubble preview; `Delivery Logs` with category/status/date filters and failed-message retry). Supports `?tab=send|templates|logs&status=FAILED` deep links.
+- `/settings` (WhatsApp API tab for `SUPER_ADMIN` & `BRANCH_ADMIN`) — `WhatsappSettingsTab` displays Meta Cloud API vs `MOCK` sandbox status badge, Test Connection & Sync Templates from Meta actions, Business Account health (`qualityRating`, `messagingLimitTier`, masked Phone/WABA IDs), 5-key server config checklist without exposing raw secrets, copyable webhook callback URL + HMAC status, live BullMQ `whatsapp-dispatch` counts, and IST monthly usage + estimated INR Meta Utility cost (`₹0.14 + 18% GST`) analytics + Recharts daily volume chart (`?tab=whatsapp`).
 - `/fees` (Defaulters tab) — Exclusive location for `FEE_DEFAULTER` (Current Fee Defaulters) and `PREVIOUS_FEE_DEFAULTER` (Previous Session Carryover) multi-select bulk & single-row WhatsApp reminders plus an inline Fee Template Editor modal (`WhatsappPreviewModal` + `WhatsappTemplateEditor`).
 - `/reports` — Dashboard KPI trends, async CSV exports, live **Exam & Cohort Performance** analytics (`GET /reports/academic-performance`), and **Batch & Session Rank-Wise Comparison** charts & leaderboard (`GET /reports/batch-exam-performance`) comparing cohorts across Academic Sessions (`2025-26` vs `2026-27`).
 
@@ -687,7 +688,8 @@ Queues a BullMQ `data-export` job. Requests are validated via `ZodValidationPipe
 - `GET /whatsapp/candidates/absent`, `GET /whatsapp/candidates/exam-results`, `GET /whatsapp/candidates/fines-complaints` — Hydrates non-fee candidate lists with prioritized Indian parent phone normalization (`Father` -> `Mother` -> `Guardian`).
 - `POST /whatsapp/preview` & `POST /whatsapp/dispatch` — Validates up to 500 students per batch, enforces `FeeInstallment` Read CASL check for fee categories, skips missing/invalid phones cleanly, creates `QUEUED` `whatsapp_logs`, writes `AuditAction.WHATSAPP_DISPATCH`, and bulk-enqueues into BullMQ `whatsapp-dispatch` (`concurrency: 5`, rate limiter `{ max: 15, duration: 1000 }`).
 - `GET /whatsapp/logs` & `POST /whatsapp/logs/:id/retry` — Paginated audit table + one-click retry on `FAILED` logs.
-- `GET /whatsapp/webhook` (`@Public()`) & `POST /whatsapp/webhook` (`@Public()`) — Verifies `hub.verify_token` challenge (`text/plain`), validates `X-Hub-Signature-256` HMAC-SHA256 over raw body bytes (`WHATSAPP_APP_SECRET`), and applies delivery status updates (`SENT` -> `DELIVERED` -> `READ` -> `FAILED`) via PostgreSQL `SECURITY DEFINER` function `update_whatsapp_log_status_by_meta_id`.
+- `GET /whatsapp/webhook` (`@Public()`) & `POST /whatsapp/webhook` (`@Public()`) — Verifies `hub.verify_token` challenge (`text/plain`), validates `X-Hub-Signature-256` HMAC-SHA256 over raw body bytes (`WHATSAPP_APP_SECRET`), records Redis `whatsapp:last_webhook_at`, and applies delivery status updates (`SENT` -> `DELIVERED` -> `READ` -> `FAILED`) via PostgreSQL `SECURITY DEFINER` function `update_whatsapp_log_status_by_meta_id`.
+- `GET /whatsapp/settings/status`, `POST /whatsapp/settings/test-connection`, `POST /whatsapp/settings/sync-templates`, `GET /whatsapp/settings/usage` (`SUPER_ADMIN` & `BRANCH_ADMIN` ONLY) — Returns non-secret config checklist booleans, masked Phone/WABA IDs (`****XXXX`), Redis-cached (5 min) Graph API v21.0 phone health with 5s timeout (or `MOCK_ACTIVE` sandbox health), Meta `message_templates` status sync, webhook diagnostics, BullMQ `whatsapp-dispatch` job counts, and branch-RLS-scoped IST monthly volume + GST utility cost (`₹0.14 * 1.18`) analytics.
 
 ---
 

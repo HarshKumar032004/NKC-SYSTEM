@@ -95,6 +95,7 @@ const SKIP_PATHS = [
   '/students/check-aadhar',
   '/whatsapp/webhook',
   '/whatsapp/preview',
+  '/whatsapp/settings/test-connection',
 ];
 
 // Routes whose services already emit explicit transactional audit_logs rows
@@ -404,7 +405,10 @@ export function classifyHttpAuditEvent(
           : `Updated ${entity.toLowerCase()} "${label}"`;
   } else if (path.startsWith('/whatsapp')) {
     module = 'WHATSAPP';
-    if (path.includes('/templates')) {
+    if (path.includes('/settings/sync-templates')) {
+      entity = 'WhatsappTemplate';
+      summary = 'Synced WhatsApp template approval statuses from Meta';
+    } else if (path.includes('/templates')) {
       entity = 'WhatsappTemplate';
       summary = path.includes('/reset')
         ? `Reset WhatsApp template "${body?.category || response?.category || 'default'}" to default`

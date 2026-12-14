@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronLeft,
@@ -54,12 +54,25 @@ const TEMPLATE_DEFAULTS_MAP = new Map<
   >,
 );
 
-export function DeliveryLogsTab() {
+const ALLOWED_STATUS_FILTERS = new Set<string>(['ALL', ...WHATSAPP_DELIVERY_STATUSES]);
+
+export function DeliveryLogsTab({ initialStatus }: { initialStatus?: string }) {
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const queryClient = useQueryClient();
 
+  const normalizedInitialStatus = initialStatus?.trim().toUpperCase() ?? 'ALL';
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
-  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [statusFilter, setStatusFilter] = useState<string>(() =>
+    ALLOWED_STATUS_FILTERS.has(normalizedInitialStatus) ? normalizedInitialStatus : 'ALL',
+  );
+
+  useEffect(() => {
+    const next = initialStatus?.trim().toUpperCase();
+    if (next && ALLOWED_STATUS_FILTERS.has(next)) {
+      setStatusFilter(next);
+      setPage(1);
+    }
+  }, [initialStatus]);
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
   const [search, setSearch] = useState<string>('');

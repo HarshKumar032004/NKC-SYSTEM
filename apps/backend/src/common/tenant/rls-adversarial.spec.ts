@@ -2954,6 +2954,40 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
         assert.ok(updatedLog?.sentAt);
         assert.ok(updatedLog?.deliveredAt);
         assert.ok(updatedLog?.readAt);
+
+        // ADV-38: WhatsApp Settings Status & Usage Stats honor strict branch RLS under nkc_app
+        const currentMonthIst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' })
+          .format(new Date())
+          .slice(0, 7);
+        const mainSettings = await whatsappService.getSettingsStatus(
+          MAIN_BRANCH_ID,
+          false,
+          { id: adminUser.id, role: 'BRANCH_ADMIN' },
+        );
+        assert.strictEqual(mainSettings.providerMode, 'MOCK');
+        assert.strictEqual(mainSettings.connection.status, 'MOCK_ACTIVE');
+        assert.strictEqual(mainSettings.templateSummary.total, 6);
+        assert.ok(mainSettings.webhook.lastWebhookReceivedAt, 'Fallback/webhook timestamp must resolve');
+
+        const mainUsage = await whatsappService.getUsageStats(
+          MAIN_BRANCH_ID,
+          currentMonthIst,
+          { id: adminUser.id, role: 'BRANCH_ADMIN' },
+        );
+        assert.strictEqual(mainUsage.totals.monthTotal, 1);
+        assert.strictEqual(mainUsage.totals.read, 1);
+        assert.strictEqual(mainUsage.totals.actualEstimatedCostInr, 0);
+        assert.ok(mainUsage.totals.projectedCloudCostInr > 0);
+      });
+
+      // ADV-38 Cross-branch check: NORTH_BRANCH_ID usage stats MUST NOT count MAIN_BRANCH_ID logs
+      await tenantAls.run({ branchId: NORTH_BRANCH_ID, bypassRls: false, requestId: 'adv38-cross' }, async () => {
+        const northUsage = await whatsappService.getUsageStats(
+          NORTH_BRANCH_ID,
+          undefined,
+          { id: 'north-admin', role: 'BRANCH_ADMIN' },
+        );
+        assert.strictEqual(northUsage.totals.monthTotal, 0, 'North branch must see 0 Main branch WhatsApp logs');
       });
     } finally {
       await runTestCleanup(async (tx) => {

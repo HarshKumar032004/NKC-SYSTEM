@@ -3,6 +3,7 @@ import {
   extractTemplateVariables,
   WHATSAPP_TEMPLATE_DEFAULTS,
   type WhatsappCategory,
+  type WhatsappQualityRating,
 } from '@nkc/shared-types';
 
 export interface StudentGuardianLike {
@@ -465,4 +466,199 @@ export async function sendMetaTemplateMessage(
 
 export function extractTemplateVarNames(body: string): string[] {
   return extractTemplateVariables(body);
+}
+
+/**
+ * Masks an identifier (Phone Number ID / WABA ID), keeping only last 4 digits.
+ * Never call on secrets like access tokens or app secrets — those must remain boolean flags.
+ */
+export function maskSensitiveIdentifier(raw?: string | null): string | undefined {
+  if (!raw || typeof raw !== 'string') {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  return trimmed.length > 4 ? `****${trimmed.slice(-4)}` : '****';
+}
+
+export function normalizeMetaQualityRating(raw?: unknown): WhatsappQualityRating {
+  const upper = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  if (upper === 'GREEN' || upper === 'YELLOW' || upper === 'RED') {
+    return upper;
+  }
+  return 'UNKNOWN';
+}
+
+export function sanitizeMetaErrorMessage(
+  err: unknown,
+  secretsToScrub: Array<string | undefined | null> = [],
+): string {
+  const rawMessage =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+        ? err
+        : 'Unable to reach Meta WhatsApp Cloud API.';
+
+  let cleaned = rawMessage
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .trim();
+
+  for (const secret of secretsToScrub) {
+    if (typeof secret === 'string') {
+      const trimmed = secret.trim();
+      if (trimmed.length >= 6) {
+        cleaned = cleaned.split(trimmed).join('[REDACTED]');
+      }
+    }
+  }
+
+  if (/timed out|timeout|aborted/i.test(cleaned)) {
+    return 'Meta Graph API request timed out after 5 seconds.';
+  }
+
+  return cleaned || 'Unable to reach Meta WhatsApp Cloud API.';
+}
+
+export interface MetaPhoneHealthResult {
+  displayPhoneNumber?: string;
+  verifiedBusinessName?: string;
+  qualityRating: WhatsappQualityRating;
+  messagingLimitTier?: string;
+  status?: string;
+  latencyMs: number;
+}
+
+export async function fetchMetaPhoneHealth(params: {
+  phoneNumberId: string;
+  accessToken: string;
+  appSecret?: string;
+  verifyToken?: string;
+}): Promise<MetaPhoneHealthResult> {
+  const startedAt = Date.now();
+  const url =
+    `https://graph.facebook.com/v21.0/${encodeURIComponent(params.phoneNumberId)}` +
+    `?fields=display_phone_number,verified_name,quality_rating,messaging_limit_tier,status`;
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch (err: unknown) {
+    throw new MetaApiError(
+      sanitizeMetaErrorMessage(err, [params.accessToken, params.appSecret, params.verifyToken]),
+      { httpStatus: 504, isRetryable: true },
+    );
+  }
+
+  const latencyMs = Math.max(1, Date.now() - startedAt);
+  const json = (await response.json().catch(() => ({}))) as Record<string, any>;
+
+  if (!response.ok) {
+    const errObj = json?.error ?? {};
+    const rawMsg =
+      errObj.error_user_msg ||
+      errObj.message ||
+      `Meta Graph API returned HTTP ${response.status}`;
+    throw new MetaApiError(
+      sanitizeMetaErrorMessage(rawMsg, [params.accessToken, params.appSecret, params.verifyToken]),
+      {
+        httpStatus: response.status,
+        isRetryable: response.status === 429 || response.status >= 500,
+        metaCode: typeof errObj.code === 'number' ? errObj.code : undefined,
+      },
+    );
+  }
+
+  return {
+    displayPhoneNumber:
+      typeof json.display_phone_number === 'string' && json.display_phone_number.trim()
+        ? json.display_phone_number.trim()
+        : undefined,
+    verifiedBusinessName:
+      typeof json.verified_name === 'string' && json.verified_name.trim()
+        ? json.verified_name.trim()
+        : undefined,
+    qualityRating: normalizeMetaQualityRating(json.quality_rating),
+    messagingLimitTier:
+      typeof json.messaging_limit_tier === 'string' && json.messaging_limit_tier.trim()
+        ? json.messaging_limit_tier.trim()
+        : undefined,
+    status:
+      typeof json.status === 'string' && json.status.trim()
+        ? json.status.trim().toUpperCase()
+        : undefined,
+    latencyMs,
+  };
+}
+
+export interface MetaRemoteTemplateItem {
+  name: string;
+  status: string;
+  language?: string;
+  rejectedReason?: string | null;
+}
+
+export async function fetchMetaTemplates(params: {
+  wabaId: string;
+  accessToken: string;
+  appSecret?: string;
+  verifyToken?: string;
+}): Promise<MetaRemoteTemplateItem[]> {
+  const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(params.wabaId)}/message_templates?limit=50`;
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch (err: unknown) {
+    throw new MetaApiError(
+      sanitizeMetaErrorMessage(err, [params.accessToken, params.appSecret, params.verifyToken]),
+      { httpStatus: 504, isRetryable: true },
+    );
+  }
+
+  const json = (await response.json().catch(() => ({}))) as Record<string, any>;
+  if (!response.ok) {
+    const errObj = json?.error ?? {};
+    const rawMsg =
+      errObj.error_user_msg ||
+      errObj.message ||
+      `Meta Graph API returned HTTP ${response.status}`;
+    throw new MetaApiError(
+      sanitizeMetaErrorMessage(rawMsg, [params.accessToken, params.appSecret, params.verifyToken]),
+      {
+        httpStatus: response.status,
+        isRetryable: response.status === 429 || response.status >= 500,
+        metaCode: typeof errObj.code === 'number' ? errObj.code : undefined,
+      },
+    );
+  }
+
+  const rows = Array.isArray(json?.data) ? json.data : [];
+  return rows
+    .filter((row: any) => typeof row?.name === 'string' && row.name.trim() !== '')
+    .map((row: any) => ({
+      name: String(row.name).trim(),
+      status: String(row.status || '').trim().toUpperCase(),
+      language: typeof row.language === 'string' ? row.language.trim() : undefined,
+      rejectedReason:
+        typeof row.rejected_reason === 'string' &&
+        row.rejected_reason.trim() !== '' &&
+        row.rejected_reason.trim().toUpperCase() !== 'NONE'
+          ? row.rejected_reason.trim()
+          : null,
+    }));
 }

@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from 'crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'crypto';
 import {
   BadRequestException,
   ForbiddenException,
@@ -18,6 +18,9 @@ import {
   isFeeWhatsappCategory,
   renderWhatsappMessage,
   validateTemplateVariables,
+  WHATSAPP_META_GST_MULTIPLIER,
+  WHATSAPP_META_UTILITY_BASE_INR,
+  WHATSAPP_QUEUE_RATE_LIMIT_PER_SEC,
   WHATSAPP_TEMPLATE_DEFAULTS,
   type DispatchWhatsappInput,
   type PreviewWhatsappInput,
@@ -25,6 +28,7 @@ import {
   type WhatsappAbsentCandidateDto,
   type WhatsappCandidateBase,
   type WhatsappCategory,
+  type WhatsappConnectionInfoDto,
   type WhatsappDeliveryStatus,
   type WhatsappDispatchResponseDto,
   type WhatsappExamResultCandidateDto,
@@ -35,8 +39,15 @@ import {
   type WhatsappPreviewRecipientDto,
   type WhatsappPreviewResponseDto,
   type WhatsappProviderMode,
+  type WhatsappSettingsStatusResponse,
   type WhatsappSkippedRecipientDto,
+  type WhatsappSyncTemplatesResponse,
   type WhatsappTemplateDto,
+  type WhatsappTemplateStatus,
+  type WhatsappTestConnectionResponse,
+  type WhatsappUsageCategoryItem,
+  type WhatsappUsageDailyPoint,
+  type WhatsappUsageStatsResponse,
 } from '@nkc/shared-types';
 import { AuditAction, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -47,10 +58,14 @@ import { computeStudentCarryoverSummary } from '../fees/carryover-dues.util';
 import {
   compileTemplateForMeta,
   extractParamsForRetry,
+  fetchMetaPhoneHealth,
+  fetchMetaTemplates,
   formatDisplayDateIst,
   formatRupeesFromPaise,
+  maskSensitiveIdentifier,
   MetaApiError,
   resolveStudentParentContact,
+  sanitizeMetaErrorMessage,
   sanitizeMetaParam,
   submitMetaTemplate,
   verifyMetaWebhookSignature,
@@ -1382,6 +1397,12 @@ export class WhatsappService {
       throw new UnauthorizedException('Invalid Meta WhatsApp webhook signature.');
     }
 
+    if (this.redis) {
+      await this.redis
+        .set('whatsapp:last_webhook_at', new Date().toISOString())
+        .catch(() => null);
+    }
+
     const entries = Array.isArray(payload?.entry) ? payload.entry : [];
     let updatedCount = 0;
 
@@ -1432,5 +1453,579 @@ export class WhatsappService {
     }
 
     return { received: true, updatedCount };
+  }
+
+  // ─── Settings Diagnostics, Connection Health, Sync & Usage Analytics ────────
+
+  private assertSettingsAdmin(user: ActorLike | undefined): void {
+    const role = user?.role ?? '';
+    if (role !== 'SUPER_ADMIN' && role !== 'BRANCH_ADMIN') {
+      throw new ForbiddenException(
+        'Only Super Admins or Branch Admins can view or manage WhatsApp API settings and usage.',
+      );
+    }
+  }
+
+  private readWhatsappEnvConfig() {
+    const accessToken = this.configService.get('WHATSAPP_ACCESS_TOKEN')?.trim() || '';
+    const phoneNumberId = this.configService.get('WHATSAPP_PHONE_NUMBER_ID')?.trim() || '';
+    const wabaId = this.configService.get('WHATSAPP_WABA_ID')?.trim() || '';
+    const appSecret = this.configService.get('WHATSAPP_APP_SECRET')?.trim() || '';
+    const verifyToken = this.configService.get('WHATSAPP_VERIFY_TOKEN')?.trim() || '';
+
+    return {
+      accessToken,
+      phoneNumberId,
+      wabaId,
+      appSecret,
+      verifyToken,
+      secrets: [accessToken, appSecret, verifyToken],
+      checklist: {
+        accessToken: Boolean(accessToken),
+        phoneNumberId: Boolean(phoneNumberId),
+        wabaId: Boolean(wabaId),
+        appSecret: Boolean(appSecret),
+        verifyToken: Boolean(verifyToken),
+      },
+    };
+  }
+
+  private getMetaStatusCacheKey(phoneNumberId: string): string {
+    const hash = createHash('sha256').update(phoneNumberId).digest('hex').slice(0, 12);
+    return `whatsapp:settings:meta_health:${hash}`;
+  }
+
+  private summarizeTemplates(
+    rows: Array<{ metaStatus: string }>,
+  ): WhatsappSettingsStatusResponse['templateSummary'] {
+    const summary = {
+      total: rows.length,
+      approved: 0,
+      pending: 0,
+      rejected: 0,
+      draft: 0,
+    };
+
+    for (const row of rows) {
+      if (row.metaStatus === 'APPROVED') summary.approved += 1;
+      else if (row.metaStatus === 'PENDING') summary.pending += 1;
+      else if (row.metaStatus === 'REJECTED') summary.rejected += 1;
+      else summary.draft += 1;
+    }
+
+    return summary;
+  }
+
+  private mapRemoteTemplateStatus(
+    remoteStatus: string,
+    fallback: WhatsappTemplateStatus,
+  ): WhatsappTemplateStatus {
+    const upper = remoteStatus.trim().toUpperCase();
+    if (upper === 'APPROVED') return 'APPROVED';
+    if (upper === 'PENDING' || upper === 'IN_APPEAL') return 'PENDING';
+    if (upper === 'REJECTED' || upper === 'DISABLED' || upper === 'PAUSED') return 'REJECTED';
+    return fallback;
+  }
+
+  private async resolveLastWebhookAt(branchId: string): Promise<string | null> {
+    if (this.redis) {
+      const cached = await this.redis.get('whatsapp:last_webhook_at').catch(() => null);
+      if (cached && cached.trim()) {
+        return cached.trim();
+      }
+    }
+
+    const latest = await this.prisma.whatsappLog
+      .findFirst({
+        where: {
+          branchId,
+          OR: [{ deliveredAt: { not: null } }, { readAt: { not: null } }],
+        },
+        orderBy: [{ readAt: 'desc' }, { deliveredAt: 'desc' }],
+        select: { deliveredAt: true, readAt: true },
+      })
+      .catch(() => null);
+
+    if (!latest) return null;
+    const candidates = [latest.deliveredAt, latest.readAt].filter(
+      (d): d is Date => d instanceof Date && !Number.isNaN(d.getTime()),
+    );
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => b.getTime() - a.getTime());
+    return candidates[0].toISOString();
+  }
+
+  private async resolveQueueCounts(): Promise<WhatsappSettingsStatusResponse['queue']> {
+    const base: WhatsappSettingsStatusResponse['queue'] = {
+      name: WHATSAPP_DISPATCH_QUEUE,
+      waiting: 0,
+      active: 0,
+      completed: 0,
+      failed: 0,
+      delayed: 0,
+      rateLimitPerSec: WHATSAPP_QUEUE_RATE_LIMIT_PER_SEC,
+    };
+
+    if (!this.dispatchQueue) {
+      return base;
+    }
+
+    try {
+      const counts = await Promise.race([
+        this.dispatchQueue.getJobCounts('waiting', 'active', 'completed', 'failed', 'delayed'),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+      ]);
+      if (!counts) return base;
+
+      return {
+        ...base,
+        waiting: Number(counts.waiting ?? 0),
+        active: Number(counts.active ?? 0),
+        completed: Number(counts.completed ?? 0),
+        failed: Number(counts.failed ?? 0),
+        delayed: Number(counts.delayed ?? 0),
+      };
+    } catch {
+      return base;
+    }
+  }
+
+  private async resolveConnectionHealth(refresh: boolean): Promise<{
+    ok: boolean;
+    latencyMs: number;
+    providerMode: WhatsappProviderMode;
+    env: ReturnType<WhatsappService['readWhatsappEnvConfig']>;
+    connection: WhatsappConnectionInfoDto;
+    error?: string;
+  }> {
+    const providerMode = this.getProviderMode();
+    const env = this.readWhatsappEnvConfig();
+    const maskedPhoneNumberId = maskSensitiveIdentifier(env.phoneNumberId);
+    const maskedWabaId = maskSensitiveIdentifier(env.wabaId);
+    const nowIso = new Date().toISOString();
+
+    if (providerMode === 'MOCK') {
+      const connection: WhatsappConnectionInfoDto = {
+        status: 'MOCK_ACTIVE',
+        displayPhoneNumber: '+91 98765 00000 (Mock Sandbox)',
+        verifiedBusinessName: 'NKC Institute (Mock Sandbox)',
+        qualityRating: 'GREEN',
+        messagingLimitTier: 'TIER_1K',
+        maskedPhoneNumberId: maskedPhoneNumberId ?? '****0000',
+        maskedWabaId: maskedWabaId ?? '****0000',
+        lastCheckedAt: nowIso,
+      };
+      return { ok: true, latencyMs: 1, providerMode, env, connection };
+    }
+
+    if (!env.accessToken || !env.phoneNumberId) {
+      const errorMessage =
+        'Configure WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID on the backend server.';
+      const connection: WhatsappConnectionInfoDto = {
+        status: 'MISCONFIGURED',
+        maskedPhoneNumberId,
+        maskedWabaId,
+        lastCheckedAt: nowIso,
+        errorMessage,
+      };
+      return { ok: false, latencyMs: 1, providerMode, env, connection, error: errorMessage };
+    }
+
+    const cacheKey = this.getMetaStatusCacheKey(env.phoneNumberId);
+    if (!refresh && this.redis) {
+      const cachedRaw = await this.redis.get(cacheKey).catch(() => null);
+      if (cachedRaw) {
+        try {
+          const parsed = JSON.parse(cachedRaw) as WhatsappConnectionInfoDto;
+          if (parsed && parsed.status === 'CONNECTED') {
+            return {
+              ok: true,
+              latencyMs: 1,
+              providerMode,
+              env,
+              connection: {
+                ...parsed,
+                maskedPhoneNumberId,
+                maskedWabaId,
+              },
+            };
+          }
+        } catch {
+          // Ignore malformed cache entry and re-query Meta cleanly
+        }
+      }
+    }
+
+    const startedAt = Date.now();
+    try {
+      const health = await fetchMetaPhoneHealth({
+        phoneNumberId: env.phoneNumberId,
+        accessToken: env.accessToken,
+        appSecret: env.appSecret,
+        verifyToken: env.verifyToken,
+      });
+
+      const connection: WhatsappConnectionInfoDto = {
+        status: 'CONNECTED',
+        displayPhoneNumber: health.displayPhoneNumber,
+        verifiedBusinessName: health.verifiedBusinessName,
+        qualityRating: health.qualityRating,
+        messagingLimitTier: health.messagingLimitTier,
+        maskedPhoneNumberId,
+        maskedWabaId,
+        lastCheckedAt: new Date().toISOString(),
+      };
+
+      if (this.redis) {
+        await this.redis.set(cacheKey, JSON.stringify(connection), 'EX', 300).catch(() => null);
+      }
+
+      return {
+        ok: true,
+        latencyMs: health.latencyMs,
+        providerMode,
+        env,
+        connection,
+      };
+    } catch (err: unknown) {
+      const errorMessage = sanitizeMetaErrorMessage(err, env.secrets);
+      const connection: WhatsappConnectionInfoDto = {
+        status: 'ERROR',
+        maskedPhoneNumberId,
+        maskedWabaId,
+        lastCheckedAt: new Date().toISOString(),
+        errorMessage,
+      };
+      return {
+        ok: false,
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        providerMode,
+        env,
+        connection,
+        error: errorMessage,
+      };
+    }
+  }
+
+  async getSettingsStatus(
+    branchId: string,
+    refresh = false,
+    user?: ActorLike,
+  ): Promise<WhatsappSettingsStatusResponse> {
+    this.assertSettingsAdmin(user);
+
+    const [healthResult, templateRows, queue, lastWebhookReceivedAt] = await Promise.all([
+      this.resolveConnectionHealth(refresh),
+      this.ensureTemplatesSeeded(branchId),
+      this.resolveQueueCounts(),
+      this.resolveLastWebhookAt(branchId),
+    ]);
+
+    return {
+      providerMode: healthResult.providerMode,
+      connection: healthResult.connection,
+      envChecklist: healthResult.env.checklist,
+      webhook: {
+        callbackPath: '/api/v1/whatsapp/webhook',
+        verifyTokenConfigured: healthResult.env.checklist.verifyToken,
+        signatureCheckEnabled: healthResult.env.checklist.appSecret,
+        lastWebhookReceivedAt,
+      },
+      queue,
+      templateSummary: this.summarizeTemplates(templateRows),
+    };
+  }
+
+  async testConnection(
+    _branchId: string,
+    user?: ActorLike,
+  ): Promise<WhatsappTestConnectionResponse> {
+    this.assertSettingsAdmin(user);
+    const result = await this.resolveConnectionHealth(true);
+
+    return {
+      ok: result.ok,
+      latencyMs: result.latencyMs,
+      providerMode: result.providerMode,
+      connection: result.connection,
+      ...(result.error ? { error: result.error } : {}),
+    };
+  }
+
+  async syncTemplatesFromMeta(
+    branchId: string,
+    user?: ActorLike,
+  ): Promise<WhatsappSyncTemplatesResponse> {
+    this.assertSettingsAdmin(user);
+    const localRows = await this.ensureTemplatesSeeded(branchId);
+    const providerMode = this.getProviderMode();
+    const env = this.readWhatsappEnvConfig();
+
+    if (providerMode === 'MOCK') {
+      return {
+        ok: true,
+        providerMode: 'MOCK',
+        message: 'Mock test mode active — synchronized local branch templates cleanly.',
+        matchedCount: localRows.length,
+        updatedCount: 0,
+        templateSummary: this.summarizeTemplates(localRows),
+        templates: localRows.map((row) => this.shapeTemplateDto(row)),
+      };
+    }
+
+    if (!env.wabaId || !env.accessToken) {
+      return {
+        ok: false,
+        providerMode: 'CLOUD_API',
+        message:
+          'Configure WHATSAPP_WABA_ID and WHATSAPP_ACCESS_TOKEN on the backend server to sync templates from Meta.',
+        matchedCount: 0,
+        updatedCount: 0,
+        templateSummary: this.summarizeTemplates(localRows),
+        templates: localRows.map((row) => this.shapeTemplateDto(row)),
+      };
+    }
+
+    try {
+      const remoteTemplates = await fetchMetaTemplates({
+        wabaId: env.wabaId,
+        accessToken: env.accessToken,
+        appSecret: env.appSecret,
+        verifyToken: env.verifyToken,
+      });
+
+      const byNameAndLang = new Map<string, (typeof remoteTemplates)[number]>();
+      const byNameOnly = new Map<string, (typeof remoteTemplates)[number]>();
+      for (const remote of remoteTemplates) {
+        const lowerName = remote.name.toLowerCase();
+        if (!byNameOnly.has(lowerName)) {
+          byNameOnly.set(lowerName, remote);
+        }
+        if (remote.language) {
+          byNameAndLang.set(`${lowerName}:${remote.language.toLowerCase()}`, remote);
+        }
+      }
+
+      let matchedCount = 0;
+      let updatedCount = 0;
+
+      for (const row of localRows) {
+        const lowerName = String(row.metaTemplateName || '').toLowerCase();
+        const lowerLang = String(row.metaLanguage || 'en').toLowerCase();
+        const remote =
+          byNameAndLang.get(`${lowerName}:${lowerLang}`) ?? byNameOnly.get(lowerName);
+        if (!remote) continue;
+
+        matchedCount += 1;
+        const nextStatus = this.mapRemoteTemplateStatus(
+          remote.status,
+          row.metaStatus as WhatsappTemplateStatus,
+        );
+        const nextRejectionNote =
+          nextStatus === 'REJECTED'
+            ? remote.rejectedReason ?? row.metaRejectionNote ?? 'Rejected by Meta template review.'
+            : null;
+
+        if (
+          nextStatus !== row.metaStatus ||
+          (nextRejectionNote ?? null) !== (row.metaRejectionNote ?? null)
+        ) {
+          await this.prisma.whatsappTemplate.update({
+            where: { id: row.id },
+            data: {
+              metaStatus: nextStatus,
+              metaRejectionNote: nextRejectionNote,
+            },
+          });
+          updatedCount += 1;
+        }
+      }
+
+      const refreshedRows = await this.ensureTemplatesSeeded(branchId);
+      return {
+        ok: true,
+        providerMode: 'CLOUD_API',
+        message:
+          matchedCount === 0
+            ? 'Connected to Meta Business Manager; no matching branch template names found yet.'
+            : `Synced ${matchedCount} matching template(s) from Meta (${updatedCount} updated).`,
+        matchedCount,
+        updatedCount,
+        templateSummary: this.summarizeTemplates(refreshedRows),
+        templates: refreshedRows.map((row) => this.shapeTemplateDto(row)),
+      };
+    } catch (err: unknown) {
+      const safeMsg = sanitizeMetaErrorMessage(err, env.secrets);
+      return {
+        ok: false,
+        providerMode: 'CLOUD_API',
+        message: safeMsg,
+        matchedCount: 0,
+        updatedCount: 0,
+        templateSummary: this.summarizeTemplates(localRows),
+        templates: localRows.map((row) => this.shapeTemplateDto(row)),
+      };
+    }
+  }
+
+  async getUsageStats(
+    branchId: string,
+    monthInput?: string,
+    user?: ActorLike,
+  ): Promise<WhatsappUsageStatsResponse> {
+    this.assertSettingsAdmin(user);
+
+    const now = new Date();
+    const todayIst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now);
+    const currentMonth = todayIst.slice(0, 7);
+    const month =
+      monthInput && /^\d{4}-(0[1-9]|1[0-2])$/.test(monthInput.trim())
+        ? monthInput.trim()
+        : currentMonth;
+
+    const [yearStr, monthStr] = month.split('-');
+    const yearNum = Number(yearStr);
+    const monthNum = Number(monthStr);
+    const daysInMonth = new Date(Date.UTC(yearNum, monthNum, 0)).getUTCDate();
+
+    const startDate = `${month}-01`;
+    const endDate = `${month}-${String(daysInMonth).padStart(2, '0')}`;
+    const monthStartUtc = new Date(`${startDate}T00:00:00.000+05:30`);
+    const monthEndUtc = new Date(`${endDate}T23:59:59.999+05:30`);
+    const todayStartUtc = new Date(`${todayIst}T00:00:00.000+05:30`);
+    const todayEndUtc = new Date(`${todayIst}T23:59:59.999+05:30`);
+
+    const [todaySent, monthLogs] = await Promise.all([
+      this.prisma.whatsappLog.count({
+        where: {
+          branchId,
+          createdAt: { gte: todayStartUtc, lte: todayEndUtc },
+          status: { in: ['SENT', 'DELIVERED', 'READ'] },
+        },
+      }),
+      this.prisma.whatsappLog.findMany({
+        where: {
+          branchId,
+          createdAt: { gte: monthStartUtc, lte: monthEndUtc },
+        },
+        select: {
+          category: true,
+          status: true,
+          providerMode: true,
+          createdAt: true,
+        },
+      }),
+    ]);
+
+    let queued = 0;
+    let sent = 0;
+    let delivered = 0;
+    let read = 0;
+    let failed = 0;
+    let nonFailedAll = 0;
+    let nonFailedCloud = 0;
+
+    const categoryMap = new Map<WhatsappCategory, WhatsappUsageCategoryItem>(
+      ALL_WHATSAPP_CATEGORIES.map((category) => [
+        category,
+        { category, total: 0, delivered: 0, failed: 0 },
+      ]),
+    );
+
+    const lastDayToSeed =
+      month === currentMonth
+        ? Number(todayIst.slice(8, 10))
+        : month < currentMonth
+          ? daysInMonth
+          : 0;
+
+    const dailyMap = new Map<string, WhatsappUsageDailyPoint>();
+    for (let day = 1; day <= lastDayToSeed; day += 1) {
+      const dateStr = `${month}-${String(day).padStart(2, '0')}`;
+      dailyMap.set(dateStr, { date: dateStr, sent: 0, delivered: 0, failed: 0 });
+    }
+
+    const istDateFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' });
+
+    for (const row of monthLogs) {
+      if (row.status === 'QUEUED') queued += 1;
+      else if (row.status === 'SENT') sent += 1;
+      else if (row.status === 'DELIVERED') delivered += 1;
+      else if (row.status === 'READ') read += 1;
+      else if (row.status === 'FAILED') failed += 1;
+
+      if (row.status !== 'FAILED') {
+        nonFailedAll += 1;
+        if (row.providerMode === 'CLOUD_API') {
+          nonFailedCloud += 1;
+        }
+      }
+
+      const catItem = categoryMap.get(row.category as WhatsappCategory);
+      if (catItem) {
+        catItem.total += 1;
+        if (row.status === 'DELIVERED' || row.status === 'READ') {
+          catItem.delivered += 1;
+        } else if (row.status === 'FAILED') {
+          catItem.failed += 1;
+        }
+      }
+
+      const dayKey = istDateFormatter.format(row.createdAt);
+      const dayEntry = dailyMap.get(dayKey) ?? {
+        date: dayKey,
+        sent: 0,
+        delivered: 0,
+        failed: 0,
+      };
+      if (row.status === 'SENT' || row.status === 'DELIVERED' || row.status === 'READ') {
+        dayEntry.sent += 1;
+      }
+      if (row.status === 'DELIVERED' || row.status === 'READ') {
+        dayEntry.delivered += 1;
+      } else if (row.status === 'FAILED') {
+        dayEntry.failed += 1;
+      }
+      dailyMap.set(dayKey, dayEntry);
+    }
+
+    const monthTotal = monthLogs.length;
+    const dispatchedTotal = sent + delivered + read + failed;
+    const cumulativeDelivered = delivered + read;
+
+    const deliveryRatePercent =
+      dispatchedTotal > 0
+        ? Math.round((cumulativeDelivered / dispatchedTotal) * 1000) / 10
+        : 0;
+    const readRatePercent =
+      dispatchedTotal > 0
+        ? Math.round((read / dispatchedTotal) * 1000) / 10
+        : 0;
+
+    const gstInclusiveRateInr = WHATSAPP_META_UTILITY_BASE_INR * WHATSAPP_META_GST_MULTIPLIER;
+    const roundInr = (val: number) => Math.round(val * 100) / 100;
+
+    return {
+      period: {
+        month,
+        startDate,
+        endDate,
+      },
+      totals: {
+        todaySent,
+        monthTotal,
+        queued,
+        sent,
+        delivered,
+        read,
+        failed,
+        deliveryRatePercent,
+        readRatePercent,
+        actualEstimatedCostInr: roundInr(nonFailedCloud * gstInclusiveRateInr),
+        projectedCloudCostInr: roundInr(nonFailedAll * gstInclusiveRateInr),
+      },
+      byCategory: ALL_WHATSAPP_CATEGORIES.map((category) => categoryMap.get(category)!),
+      dailySeries: Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
+    };
   }
 }
