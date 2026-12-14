@@ -2,17 +2,17 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Building2, Eye, EyeOff } from 'lucide-react';
+import { Building2 } from 'lucide-react';
 import { toast } from 'sonner';
+import type { CredentialEmailDeliveryResult } from '@nkc/shared-types';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { getRoleDisplayName } from '@/lib/rbac';
 import { RoleSidebarAccessPreview } from '@/components/staff/role-access-preview';
-import {
-  isStrongPassword,
-  PasswordStrengthChecklist,
-} from '@/components/auth/password-strength';
+import { SmartPasswordField } from '@/components/staff/smart-password-field';
+import type { CreatedStaffCredentialsSummary } from '@/components/staff/credentials-confirmation-dialog';
+import { isStrongPassword } from '@/components/auth/password-strength';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -61,6 +61,7 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 interface CreateStaffDialogProps {
   isOpen: boolean;
   onClose: () => void;
+  onCreated?: (summary: CreatedStaffCredentialsSummary) => void;
   roles: StaffRoleOption[];
   activeBranches: StaffBranchOption[];
   isCallerSuperAdmin: boolean;
@@ -71,6 +72,7 @@ interface CreateStaffDialogProps {
 export function CreateStaffDialog({
   isOpen,
   onClose,
+  onCreated,
   roles,
   activeBranches,
   isCallerSuperAdmin,
@@ -78,7 +80,6 @@ export function CreateStaffDialog({
   assignedBranchLabel,
 }: CreateStaffDialogProps) {
   const queryClient = useQueryClient();
-  const [showPassword, setShowPassword] = useState(false);
   const [formData, setFormData] = useState({
     name: '',
     phone: '',
@@ -87,6 +88,7 @@ export function CreateStaffDialog({
     password: '',
     roleId: '',
     branchId: defaultBranchId,
+    sendCredentialsEmail: true,
   });
   const [formErrors, setFormErrors] = useState<{
     name?: string;
@@ -99,7 +101,6 @@ export function CreateStaffDialog({
 
   useEffect(() => {
     if (!isOpen) return;
-    setShowPassword(false);
     setFormErrors({});
     setFormData({
       name: '',
@@ -109,6 +110,7 @@ export function CreateStaffDialog({
       password: '',
       roleId: '',
       branchId: defaultBranchId,
+      sendCredentialsEmail: true,
     });
   }, [isOpen, defaultBranchId]);
 
@@ -134,11 +136,57 @@ export function CreateStaffDialog({
       password: string;
       roleId: string;
       branchId?: string;
-    }) => apiClient.post('/users', payload),
-    onSuccess: () => {
+      sendCredentialsEmail: boolean;
+    }) =>
+      apiClient.post<{
+        email: string;
+        name?: string | null;
+        role?: StaffRoleOption | null;
+        branch?: { id: string; name: string; code: string } | null;
+        credentialEmail?: CredentialEmailDeliveryResult;
+      }>('/users', payload),
+    onSuccess: (response, variables) => {
       queryClient.invalidateQueries({ queryKey: ['staff-users'] });
-      toast.success('Staff account created successfully.');
+
+      const recipient = response.data?.email || variables.email;
+      const credentialEmail: CredentialEmailDeliveryResult = response.data?.credentialEmail ?? {
+        attempted: variables.sendCredentialsEmail,
+        sent: false,
+        recipient,
+      };
+
+      if (credentialEmail.sent) {
+        toast.success(`Staff account created and login credentials sent to ${credentialEmail.recipient}.`);
+      } else if (credentialEmail.attempted) {
+        toast.warning(
+          'Staff account created, but email delivery failed. Please copy and share the credentials manually.',
+        );
+      } else {
+        toast.success('Staff account created. Please copy and share the credentials manually.');
+      }
+
+      const roleName =
+        response.data?.role?.name ??
+        roles.find((r) => r.id === variables.roleId)?.name ??
+        'STAFF';
+      const branchName =
+        response.data?.branch?.name ?? selectedCreateBranchName ?? null;
+      const loginUrl =
+        typeof window !== 'undefined' ? `${window.location.origin}/login` : '/login';
+
+      const summary: CreatedStaffCredentialsSummary = {
+        name: response.data?.name || variables.name,
+        email: recipient,
+        roleLabel: getRoleDisplayName(roleName),
+        branchName,
+        temporaryPassword: variables.password,
+        loginUrl,
+        credentialEmail,
+      };
+
+      setFormData((prev) => ({ ...prev, password: '' }));
       onClose();
+      onCreated?.(summary);
     },
     onError: (err: unknown) => {
       toast.error(getApiErrorMessage(err, 'Failed to create staff account.'));
@@ -176,7 +224,7 @@ export function CreateStaffDialog({
     }
     if (!isStrongPassword(formData.password)) {
       errors.password =
-        'Password must be at least 12 characters with uppercase, lowercase, number, and special character.';
+        'Password must be at least 12 characters with uppercase, lowercase, number, symbol, and no spaces.';
     }
 
     if (Object.keys(errors).length > 0) {
@@ -194,6 +242,7 @@ export function CreateStaffDialog({
       password: formData.password,
       roleId: formData.roleId,
       branchId: resolvedBranchId,
+      sendCredentialsEmail: formData.sendCredentialsEmail,
     });
   };
 
@@ -377,43 +426,20 @@ export function CreateStaffDialog({
             branchName={selectedCreateBranchName}
           />
 
-          <div className="space-y-2">
-            <Label htmlFor="staff-password">
-              Temporary Password <span className="text-destructive">*</span>
-            </Label>
-            <div className="relative">
-              <Input
-                id="staff-password"
-                type={showPassword ? 'text' : 'password'}
-                required
-                aria-invalid={!!formErrors.password}
-                placeholder="Minimum 12 characters"
-                className="pr-10"
-                value={formData.password}
-                onChange={(e) => {
-                  setFormErrors((prev) => ({ ...prev, password: undefined }));
-                  setFormData({ ...formData, password: e.target.value });
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                aria-pressed={showPassword}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {showPassword ? (
-                  <EyeOff className="h-4 w-4" aria-hidden="true" />
-                ) : (
-                  <Eye className="h-4 w-4" aria-hidden="true" />
-                )}
-              </button>
-            </div>
-            <PasswordStrengthChecklist password={formData.password} />
-            {formErrors.password && (
-              <p className="text-xs font-medium text-destructive">{formErrors.password}</p>
-            )}
-          </div>
+          <SmartPasswordField
+            id="staff-password"
+            password={formData.password}
+            onPasswordChange={(nextPassword) => {
+              setFormErrors((prev) => ({ ...prev, password: undefined }));
+              setFormData((prev) => ({ ...prev, password: nextPassword }));
+            }}
+            email={formData.email}
+            error={formErrors.password}
+            sendCredentialsEmail={formData.sendCredentialsEmail}
+            onSendCredentialsEmailChange={(checked) =>
+              setFormData((prev) => ({ ...prev, sendCredentialsEmail: checked }))
+            }
+          />
 
           <DialogFooter className="border-t border-border pt-4">
             <Button

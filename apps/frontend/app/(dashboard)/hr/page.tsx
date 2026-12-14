@@ -24,6 +24,10 @@ import {
 import { apiClient } from '@/lib/api/client';
 import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { AddTeacherModal } from './components/add-teacher-modal';
+import {
+  StaffCredentialsConfirmationDialog,
+  type CreatedStaffCredentialsSummary,
+} from '@/components/staff/credentials-confirmation-dialog';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -123,6 +127,8 @@ export default function TeacherDirectoryPage() {
 
   const [staffView, setStaffView] = useState<'TEACHING' | 'NON_TEACHING'>('TEACHING');
   const [isOpen, setIsOpen] = useState(false);
+  const [createdCredentials, setCreatedCredentials] =
+    useState<CreatedStaffCredentialsSummary | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [payFilter, setPayFilter] = useState<'ALL' | 'FIXED' | 'HOURLY'>('ALL');
 
@@ -633,7 +639,16 @@ export default function TeacherDirectoryPage() {
         </>
       )}
 
-      <AddTeacherModal isOpen={isOpen} onClose={() => setIsOpen(false)} />
+      <AddTeacherModal
+        isOpen={isOpen}
+        onClose={() => setIsOpen(false)}
+        onAccountCreated={(summary) => setCreatedCredentials(summary)}
+      />
+
+      <StaffCredentialsConfirmationDialog
+        credentials={createdCredentials}
+        onClose={() => setCreatedCredentials(null)}
+      />
     </div>
   );
 }

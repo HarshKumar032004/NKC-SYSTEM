@@ -24,6 +24,10 @@ import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { getRoleDisplayName, isStudentRole } from '@/lib/rbac';
 import { RolePermissionsOverviewPanel } from '@/components/staff/role-access-preview';
+import {
+  StaffCredentialsConfirmationDialog,
+  type CreatedStaffCredentialsSummary,
+} from '@/components/staff/credentials-confirmation-dialog';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge, StatusBadge } from '@/components/ui/badge';
@@ -117,6 +121,8 @@ export default function StaffPage() {
   const isCallerSuperAdmin = currentUser?.role === 'SUPER_ADMIN';
 
   const [isOpen, setIsOpen] = useState(false);
+  const [createdCredentials, setCreatedCredentials] =
+    useState<CreatedStaffCredentialsSummary | null>(null);
   const [editingUser, setEditingUser] = useState<StaffUser | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -606,11 +612,17 @@ export default function StaffPage() {
       <CreateStaffDialog
         isOpen={isOpen}
         onClose={() => setIsOpen(false)}
+        onCreated={(summary) => setCreatedCredentials(summary)}
         roles={roles}
         activeBranches={activeBranches}
         isCallerSuperAdmin={isCallerSuperAdmin}
         defaultBranchId={defaultCreateBranchId}
         assignedBranchLabel={assignedBranchLabel}
+      />
+
+      <StaffCredentialsConfirmationDialog
+        credentials={createdCredentials}
+        onClose={() => setCreatedCredentials(null)}
       />
 
       <EditStaffDialog

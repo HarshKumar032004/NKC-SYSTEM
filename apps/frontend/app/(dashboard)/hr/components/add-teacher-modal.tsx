@@ -2,15 +2,14 @@
 
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Eye, EyeOff } from 'lucide-react';
 import { toast } from 'sonner';
+import type { CredentialEmailDeliveryResult } from '@nkc/shared-types';
 
 import { apiClient } from '@/lib/api/client';
 import { getApiErrorMessage } from '@/lib/api-error';
-import {
-  isStrongPassword,
-  PasswordStrengthChecklist,
-} from '@/components/auth/password-strength';
+import { SmartPasswordField } from '@/components/staff/smart-password-field';
+import type { CreatedStaffCredentialsSummary } from '@/components/staff/credentials-confirmation-dialog';
+import { isStrongPassword } from '@/components/auth/password-strength';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -33,6 +32,7 @@ const DEFAULT_FORM_DATA = {
   createAccount: false,
   email: '',
   password: '',
+  sendCredentialsEmail: true,
   specialization: '',
   baseSalary: '',
   hourlyRate: '',
@@ -41,11 +41,15 @@ const DEFAULT_FORM_DATA = {
 interface AddTeacherModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onAccountCreated?: (summary: CreatedStaffCredentialsSummary) => void;
 }
 
-export function AddTeacherModal({ isOpen, onClose }: AddTeacherModalProps) {
+export function AddTeacherModal({
+  isOpen,
+  onClose,
+  onAccountCreated,
+}: AddTeacherModalProps) {
   const queryClient = useQueryClient();
-  const [showPassword, setShowPassword] = useState(false);
   const [formData, setFormData] = useState(DEFAULT_FORM_DATA);
   const [formErrors, setFormErrors] = useState<{
     name?: string;
@@ -58,7 +62,6 @@ export function AddTeacherModal({ isOpen, onClose }: AddTeacherModalProps) {
     if (!isOpen) return;
     setFormData(DEFAULT_FORM_DATA);
     setFormErrors({});
-    setShowPassword(false);
   }, [isOpen]);
 
   const createMutation = useMutation({
@@ -69,18 +72,51 @@ export function AddTeacherModal({ isOpen, onClose }: AddTeacherModalProps) {
       createAccount: boolean;
       email: string;
       password: string;
+      sendCredentialsEmail: boolean;
       specialization: string;
       baseSalary: number;
       hourlyRate: number;
     }) => {
-      return apiClient.post('/hr/teachers', data);
+      return apiClient.post<{
+        credentialEmail?: CredentialEmailDeliveryResult;
+      }>('/hr/teachers', data);
     },
-    onSuccess: () => {
+    onSuccess: (response, variables) => {
       queryClient.invalidateQueries({ queryKey: ['teachers'] });
       queryClient.invalidateQueries({ queryKey: ['hr-overview'] });
       queryClient.invalidateQueries({ queryKey: ['employees'] });
       queryClient.invalidateQueries({ queryKey: ['payroll-ledger'] });
+
+      if (variables.createAccount && response.data?.credentialEmail) {
+        const ce = response.data.credentialEmail;
+        if (ce.sent) {
+          toast.success(`Teacher created and login credentials sent to ${ce.recipient}.`);
+        } else if (ce.attempted) {
+          toast.warning(
+            'Teacher created, but email delivery failed. Please copy and share the credentials manually.',
+          );
+        } else {
+          toast.success('Teacher created and synced. Share login credentials manually.');
+        }
+
+        const loginUrl =
+          typeof window !== 'undefined' ? `${window.location.origin}/login` : '/login';
+        const summary: CreatedStaffCredentialsSummary = {
+          name: variables.name,
+          email: ce.recipient,
+          roleLabel: 'Faculty',
+          temporaryPassword: variables.password,
+          loginUrl,
+          credentialEmail: ce,
+        };
+        setFormData(DEFAULT_FORM_DATA);
+        onClose();
+        onAccountCreated?.(summary);
+        return;
+      }
+
       toast.success('Teacher created and synced to Employees directory.');
+      setFormData(DEFAULT_FORM_DATA);
       onClose();
     },
     onError: (error: unknown) => {
@@ -282,66 +318,44 @@ export function AddTeacherModal({ isOpen, onClose }: AddTeacherModalProps) {
 
             {formData.createAccount && (
               <div className="space-y-3 border-t border-border/80 pt-3">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="teacher-email">
-                      Email Address <span className="text-destructive">*</span>
-                    </Label>
-                    <Input
-                      id="teacher-email"
-                      type="email"
-                      required={formData.createAccount}
-                      aria-invalid={!!formErrors.email}
-                      className="bg-card"
-                      value={formData.email}
-                      onChange={(e) => {
-                        setFormErrors((prev) => ({ ...prev, email: undefined }));
-                        setFormData({ ...formData, email: e.target.value });
-                      }}
-                      placeholder="faculty@nkcinstitute.in"
-                    />
-                    {formErrors.email && (
-                      <p className="text-xs font-medium text-destructive">{formErrors.email}</p>
-                    )}
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="teacher-password">
-                      Temporary Password <span className="text-destructive">*</span>
-                    </Label>
-                    <div className="relative">
-                      <Input
-                        id="teacher-password"
-                        type={showPassword ? 'text' : 'password'}
-                        required={formData.createAccount}
-                        aria-invalid={!!formErrors.password}
-                        className="bg-card pr-10"
-                        placeholder="Minimum 12 characters"
-                        value={formData.password}
-                        onChange={(e) => {
-                          setFormErrors((prev) => ({ ...prev, password: undefined }));
-                          setFormData({ ...formData, password: e.target.value });
-                        }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((prev) => !prev)}
-                        aria-label={showPassword ? 'Hide password' : 'Show password'}
-                        aria-pressed={showPassword}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        {showPassword ? (
-                          <EyeOff className="h-4 w-4" aria-hidden="true" />
-                        ) : (
-                          <Eye className="h-4 w-4" aria-hidden="true" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="teacher-email">
+                    Email Address <span className="text-destructive">*</span>
+                  </Label>
+                  <Input
+                    id="teacher-email"
+                    type="email"
+                    required={formData.createAccount}
+                    aria-invalid={!!formErrors.email}
+                    className="bg-card"
+                    value={formData.email}
+                    onChange={(e) => {
+                      setFormErrors((prev) => ({ ...prev, email: undefined }));
+                      setFormData({ ...formData, email: e.target.value });
+                    }}
+                    placeholder="faculty@nkcinstitute.in"
+                  />
+                  {formErrors.email && (
+                    <p className="text-xs font-medium text-destructive">{formErrors.email}</p>
+                  )}
                 </div>
-                <PasswordStrengthChecklist password={formData.password} />
-                {formErrors.password && (
-                  <p className="text-xs font-medium text-destructive">{formErrors.password}</p>
-                )}
+
+                <SmartPasswordField
+                  id="teacher-password"
+                  required={formData.createAccount}
+                  password={formData.password}
+                  onPasswordChange={(nextPassword) => {
+                    setFormErrors((prev) => ({ ...prev, password: undefined }));
+                    setFormData((prev) => ({ ...prev, password: nextPassword }));
+                  }}
+                  email={formData.email}
+                  error={formErrors.password}
+                  inputClassName="bg-card"
+                  sendCredentialsEmail={formData.sendCredentialsEmail}
+                  onSendCredentialsEmailChange={(checked) =>
+                    setFormData((prev) => ({ ...prev, sendCredentialsEmail: checked }))
+                  }
+                />
               </div>
             )}
           </div>
