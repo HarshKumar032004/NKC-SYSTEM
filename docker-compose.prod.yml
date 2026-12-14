@@ -1,0 +1,98 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: nkc-prod-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: nkc_prod
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      NKC_APP_PASSWORD: ${NKC_APP_PASSWORD}
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - nkc_prod_pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init-nkc-app.sh:/docker-entrypoint-initdb.d/init-nkc-app.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d nkc_prod"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - nkc_prod_net
+
+  redis:
+    image: redis:7-alpine
+    container_name: nkc-prod-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD}", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - nkc_prod_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - nkc_prod_net
+
+  backend:
+    build:
+      context: .
+      dockerfile: apps/backend/Dockerfile
+    container_name: nkc-prod-backend
+    restart: unless-stopped
+    env_file:
+      - .env.docker
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      API_PREFIX: api/v1
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_USER: nkc_app
+      DATABASE_PASSWORD: ${NKC_APP_PASSWORD}
+      DATABASE_NAME: nkc_prod
+      DATABASE_URL: postgresql://nkc_app:${NKC_APP_PASSWORD}@postgres:5432/nkc_prod?schema=public
+      DIRECT_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/nkc_prod?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_URL: redis://default:${REDIS_PASSWORD}@redis:6379
+    ports:
+      - "3001:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - nkc_prod_net
+
+  frontend:
+    build:
+      context: .
+      dockerfile: apps/frontend/Dockerfile
+      args:
+        NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-http://localhost:3001}
+    container_name: nkc-prod-frontend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      BACKEND_URL: http://backend:3001
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
+      NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-http://localhost:3001}
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    networks:
+      - nkc_prod_net
+
+volumes:
+  nkc_prod_pgdata:
+  nkc_prod_redisdata:
+
+networks:
+  nkc_prod_net:
+    driver: bridge
