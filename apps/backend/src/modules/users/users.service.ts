@@ -3,7 +3,9 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import * as argon2 from 'argon2';
 import {
@@ -18,12 +20,20 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
+import { AuditAction } from '@prisma/client';
+import {
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  type CredentialEmailDeliveryResult,
+} from '@nkc/shared-types';
 import { PrismaService } from '../../prisma/prisma.service';
 import { checkPwnedPassword } from '../../utils/pwned-password.util';
 import { JwtPayload } from '../../auth/interfaces/jwt-payload.interface';
 import { EmptyToUndefined, TrimString } from '../../common/dto/trim.decorator';
 import { tenantAls } from '../../common/tenant/tenant.context';
 import { invalidateAuthUserCache } from '../../common/cache/hot-lookup-cache';
+import { AuditService } from '../audit/audit.service';
+import { EmailService } from '../email/email.service';
 
 export class CreateUserDto {
   @TrimString()
@@ -52,9 +62,15 @@ export class CreateUserDto {
   email!: string;
 
   @IsString()
+  @MaxLength(PASSWORD_MAX_LENGTH, {
+    message: `Password must not exceed ${PASSWORD_MAX_LENGTH} characters.`,
+  })
+  @Matches(/^\S+$/, {
+    message: 'Password must not contain spaces or whitespace.',
+  })
   @IsStrongPassword(
     {
-      minLength: 12,
+      minLength: PASSWORD_MIN_LENGTH,
       minLowercase: 1,
       minUppercase: 1,
       minNumbers: 1,
@@ -73,6 +89,10 @@ export class CreateUserDto {
   @IsOptional()
   @IsUUID('4', { message: 'Please select a valid branch.' })
   branchId?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  sendCredentialsEmail?: boolean;
 }
 
 export class UpdateUserDto {
@@ -134,7 +154,37 @@ export interface BranchSummary {
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(UsersService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly emailService?: EmailService,
+    @Optional() private readonly auditService?: AuditService,
+  ) {}
+
+  private async resolveInstituteDisplayName(
+    branchId: string,
+    fallbackBranchName: string,
+  ): Promise<string> {
+    if (
+      !this.prisma.instituteSettings ||
+      typeof (this.prisma.instituteSettings as any).findUnique !== 'function'
+    ) {
+      return fallbackBranchName;
+    }
+
+    const current = tenantAls.getStore();
+    const settings = await tenantAls
+      .run({ branchId, bypassRls: false, requestId: current?.requestId }, async () =>
+        this.prisma.instituteSettings.findUnique({
+          where: { branchId },
+          select: { displayName: true },
+        }),
+      )
+      .catch(() => null);
+
+    return settings?.displayName?.trim() || fallbackBranchName;
+  }
 
   private async verifyActiveBranch(branchId: string): Promise<BranchSummary> {
     if (!this.prisma.branch || typeof (this.prisma.branch as any).findFirst !== 'function') {
@@ -208,7 +258,11 @@ export class UsersService {
     });
   }
 
-  async create(dto: CreateUserDto, currentUser: JwtPayload) {
+  async create(
+    dto: CreateUserDto,
+    currentUser: JwtPayload,
+    auditContext?: { ipAddress?: string | null; userAgent?: string | null },
+  ) {
     const targetRole = await this.prisma.role.findUnique({ where: { id: dto.roleId } });
     if (!targetRole) {
       throw new BadRequestException('Selected role does not exist.');
@@ -266,23 +320,160 @@ export class UsersService {
 
     const passwordHash = await argon2.hash(dto.password);
 
-    const created = await this.prisma.user.create({
-      data: {
-        name: dto.name.trim(),
-        phone: dto.phone.trim(),
-        designation: dto.designation?.trim() || null,
-        email: normalizedEmail,
-        passwordHash,
-        roleId: dto.roleId,
+    const currentAls = tenantAls.getStore();
+    const created = await tenantAls.run(
+      {
         branchId: resolvedBranchId,
-        isActive: true,
+        bypassRls: currentUser?.role === 'SUPER_ADMIN',
+        requestId: currentAls?.requestId,
       },
-      select: USER_SAFE_SELECT,
-    });
+      async () =>
+        this.prisma.user.create({
+          data: {
+            name: dto.name.trim(),
+            phone: dto.phone.trim(),
+            designation: dto.designation?.trim() || null,
+            email: normalizedEmail,
+            passwordHash,
+            roleId: dto.roleId,
+            branchId: resolvedBranchId,
+            isActive: true,
+          },
+          select: USER_SAFE_SELECT,
+        }),
+    );
+
+    const shouldSendEmail = dto.sendCredentialsEmail !== false;
+    let credentialEmail: CredentialEmailDeliveryResult;
+
+    if (!shouldSendEmail) {
+      credentialEmail = {
+        attempted: false,
+        sent: false,
+        recipient: normalizedEmail,
+      };
+    } else if (!this.emailService) {
+      credentialEmail = {
+        attempted: true,
+        sent: false,
+        recipient: normalizedEmail,
+        errorMessage: 'Email delivery service is unavailable.',
+      };
+    } else {
+      const instituteName = await this.resolveInstituteDisplayName(resolvedBranchId, branch.name);
+      try {
+        await this.emailService.sendStaffCredentialsEmail({
+          recipientEmail: normalizedEmail,
+          fullName: created.name || normalizedEmail,
+          roleName: targetRole.name,
+          instituteName,
+          branchName: branch.name,
+          temporaryPassword: dto.password,
+          requireMfaSetup: targetRole.name === 'SUPER_ADMIN',
+        });
+        credentialEmail = {
+          attempted: true,
+          sent: true,
+          recipient: normalizedEmail,
+        };
+      } catch (err: unknown) {
+        const rawErrMsg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to deliver login credentials email right now.';
+        const safeErrMsg =
+          dto.password && rawErrMsg.includes(dto.password)
+            ? 'Email delivery failed.'
+            : rawErrMsg;
+        this.logger.warn(
+          `Staff account ${created.id} created for ${normalizedEmail}, but welcome email dispatch failed: ${safeErrMsg}`,
+        );
+        credentialEmail = {
+          attempted: true,
+          sent: false,
+          recipient: normalizedEmail,
+          errorMessage: safeErrMsg,
+        };
+      }
+    }
+
+    const actorId = currentUser?.id || currentUser?.sub || null;
+    const actorName = currentUser?.name?.trim() || currentUser?.email || null;
+    const emailOutcome = credentialEmail.sent
+      ? 'credentials email sent'
+      : credentialEmail.attempted
+        ? 'credentials email failed'
+        : 'credentials email skipped';
+    const auditPayload = {
+      userId: actorId,
+      branchId: resolvedBranchId,
+      branchName: branch.name,
+      actorName,
+      actorRole: currentUser?.role ?? null,
+      module: 'STAFF',
+      action: AuditAction.CREATE,
+      entity: 'User',
+      entityId: created.id,
+      summary: `Created staff account (${normalizedEmail}, role: ${targetRole.name}) — ${emailOutcome}`,
+      newData: {
+        id: created.id,
+        name: created.name,
+        email: normalizedEmail,
+        role: targetRole.name,
+        branchId: resolvedBranchId,
+        credentialEmailAttempted: credentialEmail.attempted,
+        credentialEmailSent: credentialEmail.sent,
+      },
+      ipAddress: auditContext?.ipAddress ?? null,
+      userAgent: auditContext?.userAgent ?? null,
+    };
+
+    if (this.auditService) {
+      await tenantAls.run(
+        {
+          branchId: resolvedBranchId,
+          bypassRls: currentUser?.role === 'SUPER_ADMIN',
+          requestId: currentAls?.requestId,
+        },
+        async () => {
+          await this.auditService!.record(auditPayload);
+        },
+      );
+    } else if (typeof (this.prisma as any).auditLog?.create === 'function') {
+      await tenantAls
+        .run(
+          {
+            branchId: resolvedBranchId,
+            bypassRls: currentUser?.role === 'SUPER_ADMIN',
+            requestId: currentAls?.requestId,
+          },
+          async () => {
+            await (this.prisma as any).auditLog.create({
+              data: {
+                userId: auditPayload.userId,
+                branchId: auditPayload.branchId,
+                branchName: auditPayload.branchName,
+                actorName: auditPayload.actorName,
+                actorRole: auditPayload.actorRole,
+                module: auditPayload.module,
+                action: auditPayload.action,
+                entity: auditPayload.entity,
+                entityId: auditPayload.entityId,
+                summary: auditPayload.summary,
+                newData: auditPayload.newData,
+                ipAddress: auditPayload.ipAddress,
+                userAgent: auditPayload.userAgent,
+              },
+            });
+          },
+        )
+        .catch(() => null);
+    }
 
     return {
       ...created,
       branch,
+      credentialEmail,
     };
   }
 

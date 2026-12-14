@@ -16,6 +16,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 import { PayrollStatus } from '@prisma/client';
+import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '@nkc/shared-types';
 import { EmptyToUndefined, TrimString } from '../../../common/dto/trim.decorator';
 
 const PHONE_REGEX = /^[0-9+\-()\s]{7,20}$/;
@@ -87,9 +88,15 @@ export class CreateTeacherDto {
   @ValidateIf((o) => o.createAccount === true)
   @IsString()
   @IsNotEmpty()
+  @MaxLength(PASSWORD_MAX_LENGTH, {
+    message: `Password must not exceed ${PASSWORD_MAX_LENGTH} characters.`,
+  })
+  @Matches(/^\S+$/, {
+    message: 'Password must not contain spaces or whitespace.',
+  })
   @IsStrongPassword(
     {
-      minLength: 12,
+      minLength: PASSWORD_MIN_LENGTH,
       minLowercase: 1,
       minUppercase: 1,
       minNumbers: 1,
@@ -101,6 +108,10 @@ export class CreateTeacherDto {
     },
   )
   password?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  sendCredentialsEmail?: boolean;
 }
 
 export class UpdateTeacherDto {

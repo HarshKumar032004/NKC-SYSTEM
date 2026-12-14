@@ -1,7 +1,9 @@
 import {
   Injectable,
+  Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   Inject,
   Optional,
 } from '@nestjs/common';
@@ -10,6 +12,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { S3Client } from '@aws-sdk/client-s3';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
+  AuditAction,
   BankTransactionSourceType,
   PayrollStatus,
   DayOfWeek,
@@ -18,8 +21,15 @@ import {
   EmployeeStatus,
 } from '@prisma/client';
 import { parse, differenceInMinutes, getDaysInMonth } from 'date-fns';
-import { resolveStaffGroup, TEACHING_EMPLOYEE_CATEGORIES } from '@nkc/shared-types';
+import {
+  resolveStaffGroup,
+  TEACHING_EMPLOYEE_CATEGORIES,
+  type CredentialEmailDeliveryResult,
+} from '@nkc/shared-types';
 import { checkPwnedPassword } from '../../utils/pwned-password.util';
+import { tenantAls } from '../../common/tenant/tenant.context';
+import { AuditService } from '../audit/audit.service';
+import { EmailService } from '../email/email.service';
 import { STORAGE_CLIENT } from '../storage/storage.module';
 import { BankAccountsService } from '../bank-accounts/bank-accounts.service';
 import {
@@ -31,6 +41,7 @@ import { CreateTeacherDto, UpdatePayrollDto, UpdateTeacherDto } from './dto/hr.d
 
 @Injectable()
 export class HrService {
+  private readonly logger = new Logger(HrService.name);
   private readonly bucketName: string;
 
   constructor(
@@ -39,6 +50,8 @@ export class HrService {
     @Optional() @Inject(STORAGE_CLIENT) private readonly s3Client?: S3Client,
     @Optional() private readonly configService?: ConfigService,
     @Optional() private readonly bankAccountsService?: BankAccountsService,
+    @Optional() private readonly emailService?: EmailService,
+    @Optional() private readonly auditService?: AuditService,
   ) {
     this.bucketName = this.configService?.get<string>('R2_BUCKET_NAME') || 'nkc-ims-vault';
   }
@@ -454,7 +467,11 @@ export class HrService {
   /**
    * Create a new teacher (creates User, TeacherProfile, and synchronized Employee record)
    */
-  async createTeacher(branchId: string, data: CreateTeacherDto) {
+  async createTeacher(
+    branchId: string,
+    data: CreateTeacherDto,
+    actor?: { userId?: string | null; name?: string | null; role?: string | null },
+  ) {
     // 1. Get the FACULTY role
     const role = await this.prisma.role.findUnique({
       where: { name: 'FACULTY' },
@@ -464,9 +481,20 @@ export class HrService {
       throw new BadRequestException('Teacher role not found in system.');
     }
 
+    const normalizedEmail = data.email?.trim().toLowerCase();
+
     if (data.createAccount) {
-      if (!data.email || !data.password) {
+      if (!normalizedEmail || !data.password) {
         throw new BadRequestException('Email and password are required to create an account.');
+      }
+      if (typeof (this.prisma.user as any)?.findFirst === 'function') {
+        const existingUser = await (this.prisma.user as any).findFirst({
+          where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
+          select: { id: true },
+        });
+        if (existingUser) {
+          throw new ConflictException('This email address is already registered.');
+        }
       }
       const isPwned = await checkPwnedPassword(data.password);
       if (isPwned) {
@@ -476,20 +504,33 @@ export class HrService {
       }
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const created = await this.prisma.$transaction(async (tx) => {
       let user = null;
 
-      if (data.createAccount && data.email && data.password) {
+      if (data.createAccount && normalizedEmail && data.password) {
         const argon2 = require('argon2');
         const passwordHash = await argon2.hash(data.password);
 
         user = await tx.user.create({
           data: {
-            email: data.email,
+            name: data.name.trim(),
+            phone: data.phone?.trim() || null,
+            designation: data.specialization?.trim() || 'Faculty',
+            email: normalizedEmail,
             passwordHash,
             roleId: role.id,
             branchId,
             isActive: true,
+          },
+          select: {
+            id: true,
+            name: true,
+            phone: true,
+            designation: true,
+            email: true,
+            branchId: true,
+            isActive: true,
+            createdAt: true,
           },
         });
       }
@@ -524,7 +565,7 @@ export class HrService {
           category: EmployeeCategory.TEACHER,
           designation: data.specialization || 'Faculty',
           phone: data.phone || '0000000000',
-          email: data.email || null,
+          email: normalizedEmail || data.email || null,
           address: data.address || null,
           joiningDate,
           baseSalary: data.baseSalary ?? 0,
@@ -537,6 +578,102 @@ export class HrService {
 
       return { user, teacherProfile, employee };
     });
+
+    let credentialEmail: CredentialEmailDeliveryResult | undefined;
+
+    if (data.createAccount && created.user && normalizedEmail && data.password) {
+      const shouldSend = data.sendCredentialsEmail !== false;
+      if (!shouldSend) {
+        credentialEmail = {
+          attempted: false,
+          sent: false,
+          recipient: normalizedEmail,
+        };
+      } else if (!this.emailService) {
+        credentialEmail = {
+          attempted: true,
+          sent: false,
+          recipient: normalizedEmail,
+          errorMessage: 'Email delivery service is unavailable.',
+        };
+      } else {
+        const currentAls = tenantAls.getStore();
+        const [branchRow, settingsRow] = await Promise.all([
+          typeof (this.prisma.branch as any)?.findUnique === 'function'
+            ? this.prisma.branch
+                .findUnique({ where: { id: branchId }, select: { name: true } })
+                .catch(() => null)
+            : Promise.resolve(null),
+          typeof (this.prisma.instituteSettings as any)?.findUnique === 'function'
+            ? this.prisma.instituteSettings
+                .findUnique({ where: { branchId }, select: { displayName: true } })
+                .catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        const branchName = branchRow?.name?.trim() || 'Assigned Campus';
+        const instituteName = settingsRow?.displayName?.trim() || branchName;
+
+        try {
+          await this.emailService.sendStaffCredentialsEmail({
+            recipientEmail: normalizedEmail,
+            fullName: data.name.trim(),
+            roleName: role.name,
+            instituteName,
+            branchName,
+            temporaryPassword: data.password,
+            requireMfaSetup: false,
+          });
+          credentialEmail = {
+            attempted: true,
+            sent: true,
+            recipient: normalizedEmail,
+          };
+        } catch (err: unknown) {
+          const rawMsg =
+            err instanceof Error && err.message
+              ? err.message
+              : 'Unable to deliver login credentials email right now.';
+          const safeMsg =
+            data.password && rawMsg.includes(data.password) ? 'Email delivery failed.' : rawMsg;
+          this.logger.warn(
+            `Teacher account ${created.user.id} created for ${normalizedEmail}, but welcome email dispatch failed: ${safeMsg}`,
+          );
+          credentialEmail = {
+            attempted: true,
+            sent: false,
+            recipient: normalizedEmail,
+            errorMessage: safeMsg,
+          };
+        }
+        void currentAls;
+      }
+    }
+
+    if (this.auditService) {
+      await this.auditService.record({
+        userId: actor?.userId ?? null,
+        branchId,
+        actorName: actor?.name ?? null,
+        actorRole: actor?.role ?? null,
+        module: 'HR',
+        action: AuditAction.CREATE,
+        entity: 'TeacherProfile',
+        entityId: created.teacherProfile.id,
+        summary: `Added teacher "${data.name.trim()}"${credentialEmail ? ` (${credentialEmail.sent ? 'credentials email sent' : credentialEmail.attempted ? 'credentials email failed' : 'credentials email skipped'})` : ''}`,
+        newData: {
+          teacherProfileId: created.teacherProfile.id,
+          employeeId: created.employee.id,
+          userId: created.user?.id ?? null,
+          email: normalizedEmail ?? null,
+          credentialEmailSent: credentialEmail?.sent ?? null,
+        },
+      });
+    }
+
+    return {
+      ...created,
+      ...(credentialEmail ? { credentialEmail } : {}),
+    };
   }
 
   /**

@@ -70,8 +70,16 @@ export class HrController {
       ability.can(Action.Create, 'TeacherProfile') ||
       ability.can(Action.Manage, 'User'),
   )
-  async createTeacher(@ActiveBranch() branchId: string, @Body() data: CreateTeacherDto) {
-    return this.hrService.createTeacher(branchId, data);
+  async createTeacher(
+    @ActiveBranch() branchId: string,
+    @Body() data: CreateTeacherDto,
+    @Req() req: any,
+  ) {
+    return this.hrService.createTeacher(branchId, data, {
+      userId: req?.user?.id || req?.user?.sub || null,
+      name: req?.user?.name || req?.user?.email || null,
+      role: req?.user?.role || null,
+    });
   }
 
   @Get('teachers/:id')

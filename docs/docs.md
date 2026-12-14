@@ -143,7 +143,7 @@ Weekly grid with Academic Session filter toolbar (`?sessionId=`, defaulted to `c
 
 ### `/branches`, `/staff`, `/maintenance`, `/reports`, `/rooms`, `/batches`
 
-- `/staff` — Provision and edit staff accounts with `RoleSidebarAccessPreview` inside Create & Edit modals plus a collapsible `Role Permissions Overview` matrix backed by `getRoleSidebarAccess` in `lib/rbac.ts` (human-readable Sidebar names only, excluding `STUDENT`).
+- `/staff` — Provision and edit staff accounts with `RoleSidebarAccessPreview` inside Create & Edit modals, collapsible `Role Permissions Overview` matrix (`getRoleSidebarAccess`), `SmartPasswordField` (`RANDOM` / `EMAIL_REFERENCE` CSPRNG password generators + shared `evaluatePasswordStrength` checklist + `sendCredentialsEmail` toggle), and one-time `StaffCredentialsConfirmationDialog` (masked reveal, copy shareable message, live email delivery status).
 - `/rooms` — Manage classrooms, labs, halls & facilities (`roomType`, `floor`, `building`, facility presets/tags, `description`, `isActive` scheduling status, filter by room type).
 - `/batches` — Academic Session filtering and standalone Batch CRUD (`7th`–`12th`, `NEET`, `JEE`, custom cohorts) with automatic start/end date sync from the selected `AcademicSession`.
 - `/maintenance` — Rich repair & operating expense ledger (`18` categories, priority, work status, vendor/invoice fields, optional room metadata, `UNPAID`/`PARTIAL`/`PAID` tracking, and `Mark Paid` modal) synced directly to `ReportsService.getDashboardKpis`.
@@ -512,8 +512,8 @@ Returns TeacherProfiles with linked user account + TeacherSubjects.
 ### HR — `POST /hr/teachers`
 
 **Permission:** `Manage` on `User`  
-**Request:** `{ name, phone?, address?, specialization?, baseSalary (paise), hourlyRate (paise), createAccount: bool, email?, password? }`  
-Transaction: if `createAccount=true` → create User (argon2 hash, FACULTY role) + TeacherProfile; otherwise TeacherProfile only (`userId: null`).
+**Request:** `{ name, phone?, address?, specialization?, baseSalary (paise), hourlyRate (paise), createAccount: bool, email?, password?, sendCredentialsEmail?: bool (default true) }`  
+Transaction: if `createAccount=true` → validates no duplicate email, HIBP check, creates sanitized `User` (argon2 hash, FACULTY role, no `passwordHash` returned) + `TeacherProfile` + `Employee`; non-blockingly invokes `EmailService.sendStaffCredentialsEmail` and writes a redacted `AuditLog` (`credentialEmailSent`) returning `{ user, teacherProfile, employee, credentialEmail? }`. Otherwise `TeacherProfile` + `Employee` (`userId: null`).
 
 ### HR — `GET /hr/teachers/:id`
 
@@ -630,7 +630,7 @@ Requires active branch (`@ActiveBranch()`). `GET` supports `?sessionId=` filter 
 Staff directory and management (`name`, `phone`, `designation`, `email`, `roleName`, mandatory `branchId` for non-`SUPER_ADMIN`).
 - `GET /users` filters out legacy `STUDENT` accounts; `SUPER_ADMIN` may pass `?allBranches=true` (`?allBranches=true` returns resolved branch summaries across campuses).
 - `GET /users/roles` is decorated with `@AllowGlobalBranchAccess()`, permitting `SUPER_ADMIN` to query staff roles (`STUDENT` excluded) without specifying an active branch (`bypassRls: true`), while non-`SUPER_ADMIN` callers stay bound to their assigned branch (`bypassRls: false`).
-- `POST /users` and `PATCH /users/:id` are decorated with `@AllowTargetBranchOverride()` so `SUPER_ADMIN` can assign or reassign staff across branches cleanly, whereas `BRANCH_ADMIN` is restricted to their own branch, cannot assign `SUPER_ADMIN` or `STUDENT`, and cannot alter their own role or deactivate themselves (`toggleStatus` / `update`). Duplicate email conflicts return explicit `409 ConflictException`.
+- `POST /users` and `PATCH /users/:id` are decorated with `@AllowTargetBranchOverride()` so `SUPER_ADMIN` can assign or reassign staff across branches cleanly, whereas `BRANCH_ADMIN` is restricted to their own branch, cannot assign `SUPER_ADMIN` or `STUDENT`, and cannot alter their own role or deactivate themselves (`toggleStatus` / `update`). Duplicate email conflicts return explicit `409 ConflictException`. `POST /users` accepts optional `sendCredentialsEmail` (default `true`), dispatches `EmailService.sendStaffCredentialsEmail` non-blockingly without ever persisting/logging plaintext passwords, writes a redacted `STAFF` `AuditLog` (`credentialEmailAttempted`, `credentialEmailSent`), and returns `{ ...user, branch, credentialEmail }`.
 
 ---
 

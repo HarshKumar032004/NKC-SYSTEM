@@ -6,6 +6,7 @@ const REDACTED_KEYS = new Set([
   'currentpassword',
   'newpassword',
   'confirmpassword',
+  'temporarypassword',
   'mfasecret',
   'mfapendingsecret',
   'backupcodes',
@@ -118,6 +119,8 @@ const HANDLED_EXPLICITLY: Array<{ method: string; regex: RegExp }> = [
   { method: 'POST', regex: /^\/exams\/[^/]+\/marks\/upload-csv\/?$/i },
   { method: 'POST', regex: /^\/admissions\/leads\/[^/]+\/convert\/?$/i },
   { method: 'POST', regex: /^\/whatsapp\/dispatch\/?$/i },
+  { method: 'POST', regex: /^\/users\/?$/i },
+  { method: 'POST', regex: /^\/hr\/teachers\/?$/i },
   { method: 'POST', regex: /^\/auth\/mfa\/disable\/?$/i },
 ];
 

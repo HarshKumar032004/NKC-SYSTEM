@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-13
+> Last verified against codebase: 2026-12-14
 > Update this file when: a significant architectural choice is made or changed.
 
 # NKC IMS — Architectural Decisions
@@ -153,6 +153,13 @@
   2. **`SECURITY DEFINER` Monotonic Webhook Updater (`update_whatsapp_log_status_by_meta_id`):** Meta's unauthenticated delivery status webhook (`POST /whatsapp/webhook`, verified strictly via HMAC-SHA256 `X-Hub-Signature-256` against Fastify `rawBody`) updates timestamps/status strictly by `meta_message_id` inside a `SET search_path = public, pg_temp` `SECURITY DEFINER` function rather than bypassing RLS on `whatsapp_logs` for application reads.
   3. **Strict Domain UI Boundary:** `/whatsapp` handles only general alerts (`ABSENT`, `EXAM_RESULT`, `FINE`, `COMPLAIN`), templates, and delivery logs, while `FEE_DEFAULTER` and `PREVIOUS_FEE_DEFAULTER` bulk/single reminders and inline fee template editing remain exclusively inside `/fees`.
 - **Reason:** Keeps table-level PostgreSQL `FORCE ROW LEVEL SECURITY` fail-closed for unauthenticated contexts, guards against out-of-order Meta webhook status regressions (`READ` never downgrades to `SENT`), paces 200+ parent dispatches safely within Meta throughput envelopes, and ensures finance teams never leave `/fees` when pursuing current or carryover fee defaulters.
+
+## 29. Why Shared CSPRNG Password Generation, Non-Blocking Credential Dispatch & One-Time Creator Confirmation?
+- **Decision:**
+  1. **Single Password Policy & Isomorphic Generator (`packages/shared-types/src/password.ts`):** Exported `evaluatePasswordStrength` (12–128 chars, upper, lower, digit, non-whitespace symbol, zero whitespace) and `generateStaffPassword` (`RANDOM` and `EMAIL_REFERENCE` modes via Web Crypto `getRandomValues` rejection sampling) so frontend `PasswordStrengthChecklist`/`SmartPasswordField` and backend DTOs validate identical rules cleanly without `node:crypto` bundler issues.
+  2. **Non-Blocking Welcome Email (`EmailService.sendStaffCredentialsEmail` + Redacted Preview Logs):** `UsersService.create` and `HrService.createTeacher` (`createAccount: true`) dispatch credentials automatically by default (`sendCredentialsEmail !== false`) after persisting the `argon2`-hashed user, catching provider errors cleanly without rolling back account creation and returning `{ credentialEmail: { attempted, sent, recipient, errorMessage? } }`. Dev-preview email logging explicitly sets `redactLogPreview: true` so temporary passwords never appear in logs, DB, or `AuditLog` (`credentialEmailSent` boolean metadata only).
+  3. **Isolated One-Time Creator Summary (`StaffCredentialsConfirmationDialog`):** Clears the temporary password from React state on dialog close so admins can verify delivery status or copy a formatted message once without holding credentials in state or persisting them.
+- **Reason:** Eliminates manual weak temporary passwords during onboarding while guaranteeing zero plaintext credential exposure in PostgreSQL, `audit_logs`, API responses, or server logs, and prevents email provider outages from blocking urgent staff provisioning.
 
 
 

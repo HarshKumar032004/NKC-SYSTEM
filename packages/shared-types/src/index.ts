@@ -68,3 +68,4 @@ export * from './sprint4.js';
 export * from './finance.js';
 export * from './exams.js';
 export * from './whatsapp.js';
+export * from './password.js';

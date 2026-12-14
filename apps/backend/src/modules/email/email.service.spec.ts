@@ -151,4 +151,72 @@ describe('EmailService — Resend Integration & Dev Preview Mode', () => {
     assert.ifError(prodValid.error);
     assert.strictEqual(prodValid.value.MAIL_FROM, 'noreply@nkcims.com');
   });
+
+  it('sendStaffCredentialsEmail formats HTML-safe welcome email with Login URL and redacts password in dev preview logs', async () => {
+    const loggedMessages: string[] = [];
+    const mockConfig = {
+      get: (key: string) => {
+        if (key === 'NODE_ENV') return 'development';
+        if (key === 'RESEND_API_KEY') return 'mock_resend_key';
+        if (key === 'MAIL_FROM') return 'noreply@nkcims.com';
+        if (key === 'FRONTEND_URL') return 'https://ims.nkcinstitute.in/';
+        return undefined;
+      },
+    } as any;
+
+    const service = new EmailService(mockConfig);
+    (service as any).logger = {
+      log: (msg: string) => loggedMessages.push(msg),
+      warn: () => {},
+      error: () => {},
+    };
+
+    const secretPw = 'Rahul@84K#92<test>';
+    const previewRes = await service.sendStaffCredentialsEmail({
+      recipientEmail: 'rahul@nkc.edu.in',
+      fullName: 'Rahul Verma',
+      roleName: 'BRANCH_ADMIN',
+      instituteName: 'NKC & Co Academy',
+      branchName: 'Main Campus',
+      temporaryPassword: secretPw,
+      requireMfaSetup: false,
+    });
+
+    assert.strictEqual(previewRes.simulated, true);
+    assert.strictEqual(previewRes.loginUrl, 'https://ims.nkcinstitute.in/login');
+    assert.ok(loggedMessages.length >= 1);
+    assert.ok(
+      loggedMessages.every((line) => !line.includes(secretPw)),
+      'Dev preview log MUST NEVER leak temporary password in logs',
+    );
+
+    // Also test live Resend payload escaping
+    let sentPayload: any = null;
+    (service as any).resend = {
+      emails: {
+        send: async (payload: any) => {
+          sentPayload = payload;
+          return { data: { id: 're_welcome_1' }, error: null };
+        },
+      },
+    };
+
+    const liveRes = await service.sendStaffCredentialsEmail({
+      recipientEmail: 'rahul@nkc.edu.in',
+      fullName: 'Rahul <Admin>',
+      roleName: 'SUPER_ADMIN',
+      instituteName: 'NKC Institute',
+      branchName: 'Main Campus',
+      temporaryPassword: secretPw,
+      requireMfaSetup: true,
+    });
+
+    assert.strictEqual(liveRes.id, 're_welcome_1');
+    assert.strictEqual(sentPayload.to, 'rahul@nkc.edu.in');
+    assert.ok(sentPayload.html.includes('Super Admin'));
+    assert.ok(sentPayload.html.includes('https://ims.nkcinstitute.in/login'));
+    assert.ok(sentPayload.html.includes('Rahul@84K#92&lt;test&gt;'));
+    assert.ok(sentPayload.text.includes(secretPw));
+    assert.ok(sentPayload.html.includes('Google Authenticator 2FA'));
+  });
 });

@@ -20,6 +20,8 @@ import { ExamsService } from '../../modules/exams/exams.service';
 import { ReportsService } from '../../modules/reports/reports.service';
 import { WhatsappService } from '../../modules/whatsapp/whatsapp.service';
 import { WhatsappProcessor } from '../../modules/whatsapp/whatsapp.processor';
+import { UsersService } from '../../modules/users/users.service';
+import { generateStaffPassword } from '@nkc/shared-types';
 import { ExpenseCategory, ExpensePaymentStatus, ExamStatus } from '@prisma/client';
 import * as argon2 from 'argon2';
 import * as crypto from 'crypto';
@@ -3004,6 +3006,124 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
         }
         if (batchMainId) {
           await tx.batch.deleteMany({ where: { id: batchMainId } });
+        }
+      });
+    }
+  });
+
+  it('ADV-39: UsersService.create executes cleanly under nkc_app RLS, dispatches email non-blockingly, redacts AuditLog, and enforces cross-branch denial', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const createdEmail = `adv39.staff.${suffix}@nkc.edu.in`;
+    const generatedPw = generateStaffPassword({
+      mode: 'EMAIL_REFERENCE',
+      email: createdEmail,
+    });
+    let createdUserId: string | null = null;
+    const dispatchedEmails: any[] = [];
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response('', { status: 200 })) as typeof fetch;
+
+    try {
+      const rolesAndActor = await tenantAls.run(
+        { bypassRls: true, requestId: 'adv39-setup' },
+        async () => {
+          const branchAdmin = await prismaService.user.findFirst({
+            where: { branchId: MAIN_BRANCH_ID, role: { name: 'BRANCH_ADMIN' } },
+            select: { id: true, email: true, name: true, branchId: true },
+          });
+          const staffRole = await prismaService.role.findFirst({
+            where: { name: 'RECEPTIONIST' },
+            select: { id: true, name: true },
+          });
+          return { branchAdmin, staffRole };
+        },
+      );
+
+      assert.ok(rolesAndActor.branchAdmin, 'BRANCH_ADMIN user required for ADV-39');
+      assert.ok(rolesAndActor.staffRole, 'RECEPTIONIST role required for ADV-39');
+
+      const mockEmailService: any = {
+        sendStaffCredentialsEmail: async (params: any) => {
+          dispatchedEmails.push(params);
+          return { id: 'adv39_email_1', simulated: true, loginUrl: 'http://localhost:3000/login' };
+        },
+      };
+
+      const usersService = new UsersService(prismaService, mockEmailService);
+
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'adv39-create' },
+        async () => {
+          const createdRes = await usersService.create(
+            {
+              name: `ADV39 Staff ${suffix}`,
+              phone: '9876543210',
+              designation: 'Front Desk',
+              email: createdEmail,
+              password: generatedPw,
+              roleId: rolesAndActor.staffRole!.id,
+              branchId: MAIN_BRANCH_ID,
+            },
+            {
+              sub: rolesAndActor.branchAdmin!.id,
+              email: rolesAndActor.branchAdmin!.email,
+              role: 'BRANCH_ADMIN',
+              branchId: MAIN_BRANCH_ID,
+            },
+          );
+
+          createdUserId = createdRes.id;
+          assert.deepStrictEqual(createdRes.credentialEmail, {
+            attempted: true,
+            sent: true,
+            recipient: createdEmail,
+          });
+          assert.strictEqual((createdRes as any).passwordHash, undefined);
+          assert.ok(!JSON.stringify(createdRes).includes(generatedPw));
+          assert.strictEqual(dispatchedEmails.length, 1);
+          assert.strictEqual(dispatchedEmails[0].temporaryPassword, generatedPw);
+
+          const persistedAudit = await prismaService.auditLog.findFirst({
+            where: { branchId: MAIN_BRANCH_ID, entity: 'User', entityId: createdUserId },
+          });
+          assert.ok(persistedAudit, 'Redacted AuditLog must be written under nkc_app RLS');
+          assert.ok(
+            !JSON.stringify(persistedAudit).includes(generatedPw),
+            'Persisted AuditLog MUST NEVER include temporaryPassword',
+          );
+
+          // Cross-branch staff creation by BRANCH_ADMIN must still be rejected 403
+          await assert.rejects(
+            () =>
+              usersService.create(
+                {
+                  name: 'Cross Branch Staff',
+                  phone: '9876543211',
+                  email: `cross.${suffix}@nkc.edu.in`,
+                  password: generatedPw,
+                  roleId: rolesAndActor.staffRole!.id,
+                  branchId: NORTH_BRANCH_ID,
+                },
+                {
+                  sub: rolesAndActor.branchAdmin!.id,
+                  email: rolesAndActor.branchAdmin!.email,
+                  role: 'BRANCH_ADMIN',
+                  branchId: MAIN_BRANCH_ID,
+                },
+              ),
+            /assigned branch/i,
+          );
+        },
+      );
+    } finally {
+      globalThis.fetch = origFetch;
+      await runTestCleanup(async (tx) => {
+        if (createdUserId) {
+          await tx.auditLog.deleteMany({
+            where: { entity: 'User', entityId: createdUserId },
+          });
+          await tx.user.deleteMany({ where: { id: createdUserId } });
         }
       });
     }
