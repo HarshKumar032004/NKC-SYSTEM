@@ -12,13 +12,51 @@ export function getFeeChargeTypeLabel(chargeType?: string | null): string {
 export interface FeePreviewInput {
   tuitionAmount: number;
   hostelAmount?: number;
+  hostelAcFee?: number;
+  hostelNonAcFee?: number;
+  hostelRoomType?: 'AC' | 'NON_AC' | null;
   messAmount?: number;
+  laundryFee?: number;
+  hasLaundry?: boolean;
   otherAmount?: number;
   isHosteler: boolean;
   discountPercent?: number;
   installmentsCount?: number;
   firstDueDate?: Date;
   intervalDays?: number;
+}
+
+export function resolveEffectiveHostelAndLaundryFeesClient(params: {
+  isHosteler: boolean;
+  hostelRoomType?: 'AC' | 'NON_AC' | null;
+  hasLaundry?: boolean;
+  hostelAmount?: number;
+  hostelAcFee?: number;
+  hostelNonAcFee?: number;
+  laundryFee?: number;
+}): { resolvedHostelAmount: number; resolvedLaundryAmount: number } {
+  if (!params.isHosteler) {
+    return { resolvedHostelAmount: 0, resolvedLaundryAmount: 0 };
+  }
+  const acFee = Math.max(0, Math.round(params.hostelAcFee || 0));
+  const nonAcFee = Math.max(0, Math.round(params.hostelNonAcFee || 0));
+  const fallbackHostel = Math.max(0, Math.round(params.hostelAmount || 0));
+
+  let resolvedHostelAmount = fallbackHostel;
+  if (params.hostelRoomType === 'AC' && acFee > 0) {
+    resolvedHostelAmount = acFee;
+  } else if (params.hostelRoomType === 'NON_AC' && nonAcFee > 0) {
+    resolvedHostelAmount = nonAcFee;
+  } else if (fallbackHostel === 0 && nonAcFee > 0 && params.hostelRoomType !== 'AC') {
+    resolvedHostelAmount = nonAcFee;
+  }
+
+  const resolvedLaundryAmount =
+    params.hasLaundry && (params.laundryFee ?? 0) > 0
+      ? Math.max(0, Math.round(params.laundryFee || 0))
+      : 0;
+
+  return { resolvedHostelAmount, resolvedLaundryAmount };
 }
 
 export interface FeePreviewInstallment {
@@ -59,10 +97,20 @@ function splitPaise(total: number, count: number): number[] {
 }
 
 export function previewFeePlanClient(input: FeePreviewInput): FeePreviewPlan {
+  const { resolvedHostelAmount, resolvedLaundryAmount } =
+    resolveEffectiveHostelAndLaundryFeesClient({
+      isHosteler: input.isHosteler,
+      hostelRoomType: input.hostelRoomType,
+      hasLaundry: input.hasLaundry,
+      hostelAmount: input.hostelAmount,
+      hostelAcFee: input.hostelAcFee,
+      hostelNonAcFee: input.hostelNonAcFee,
+      laundryFee: input.laundryFee,
+    });
   const tuitionTotal = Math.max(0, Math.round(input.tuitionAmount || 0));
-  const hostelTotal = input.isHosteler ? Math.max(0, Math.round(input.hostelAmount || 0)) : 0;
+  const hostelTotal = resolvedHostelAmount;
   const messTotal = input.isHosteler ? Math.max(0, Math.round(input.messAmount || 0)) : 0;
-  const otherTotal = Math.max(0, Math.round(input.otherAmount || 0));
+  const otherTotal = Math.max(0, Math.round(input.otherAmount || 0)) + resolvedLaundryAmount;
 
   const grossTotal = tuitionTotal + hostelTotal + messTotal + otherTotal;
   const rawDisc = Number(input.discountPercent ?? 0);

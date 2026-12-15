@@ -260,7 +260,7 @@ export function SessionModal({ isOpen, onClose, session, defaultSessionId }: Ses
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="w-[95vw] sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>{session ? 'Edit Session' : 'Create Session'}</DialogTitle>
           <DialogDescription>

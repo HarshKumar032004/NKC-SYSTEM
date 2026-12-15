@@ -161,7 +161,7 @@ export function SessionFormDialog({ isOpen, onClose, editingSession }: SessionFo
         if (!open && !saveMutation.isPending) onClose();
       }}
     >
-      <DialogContent className="sm:max-w-[460px]">
+      <DialogContent className="w-[95vw] sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{isEditing ? 'Edit Academic Session' : 'Create Academic Session'}</DialogTitle>
           <DialogDescription>

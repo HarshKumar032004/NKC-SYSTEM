@@ -197,7 +197,7 @@ function AddFineComplaintDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="w-[95vw] sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>Record Student Fine or Complaint</DialogTitle>
           <DialogDescription>
@@ -402,7 +402,7 @@ function UpdateFineComplaintDialog({
 
   return (
     <Dialog open={Boolean(target)} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="w-[95vw] sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{actionTitle}</DialogTitle>
           <DialogDescription>

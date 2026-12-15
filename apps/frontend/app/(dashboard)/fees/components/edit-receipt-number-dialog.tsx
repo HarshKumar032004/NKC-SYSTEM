@@ -70,7 +70,7 @@ export function EditReceiptNumberDialog({
 
   return (
     <Dialog open={Boolean(receipt)} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-sm">
+      <DialogContent className="w-[95vw] sm:max-w-xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Pencil className="h-4 w-4 text-primary" aria-hidden="true" />

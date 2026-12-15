@@ -45,6 +45,8 @@ export type SidebarIconKey =
   | 'batches'
   | 'sessions'
   | 'fees'
+  | 'cash-ledger'
+  | 'bank-accounts'
   | 'payroll'
   | 'timetable'
   | 'rooms'
@@ -87,6 +89,8 @@ export const SIDEBAR_MODULE_SPECS: readonly SidebarModuleSpec[] = [
 
   // Finance
   { id: 'fees', name: 'Fees & Payments', group: 'Finance', href: '/fees', iconKey: 'fees' },
+  { id: 'cash-ledger', name: 'Cash Ledger', group: 'Finance', href: '/cash-ledger', iconKey: 'cash-ledger' },
+  { id: 'bank-accounts', name: 'Bank Accounts', group: 'Finance', href: '/bank-accounts', iconKey: 'bank-accounts' },
   {
     id: 'payroll-runs',
     name: 'Payroll Runs',
@@ -141,16 +145,19 @@ const ROUTE_RULES: readonly RouteRule[] = [
   { pattern: '/', exact: true, allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.ACCOUNTANT, ROLES.STAFF]) },
   { pattern: '/reports', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.ACCOUNTANT, ROLES.STAFF]) },
   { pattern: '/branches', allowedRoles: SUPER_ADMIN_ONLY },
-  { pattern: '/staff', allowedRoles: ADMIN_ROLES },
-  { pattern: '/employees/new', allowedRoles: ADMIN_ROLES },
+  { pattern: '/staff', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.ACCOUNTANT]) },
+  { pattern: '/employees/new', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.ACCOUNTANT]) },
   { pattern: '/employees', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.ACCOUNTANT]) },
   { pattern: '/hr/payroll', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.ACCOUNTANT]) },
-  { pattern: '/hr', allowedRoles: ADMIN_ROLES },
+  { pattern: '/hr', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.ACCOUNTANT]) },
+  { pattern: '/cash-ledger', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.ACCOUNTANT, ROLES.STAFF]) },
+  { pattern: '/bank-accounts', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.ACCOUNTANT]) },
   { pattern: '/maintenance', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.ACCOUNTANT]) },
   { pattern: '/settings/notifications', allowedRoles: ADMIN_ROLES },
   { pattern: '/settings', allowedRoles: ALL_STAFF },
-  { pattern: '/admissions', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.COUNSELOR, ROLES.RECEPTIONIST, ROLES.STAFF]) },
-  { pattern: '/students/new', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.COUNSELOR, ROLES.RECEPTIONIST]) },
+  { pattern: '/admissions', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.COUNSELOR, ROLES.RECEPTIONIST, ROLES.ACCOUNTANT, ROLES.STAFF]) },
+  { pattern: '/admission', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.COUNSELOR, ROLES.RECEPTIONIST, ROLES.ACCOUNTANT, ROLES.STAFF]) },
+  { pattern: '/students/new', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.COUNSELOR, ROLES.RECEPTIONIST, ROLES.ACCOUNTANT]) },
   { pattern: '/students', allowedRoles: ALL_STAFF },
   { pattern: '/attendance', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.FACULTY, ROLES.TEACHER]) },
   { pattern: '/exams', allowedRoles: new Set([ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.FACULTY, ROLES.TEACHER]) },
@@ -203,17 +210,18 @@ export function canAccessRoute(role: string | undefined | null, pathname: string
 
   const normalized = pathname.split('?')[0].replace(/\/+$/, '') || '/';
 
-  // Employee edit route (/employees/:id/edit) requires admin privileges
+  // Employee edit route (/employees/:id/edit) requires admin or accountant privileges
   if (/^\/employees\/[^/]+\/edit$/.test(normalized)) {
-    return role === ROLES.BRANCH_ADMIN;
+    return role === ROLES.BRANCH_ADMIN || role === ROLES.ACCOUNTANT;
   }
 
-  // Student edit route (/students/:id/edit) requires update permission (not read-only teacher/accountant)
+  // Student edit route (/students/:id/edit) requires update permission
   if (/^\/students\/[^/]+\/edit$/.test(normalized)) {
     return (
       role === ROLES.BRANCH_ADMIN ||
       role === ROLES.COUNSELOR ||
       role === ROLES.RECEPTIONIST ||
+      role === ROLES.ACCOUNTANT ||
       role === ROLES.STAFF
     );
   }

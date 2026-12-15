@@ -84,7 +84,7 @@ export function StudentTransferDialog({
         if (!open && !isSubmitting) onClose();
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="w-[95vw] sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ArrowRightLeft className="h-5 w-5 text-primary" aria-hidden="true" />
@@ -200,7 +200,7 @@ export function StudentStatusDialog({
         if (!open && !isSubmitting) onClose();
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="w-[95vw] sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ShieldAlert className="h-5 w-5 text-warning" aria-hidden="true" />

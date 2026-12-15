@@ -59,7 +59,6 @@ export function AddTeacherModal({
   }>({});
 
   useEffect(() => {
-    if (!isOpen) return;
     setFormData(DEFAULT_FORM_DATA);
     setFormErrors({});
   }, [isOpen]);
@@ -181,7 +180,7 @@ export function AddTeacherModal({
         }
       }}
     >
-      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+      <DialogContent className="max-h-[90vh] w-[95vw] sm:max-w-3xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Add New Teacher</DialogTitle>
           <DialogDescription>
@@ -189,7 +188,7 @@ export function AddTeacherModal({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-5 pt-1">
+        <form onSubmit={handleSubmit} autoComplete="off" className="space-y-5 pt-1">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-2">
               <Label htmlFor="teacher-name">
@@ -324,7 +323,9 @@ export function AddTeacherModal({
                   </Label>
                   <Input
                     id="teacher-email"
+                    name="create-teacher-email"
                     type="email"
+                    autoComplete="off"
                     required={formData.createAccount}
                     aria-invalid={!!formErrors.email}
                     className="bg-card"

@@ -43,6 +43,8 @@ export interface InventoryCatalogItem {
   id: string;
   name: string;
   category: InventoryCategory | string;
+  customCategory?: string | null;
+  customLabel?: string | null;
   sku: string;
   stockQuantity: number;
   minStockThreshold: number;
@@ -321,7 +323,7 @@ export function IssueInventoryDialog({
         }
       }}
     >
-      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[92vh] overflow-y-auto w-[95vw] sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>Issue Stock Item</DialogTitle>
           <DialogDescription>

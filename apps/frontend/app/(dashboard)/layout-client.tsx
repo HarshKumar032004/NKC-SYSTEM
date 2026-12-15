@@ -80,6 +80,7 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const PAGE_SEG_MAP = new Map<string, string>([
   ['', 'Dashboard'],
   ['admissions', 'Admissions'],
+  ['admission', 'Admissions'],
   ['performance', 'Performance'],
   ['students', 'Students'],
   ['attendance', 'Attendance'],
@@ -87,6 +88,8 @@ const PAGE_SEG_MAP = new Map<string, string>([
   ['marks-entry', 'Marks Entry'],
   ['results', 'Results'],
   ['fees', 'Fees & Payments'],
+  ['cash-ledger', 'Cash Ledger'],
+  ['bank-accounts', 'Bank Accounts'],
   ['timetable', 'Timetable'],
   ['reports', 'Reports'],
   ['staff', 'Staff & Access'],

@@ -157,7 +157,7 @@ function HostelCheckInDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="w-[95vw] sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Record Hostel Check-In</DialogTitle>
           <DialogDescription>
@@ -309,7 +309,7 @@ function HostelLeaveDialog({
 
   return (
     <Dialog open={Boolean(stay)} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="w-[95vw] sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Mark Hostel Leave / Day Scholar</DialogTitle>
           <DialogDescription>
@@ -421,7 +421,7 @@ function EditHostelStayDialog({
 
   return (
     <Dialog open={Boolean(stay)} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="w-[95vw] sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Edit Hostel Stay Details</DialogTitle>
           <DialogDescription>

@@ -500,7 +500,7 @@ export default function AcademicSessionsPage() {
 
       {/* Delete Confirmation Modal */}
       <Dialog open={isDeleteOpen} onOpenChange={setIsDeleteOpen}>
-        <DialogContent className="sm:max-w-[420px]">
+        <DialogContent className="w-[95vw] sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>Delete Academic Session</DialogTitle>
             <DialogDescription>

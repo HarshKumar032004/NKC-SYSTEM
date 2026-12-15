@@ -595,11 +595,33 @@ export class FeesService {
           firstName: true,
           lastName: true,
           enrollmentNumber: true,
+          rollNumber: true,
+          academicLevel: true,
           phone: true,
+          address: true,
+          city: true,
           isHosteler: true,
           discountPercent: true,
           tuitionDiscountPercent: true,
           tuitionDiscountAmount: true,
+          branch: {
+            select: {
+              id: true,
+              name: true,
+              receiptDisplayName: true,
+              academicLevel: true,
+            },
+          },
+          guardians: {
+            orderBy: { isPrimary: 'desc' },
+            select: {
+              id: true,
+              name: true,
+              relationship: true,
+              phone: true,
+              isPrimary: true,
+            },
+          },
           sessionId: true,
           session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
           enrollments: {
@@ -773,10 +795,20 @@ export class FeesService {
           firstName: true,
           lastName: true,
           enrollmentNumber: true,
+          rollNumber: true,
+          academicLevel: true,
           phone: true,
           emergencyContactPhone: true,
           status: true,
           isHosteler: true,
+          branch: {
+            select: {
+              id: true,
+              name: true,
+              receiptDisplayName: true,
+              academicLevel: true,
+            },
+          },
           guardians: {
             orderBy: { isPrimary: 'desc' },
             select: {
@@ -903,7 +935,21 @@ export class FeesService {
           state: true,
           pincode: true,
           branchId: true,
-          branch: { select: { id: true, name: true, receiptDisplayName: true, address: true } },
+          branch: {
+            select: {
+              id: true,
+              name: true,
+              receiptDisplayName: true,
+              academicLevel: true,
+              address: true,
+              city: true,
+              state: true,
+              zipCode: true,
+              contactPhone: true,
+            },
+          },
+          rollNumber: true,
+          academicLevel: true,
           guardians: {
             orderBy: { isPrimary: 'desc' },
             select: { id: true, name: true, relationship: true, phone: true, isPrimary: true },
@@ -1021,7 +1067,23 @@ export class FeesService {
               transactionDate: true,
               receiptBranchId: true,
               receiptBranchName: true,
+              receiptBranch: {
+                select: {
+                  id: true,
+                  name: true,
+                  receiptDisplayName: true,
+                  academicLevel: true,
+                  address: true,
+                  city: true,
+                  state: true,
+                  zipCode: true,
+                  contactPhone: true,
+                },
+              },
               receivedFrom: true,
+              studentAddressSnapshot: true,
+              batchNameSnapshot: true,
+              sessionNameSnapshot: true,
               paymentModeLabel: true,
               utrChequeNumbers: true,
               remainingTuitionFee: true,
@@ -2140,7 +2202,17 @@ export class FeesService {
       },
       include: {
         receiptBranch: {
-          select: { id: true, name: true, receiptDisplayName: true, address: true },
+          select: {
+            id: true,
+            name: true,
+            receiptDisplayName: true,
+            academicLevel: true,
+            address: true,
+            city: true,
+            state: true,
+            zipCode: true,
+            contactPhone: true,
+          },
         },
         splits: {
           include: {
@@ -2195,7 +2267,17 @@ export class FeesService {
       where: { id: receiptId },
       include: {
         receiptBranch: {
-          select: { id: true, name: true, receiptDisplayName: true, address: true },
+          select: {
+            id: true,
+            name: true,
+            receiptDisplayName: true,
+            academicLevel: true,
+            address: true,
+            city: true,
+            state: true,
+            zipCode: true,
+            contactPhone: true,
+          },
         },
         splits: {
           include: {
@@ -2293,6 +2375,10 @@ export class FeesService {
         }))
       : [];
 
+    const branchAddress = [branch.address, branch.city, branch.state, branch.zipCode]
+      .filter(Boolean)
+      .join(', ');
+
     return buildNkcMoneyReceiptPdf({
       receiptNumber: receipt.receiptNumber,
       receiptDate: receipt.receiptDate || receipt.createdAt || new Date(),
@@ -2302,6 +2388,9 @@ export class FeesService {
         branch.receiptDisplayName ||
         branch.name ||
         'Main Campus',
+      branchAddress: branchAddress || null,
+      branchAcademicLevel: branch.academicLevel ?? student.academicLevel ?? null,
+      branchPhone: branch.contactPhone ?? null,
       receivedFrom:
         receipt.receivedFrom ||
         (guardian?.name
@@ -2309,6 +2398,7 @@ export class FeesService {
           : `${student.firstName || ''} ${student.lastName || ''}`.trim() || 'Student'),
       studentName: `${student.firstName || ''} ${student.lastName || ''}`.trim() || 'Student',
       enrollmentNumber: student.enrollmentNumber || 'N/A',
+      rollNumber: student.rollNumber || null,
       batchName: receipt.batchNameSnapshot || enrollment?.batch?.name || null,
       sessionName:
         receipt.sessionNameSnapshot ||

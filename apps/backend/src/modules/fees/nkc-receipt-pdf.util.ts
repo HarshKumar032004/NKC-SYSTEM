@@ -124,9 +124,13 @@ export interface NkcReceiptPdfInput {
   receiptDate: Date | string;
   transactionDate?: Date | string | null;
   branchName: string;
+  branchAddress?: string | null;
+  branchAcademicLevel?: string | null;
+  branchPhone?: string | null;
   receivedFrom: string;
   studentName: string;
   enrollmentNumber: string;
+  rollNumber?: string | null;
   batchName?: string | null;
   sessionName?: string | null;
   address?: string | null;
@@ -162,7 +166,7 @@ export interface NkcReceiptPdfInput {
   logoBuffer?: Buffer | null;
 }
 
-function drawCheckbox(
+function drawCheckboxCompact(
   doc: PDFKit.PDFDocument,
   x: number,
   y: number,
@@ -172,43 +176,544 @@ function drawCheckbox(
 ) {
   doc.save();
   doc
-    .lineWidth(1)
+    .lineWidth(0.9)
     .strokeColor(checked ? '#065F46' : '#64748B')
-    .rect(x, y, 10, 10)
+    .rect(x, y, 8.5, 8.5)
     .stroke();
   if (checked) {
     doc
       .fillColor('#065F46')
-      .rect(x + 2, y + 2, 6, 6)
+      .rect(x + 1.8, y + 1.8, 4.9, 4.9)
       .fill();
   }
   doc
     .fillColor('#0F172A')
     .font(checked ? 'Helvetica-Bold' : 'Helvetica')
-    .fontSize(9)
-    .text(label, x + 15, y + 0.5, { lineBreak: false });
+    .fontSize(8)
+    .text(label, x + 12, y + 0.5, { lineBreak: false });
   if (extraText) {
     doc
       .fillColor('#334155')
       .font('Helvetica-Bold')
-      .fontSize(8.5)
-      .text(extraText, x + 90, y + 1, { lineBreak: false });
+      .fontSize(7.5)
+      .text(extraText, x + 76, y + 0.8, { lineBreak: false });
   }
   doc.restore();
+}
+
+function formatBranchAddressHeader(input: NkcReceiptPdfInput): string {
+  const levelLabel =
+    input.branchAcademicLevel === 'JUNIOR'
+      ? 'Junior Branch'
+      : input.branchAcademicLevel === 'SENIOR'
+        ? 'Senior Branch'
+        : null;
+
+  const branchTitle =
+    levelLabel && !input.branchName.toLowerCase().includes(levelLabel.toLowerCase())
+      ? `${input.branchName} (${levelLabel})`
+      : input.branchName;
+
+  const fallbackInstituteAddress = [
+    input.instituteSettings?.address,
+    input.instituteSettings?.city,
+    input.instituteSettings?.state,
+    input.instituteSettings?.pincode,
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  const resolvedAddress = input.branchAddress?.trim() || fallbackInstituteAddress;
+  const resolvedPhone = input.branchPhone?.trim() || input.instituteSettings?.supportPhone?.trim();
+
+  return [branchTitle, resolvedAddress, resolvedPhone ? `Tel: ${resolvedPhone}` : null]
+    .filter(Boolean)
+    .join('  •  ');
+}
+
+function drawReceiptHalfPageCopy(
+  doc: PDFKit.PDFDocument,
+  input: NkcReceiptPdfInput,
+  copyTop: number,
+  copyLabel: 'PARENT / STUDENT COPY' | 'INSTITUTE / OFFICE COPY',
+  derived: {
+    headTotals: Record<'TUITION' | 'HOSTEL' | 'MESS' | 'OTHER', number>;
+    accountSummary: string;
+    effectiveUtrText: string;
+    wordsText: string;
+  },
+) {
+  const pageLeft = 28;
+  const pageWidth = doc.page.width - 56; // ~539pt on A4 (595.28pt)
+  const copyHeight = 374;
+
+  // Top Header Banner: MONEY RECEIPT + Copy Label
+  doc
+    .fillColor('#064E3B')
+    .rect(pageLeft, copyTop, pageWidth, 18)
+    .fill();
+  doc
+    .fillColor('#FFFFFF')
+    .font('Helvetica-Bold')
+    .fontSize(10)
+    .text('MONEY RECEIPT', pageLeft + 10, copyTop + 4, {
+      width: pageWidth - 20,
+      align: 'center',
+      characterSpacing: 1.2,
+      lineBreak: false,
+    });
+  doc
+    .fillColor('#D1FAE5')
+    .font('Helvetica-Bold')
+    .fontSize(7)
+    .text(copyLabel, pageLeft + 8, copyTop + 5.5, {
+      width: pageWidth - 16,
+      align: 'right',
+      lineBreak: false,
+    });
+
+  // Brand Header Row
+  const headerY = copyTop + 22;
+  if (input.logoBuffer) {
+    try {
+      doc.image(input.logoBuffer, pageLeft + 8, headerY + 2, {
+        fit: [34, 34],
+        align: 'center',
+        valign: 'center',
+      });
+    } catch {
+      // Fallback crest rendered below when image decode fails
+    }
+  }
+  if (!input.logoBuffer) {
+    doc.save();
+    doc
+      .circle(pageLeft + 26, headerY + 20, 16)
+      .lineWidth(1.5)
+      .strokeColor('#065F46')
+      .fillAndStroke('#ECFDF5', '#065F46');
+    doc
+      .fillColor('#064E3B')
+      .font('Helvetica-Bold')
+      .fontSize(9.5)
+      .text('NKC', pageLeft + 10, headerY + 15.5, { width: 32, align: 'center', lineBreak: false });
+    doc.restore();
+  }
+
+  const rawDisplay = input.instituteSettings?.displayName?.trim();
+  const instituteTitle =
+    !rawDisplay || rawDisplay.toUpperCase() === 'NKC CAMPUS'
+      ? 'NAVODAYA KNOWLEDGE CITY'
+      : rawDisplay.toUpperCase();
+  const subtitle = 'An Institute of IIT | JEE | NEET';
+  const branchAddressLine = formatBranchAddressHeader(input);
+
+  const textAreaX = pageLeft + 52;
+  const textAreaW = pageWidth - 62;
+
+  doc
+    .fillColor('#0F172A')
+    .font('Helvetica-Bold')
+    .fontSize(13.5)
+    .text(instituteTitle, textAreaX, headerY + 1, {
+      width: textAreaW,
+      align: 'center',
+      lineBreak: false,
+    });
+  doc
+    .fillColor('#065F46')
+    .font('Helvetica-Bold')
+    .fontSize(8)
+    .text(subtitle, textAreaX, headerY + 16.5, {
+      width: textAreaW,
+      align: 'center',
+      lineBreak: false,
+    });
+  doc
+    .fillColor('#475569')
+    .font('Helvetica')
+    .fontSize(7.2)
+    .text(branchAddressLine, textAreaX, headerY + 27.5, {
+      width: textAreaW,
+      height: 18,
+      align: 'center',
+      ellipsis: true,
+    });
+
+  // Meta Bar: Branch (+ Junior/Senior) | No. | Date | Optional TX-Date
+  const metaY = headerY + 46;
+  doc
+    .lineWidth(0.75)
+    .strokeColor('#CBD5E1')
+    .fillColor('#F8FAFC')
+    .rect(pageLeft, metaY, pageWidth, 21)
+    .fillAndStroke();
+
+  const levelShort =
+    input.branchAcademicLevel === 'JUNIOR'
+      ? 'Junior'
+      : input.branchAcademicLevel === 'SENIOR'
+        ? 'Senior'
+        : null;
+  const branchBadgeLabel =
+    levelShort && !input.branchName.toLowerCase().includes(levelShort.toLowerCase())
+      ? `${input.branchName} (${levelShort})`
+      : input.branchName || 'Main Campus';
+
+  doc
+    .fillColor('#334155')
+    .font('Helvetica-Bold')
+    .fontSize(8)
+    .text('Branch: ', pageLeft + 8, metaY + 6.5, { continued: true, lineBreak: false })
+    .fillColor('#0F172A')
+    .text(branchBadgeLabel, { width: 190, ellipsis: true, lineBreak: false });
+
+  doc
+    .fillColor('#334155')
+    .font('Helvetica-Bold')
+    .fontSize(8)
+    .text('Receipt No.: ', pageLeft + 215, metaY + 6.5, { continued: true, lineBreak: false })
+    .fillColor('#065F46')
+    .text(input.receiptNumber, { lineBreak: false });
+
+  const dateLabel = formatDateDdMmYyyy(input.receiptDate);
+  const txDateStr = input.transactionDate ? formatDateDdMmYyyy(input.transactionDate) : null;
+  doc
+    .fillColor('#334155')
+    .font('Helvetica-Bold')
+    .fontSize(7.8)
+    .text(
+      txDateStr ? `Date: ${dateLabel}  |  TX-Date: ${txDateStr}` : `Date: ${dateLabel}`,
+      pageLeft + 325,
+      metaY + 6.5,
+      { width: pageWidth - 333, align: 'right', lineBreak: false },
+    );
+
+  // Body Lines: Payer, Student, Batch/Session, Address, Amount in Words
+  const bodyY = metaY + 26;
+  const drawLabeledLine = (
+    label: string,
+    value: string,
+    y: number,
+    rightLabel?: string,
+    rightValue?: string,
+  ) => {
+    doc
+      .fillColor('#475569')
+      .font('Helvetica')
+      .fontSize(8.2)
+      .text(label, pageLeft + 8, y, { continued: true, lineBreak: false })
+      .fillColor('#0F172A')
+      .font('Helvetica-Bold')
+      .text(` ${value}`, {
+        width: rightLabel ? 295 : pageWidth - 20,
+        ellipsis: true,
+        lineBreak: false,
+      });
+    if (rightLabel && rightValue) {
+      doc
+        .fillColor('#475569')
+        .font('Helvetica')
+        .fontSize(8.2)
+        .text(rightLabel, pageLeft + 320, y, { continued: true, lineBreak: false })
+        .fillColor('#0F172A')
+        .font('Helvetica-Bold')
+        .text(` ${rightValue}`, {
+          width: pageWidth - 328,
+          align: 'right',
+          ellipsis: true,
+          lineBreak: false,
+        });
+    }
+    doc
+      .moveTo(pageLeft + 8, y + 11.5)
+      .lineTo(pageLeft + pageWidth - 8, y + 11.5)
+      .lineWidth(0.5)
+      .strokeColor('#E2E8F0')
+      .stroke();
+  };
+
+  drawLabeledLine('Received with thanks from:', input.receivedFrom || input.studentName, bodyY);
+  const batchSessionLabel = [input.batchName, input.sessionName ? `(${input.sessionName})` : null]
+    .filter(Boolean)
+    .join(' ');
+  const studentIdSuffix = input.rollNumber
+    ? `${input.enrollmentNumber} / Roll ${input.rollNumber}`
+    : input.enrollmentNumber;
+  drawLabeledLine(
+    'Student Name:',
+    `${input.studentName} (${studentIdSuffix})`,
+    bodyY + 16,
+    'Batch:',
+    batchSessionLabel || '—',
+  );
+  drawLabeledLine('Address:', input.address || '—', bodyY + 32);
+  drawLabeledLine('The sum of Rupees:', derived.wordsText, bodyY + 48);
+
+  // Middle Grid: Modes | Fee Heads | Bold Amount + UTR + Bank Accounts
+  const gridY = bodyY + 66;
+  const gridHeight = 82;
+  doc
+    .lineWidth(0.75)
+    .strokeColor('#CBD5E1')
+    .rect(pageLeft, gridY, pageWidth, gridHeight)
+    .stroke();
+
+  const col1W = 135;
+  const col2W = 195;
+  doc
+    .moveTo(pageLeft + col1W, gridY)
+    .lineTo(pageLeft + col1W, gridY + gridHeight)
+    .moveTo(pageLeft + col1W + col2W, gridY)
+    .lineTo(pageLeft + col1W + col2W, gridY + gridHeight)
+    .stroke();
+
+  // Col 1: Payment Mode Checkboxes
+  const normalizedMode = String(input.paymentMode || '').toUpperCase();
+  doc
+    .fillColor('#475569')
+    .font('Helvetica-Bold')
+    .fontSize(7)
+    .text('PAYMENT MODE', pageLeft + 8, gridY + 5.5, { lineBreak: false });
+  drawCheckboxCompact(doc, pageLeft + 8, gridY + 18, normalizedMode === 'CHEQUE', 'Cheque');
+  drawCheckboxCompact(doc, pageLeft + 8, gridY + 33, normalizedMode === 'CASH', 'Cash');
+  drawCheckboxCompact(
+    doc,
+    pageLeft + 8,
+    gridY + 48,
+    normalizedMode === 'ONLINE' || normalizedMode === 'UPI' || normalizedMode === 'BANK_TRANSFER',
+    'Online / UPI',
+  );
+  drawCheckboxCompact(
+    doc,
+    pageLeft + 8,
+    gridY + 63,
+    normalizedMode === 'SWAP_MACHINE' || normalizedMode === 'CARD',
+    'Swap Machine',
+  );
+
+  // Col 2: Fee Allocation Heads
+  const col2X = pageLeft + col1W + 8;
+  doc
+    .fillColor('#475569')
+    .font('Helvetica-Bold')
+    .fontSize(7)
+    .text('FEE ALLOCATION HEADS', col2X, gridY + 5.5, { lineBreak: false });
+  drawCheckboxCompact(
+    doc,
+    col2X,
+    gridY + 18,
+    derived.headTotals.TUITION > 0,
+    'Tuition fee',
+    derived.headTotals.TUITION > 0 ? `Rs. ${formatInr(derived.headTotals.TUITION)}/-` : '—',
+  );
+  drawCheckboxCompact(
+    doc,
+    col2X,
+    gridY + 33,
+    derived.headTotals.HOSTEL > 0,
+    'Hostel fee',
+    derived.headTotals.HOSTEL > 0 ? `Rs. ${formatInr(derived.headTotals.HOSTEL)}/-` : '—',
+  );
+  drawCheckboxCompact(
+    doc,
+    col2X,
+    gridY + 48,
+    derived.headTotals.MESS > 0,
+    'Mess fee',
+    derived.headTotals.MESS > 0 ? `Rs. ${formatInr(derived.headTotals.MESS)}/-` : '—',
+  );
+  drawCheckboxCompact(
+    doc,
+    col2X,
+    gridY + 63,
+    derived.headTotals.OTHER > 0,
+    'Other / Amenities',
+    derived.headTotals.OTHER > 0 ? `Rs. ${formatInr(derived.headTotals.OTHER)}/-` : '—',
+  );
+
+  // Col 3: Bold Paid Box + UTR + Account mapping
+  const col3X = pageLeft + col1W + col2W + 8;
+  const col3W = pageWidth - col1W - col2W - 16;
+  doc
+    .fillColor('#ECFDF5')
+    .strokeColor('#065F46')
+    .lineWidth(1)
+    .rect(col3X, gridY + 6, col3W, 24)
+    .fillAndStroke();
+  doc
+    .fillColor('#064E3B')
+    .font('Helvetica-Bold')
+    .fontSize(11.5)
+    .text(`Rs. ${formatInr(input.totalAmountPaise)}/-`, col3X + 4, gridY + 12, {
+      width: col3W - 8,
+      align: 'center',
+      lineBreak: false,
+    });
+
+  doc
+    .fillColor('#475569')
+    .font('Helvetica-Bold')
+    .fontSize(6.8)
+    .text('UTR / CHEQUE NUMBER(S)', col3X, gridY + 35, { lineBreak: false });
+  doc
+    .fillColor('#0F172A')
+    .font('Helvetica-Bold')
+    .fontSize(7.5)
+    .text(derived.effectiveUtrText, col3X, gridY + 44, {
+      width: col3W,
+      height: 15,
+      ellipsis: true,
+    });
+  if (derived.accountSummary) {
+    doc
+      .fillColor('#475569')
+      .font('Helvetica')
+      .fontSize(6.6)
+      .text(derived.accountSummary, col3X, gridY + 60, {
+        width: col3W,
+        height: 18,
+        ellipsis: true,
+      });
+  }
+
+  // Bottom Footer Grid: Note/Remarks | Remaining Balances (inc. Till Present Month) | Signatory
+  const footerY = gridY + gridHeight + 6;
+  const footerH = 104;
+  doc
+    .lineWidth(0.75)
+    .strokeColor('#CBD5E1')
+    .rect(pageLeft, footerY, pageWidth, footerH)
+    .stroke();
+
+  // Left Note Box
+  doc
+    .fillColor('#FFFBEB')
+    .rect(pageLeft + 6, footerY + 6, 128, footerH - 12)
+    .fill();
+  doc
+    .fillColor('#92400E')
+    .font('Helvetica-Bold')
+    .fontSize(7.5)
+    .text('Note:- Fee paid is not refundable.', pageLeft + 11, footerY + 12, {
+      width: 118,
+    });
+  if (input.remarks?.trim()) {
+    doc
+      .fillColor('#78350F')
+      .font('Helvetica')
+      .fontSize(7)
+      .text(`Remarks: ${input.remarks.trim()}`, pageLeft + 11, footerY + 34, {
+        width: 118,
+        height: 58,
+        ellipsis: true,
+      });
+  }
+
+  // Middle Remaining Balances Box
+  const remX = pageLeft + 144;
+  const remW = pageWidth - 280;
+  const hmTill =
+    input.remainingHostelMessTillPresentMonth ??
+    input.remainingHostelFee + input.remainingMessFee;
+  const otherTill = input.remainingOtherFeeTillPresentMonth ?? input.remainingOtherFee;
+
+  doc
+    .fillColor('#334155')
+    .font('Helvetica-Bold')
+    .fontSize(7.2)
+    .text('REMAINING BALANCE AFTER THIS RECEIPT', remX, footerY + 8, { lineBreak: false });
+
+  doc
+    .fillColor('#0F172A')
+    .font('Helvetica')
+    .fontSize(7.6)
+    .text(`Rem. Tuition Fee: Rs. ${formatInr(input.remainingTuitionFee)}/-`, remX, footerY + 21, {
+      width: remW,
+      lineBreak: false,
+    })
+    .text(`Rem. Hostel Fee: Rs. ${formatInr(input.remainingHostelFee)}/-`, remX, footerY + 32, {
+      width: remW,
+      lineBreak: false,
+    })
+    .text(`Rem. Mess Fee: Rs. ${formatInr(input.remainingMessFee)}/-`, remX, footerY + 43, {
+      width: remW,
+      lineBreak: false,
+    })
+    .text(`Rem. Other Fee: Rs. ${formatInr(input.remainingOtherFee)}/-`, remX, footerY + 54, {
+      width: remW,
+      lineBreak: false,
+    });
+
+  // Highlight Till-Present-Month dues box (#3 & #8)
+  doc
+    .fillColor('#F0FDF4')
+    .strokeColor('#86EFAC')
+    .lineWidth(0.6)
+    .rect(remX - 2, footerY + 66, remW - 4, 30)
+    .fillAndStroke();
+  doc
+    .fillColor('#064E3B')
+    .font('Helvetica-Bold')
+    .fontSize(7.4)
+    .text(
+      `Remaining Hostel/Mess Fee (Till Present Month): Rs. ${formatInr(hmTill)}/-`,
+      remX + 3,
+      footerY + 71,
+      { width: remW - 12, lineBreak: false },
+    )
+    .text(
+      `Remaining Other Fee (Till Present Month): Rs. ${formatInr(otherTill)}/-`,
+      remX + 3,
+      footerY + 83,
+      { width: remW - 12, lineBreak: false },
+    );
+
+  // Right Authorised Signatory Box
+  const sigX = pageLeft + pageWidth - 130;
+  doc
+    .fillColor('#475569')
+    .font('Helvetica')
+    .fontSize(7.5)
+    .text(
+      input.collectedByName ? `Collected by: ${input.collectedByName}` : 'Accounts Office',
+      sigX,
+      footerY + 12,
+      { width: 120, align: 'right', ellipsis: true },
+    );
+  doc
+    .moveTo(sigX + 10, footerY + 76)
+    .lineTo(sigX + 120, footerY + 76)
+    .lineWidth(0.7)
+    .strokeColor('#475569')
+    .stroke();
+  doc
+    .fillColor('#0F172A')
+    .font('Helvetica-Bold')
+    .fontSize(8)
+    .text('Authorised Signatory', sigX, footerY + 81, {
+      width: 120,
+      align: 'right',
+      lineBreak: false,
+    });
+
+  // Outer emerald frame around this half-page receipt slip
+  doc
+    .lineWidth(1.1)
+    .strokeColor('#064E3B')
+    .rect(pageLeft - 4, copyTop - 4, pageWidth + 8, copyHeight)
+    .stroke();
 }
 
 export function buildNkcMoneyReceiptPdf(input: NkcReceiptPdfInput): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     try {
-      const doc = new PDFDocument({ size: 'A4', margin: 36 });
+      // Zero document margin ensures exact coordinate placement keeps 2 copies on 1 single A4 sheet
+      const doc = new PDFDocument({ size: 'A4', margin: 0, compress: false });
       const buffers: Buffer[] = [];
       doc.on('data', (chunk) => buffers.push(chunk));
       doc.on('end', () => resolve(Buffer.concat(buffers)));
       doc.on('error', reject);
-
-      const pageLeft = 36;
-      const pageWidth = doc.page.width - 72; // ~523pt on A4
-      const boxTop = 34;
 
       // Aggregate per head
       const headTotals: Record<'TUITION' | 'HOSTEL' | 'MESS' | 'OTHER', number> = {
@@ -221,13 +726,19 @@ export function buildNkcMoneyReceiptPdf(input: NkcReceiptPdfInput): Promise<Buff
       const utrSet = new Set<string>();
 
       for (const s of input.splits) {
-        if (s.feeHead === 'TUITION' || s.feeHead === 'HOSTEL' || s.feeHead === 'MESS' || s.feeHead === 'OTHER') {
+        if (
+          s.feeHead === 'TUITION' ||
+          s.feeHead === 'HOSTEL' ||
+          s.feeHead === 'MESS' ||
+          s.feeHead === 'OTHER'
+        ) {
           headTotals[s.feeHead] += Math.max(0, Math.round(s.amount || 0));
         } else {
           headTotals.OTHER += Math.max(0, Math.round(s.amount || 0));
         }
         if (s.accountNumber) {
-          const suffix = s.accountNumber.length > 4 ? `...${s.accountNumber.slice(-3)}` : s.accountNumber;
+          const suffix =
+            s.accountNumber.length > 5 ? `...${s.accountNumber.slice(-5)}` : s.accountNumber;
           accountSet.add(`${s.feeHead} A/C ${suffix}`);
         }
         if (s.utrNumber?.trim()) {
@@ -235,7 +746,6 @@ export function buildNkcMoneyReceiptPdf(input: NkcReceiptPdfInput): Promise<Buff
         }
       }
 
-      // If no splits array existed (e.g. legacy single payment), fallback to total
       const splitSum =
         headTotals.TUITION + headTotals.HOSTEL + headTotals.MESS + headTotals.OTHER;
       if (splitSum === 0 && input.totalAmountPaise > 0) {
@@ -245,407 +755,47 @@ export function buildNkcMoneyReceiptPdf(input: NkcReceiptPdfInput): Promise<Buff
       const effectiveUtrText =
         input.utrChequeNumbers?.trim() ||
         (utrSet.size > 0 ? Array.from(utrSet).join(', ') : '—');
-
       const wordsText = numberToIndianRupeesWords(input.totalAmountPaise);
+      const accountSummary = Array.from(accountSet).join(' | ');
 
-      // Top Header Banner: MONEY RECEIPT
-      doc
-        .fillColor('#064E3B')
-        .rect(pageLeft, boxTop, pageWidth, 24)
-        .fill();
-      doc
-        .fillColor('#FFFFFF')
-        .font('Helvetica-Bold')
-        .fontSize(12)
-        .text('MONEY RECEIPT', pageLeft, boxTop + 6, {
-          width: pageWidth,
-          align: 'center',
-          characterSpacing: 1.5,
-        });
-
-      // Brand Header Row
-      const headerY = boxTop + 30;
-      const logoSize = 48;
-      if (input.logoBuffer) {
-        try {
-          doc.image(input.logoBuffer, pageLeft + 10, headerY + 2, {
-            fit: [logoSize, logoSize],
-            align: 'center',
-            valign: 'center',
-          });
-        } catch {
-          // Fallback emblem below
-        }
-      }
-      if (!input.logoBuffer) {
-        doc.save();
-        doc
-          .circle(pageLeft + 34, headerY + 26, 22)
-          .lineWidth(1.8)
-          .strokeColor('#065F46')
-          .fillAndStroke('#ECFDF5', '#065F46');
-        doc
-          .fillColor('#064E3B')
-          .font('Helvetica-Bold')
-          .fontSize(12)
-          .text('NKC', pageLeft + 12, headerY + 19, { width: 44, align: 'center' });
-        doc.restore();
-      }
-
-      const instituteTitle =
-        (input.instituteSettings?.displayName || 'NAVODAYA KNOWLEDGE CITY').toUpperCase();
-      const tagline =
-        input.instituteSettings?.tagline ||
-        'KNOWLEDGE CITY • EXCELLENCE IN EDUCATION & FOUNDATION COACHING';
-      const instituteAddress = [
-        input.instituteSettings?.address,
-        input.instituteSettings?.city,
-        input.instituteSettings?.state,
-        input.instituteSettings?.pincode,
-      ]
-        .filter(Boolean)
-        .join(', ');
-      const contactLine = [
-        input.instituteSettings?.supportPhone ? `Tel: ${input.instituteSettings.supportPhone}` : null,
-        input.instituteSettings?.supportEmail || null,
-      ]
-        .filter(Boolean)
-        .join('  |  ');
-
-      doc
-        .fillColor('#0F172A')
-        .font('Helvetica-Bold')
-        .fontSize(15.5)
-        .text(instituteTitle, pageLeft + 68, headerY + 2, {
-          width: pageWidth - 78,
-          align: 'center',
-        });
-      doc
-        .fillColor('#065F46')
-        .font('Helvetica-Bold')
-        .fontSize(8)
-        .text(tagline, pageLeft + 68, headerY + 21, {
-          width: pageWidth - 78,
-          align: 'center',
-        });
-      if (instituteAddress || contactLine) {
-        doc
-          .fillColor('#475569')
-          .font('Helvetica')
-          .fontSize(8)
-          .text([instituteAddress, contactLine].filter(Boolean).join('  •  '), pageLeft + 68, headerY + 33, {
-            width: pageWidth - 78,
-            align: 'center',
-          });
-      }
-
-      // Meta Bar: Branch | No. | Date | Optional TX-Date
-      const metaY = headerY + 58;
-      doc
-        .lineWidth(0.8)
-        .strokeColor('#CBD5E1')
-        .fillColor('#F8FAFC')
-        .rect(pageLeft, metaY, pageWidth, 26)
-        .fillAndStroke();
-
-      doc
-        .fillColor('#334155')
-        .font('Helvetica-Bold')
-        .fontSize(9)
-        .text(`Branch: `, pageLeft + 10, metaY + 8, { continued: true })
-        .fillColor('#0F172A')
-        .text(input.branchName || 'Main Campus');
-
-      doc
-        .fillColor('#334155')
-        .font('Helvetica-Bold')
-        .fontSize(9)
-        .text(`No.: `, pageLeft + 215, metaY + 8, { continued: true })
-        .fillColor('#065F46')
-        .text(input.receiptNumber);
-
-      const dateLabel = formatDateDdMmYyyy(input.receiptDate);
-      const txDateStr = input.transactionDate ? formatDateDdMmYyyy(input.transactionDate) : null;
-      doc
-        .fillColor('#334155')
-        .font('Helvetica-Bold')
-        .fontSize(8.5)
-        .text(
-          txDateStr ? `Date: ${dateLabel}   |   TX-Date: ${txDateStr}` : `Date: ${dateLabel}`,
-          pageLeft + 310,
-          metaY + 8.5,
-          { width: pageWidth - 320, align: 'right' },
-        );
-
-      // Body Section: Payer, Student, Batch/Session, Address, Amount in Words
-      const bodyY = metaY + 34;
-      const drawLabeledLine = (label: string, value: string, y: number, rightLabel?: string, rightValue?: string) => {
-        doc
-          .fillColor('#475569')
-          .font('Helvetica')
-          .fontSize(9.5)
-          .text(label, pageLeft + 10, y, { continued: true })
-          .fillColor('#0F172A')
-          .font('Helvetica-Bold')
-          .text(` ${value}`, {
-            width: rightLabel ? 290 : pageWidth - 20,
-          });
-        if (rightLabel && rightValue) {
-          doc
-            .fillColor('#475569')
-            .font('Helvetica')
-            .fontSize(9.5)
-            .text(rightLabel, pageLeft + 310, y, { continued: true })
-            .fillColor('#0F172A')
-            .font('Helvetica-Bold')
-            .text(` ${rightValue}`, { width: pageWidth - 320, align: 'right' });
-        }
-        doc
-          .moveTo(pageLeft + 10, y + 14)
-          .lineTo(pageLeft + pageWidth - 10, y + 14)
-          .lineWidth(0.5)
-          .strokeColor('#E2E8F0')
-          .stroke();
+      const derived = {
+        headTotals,
+        accountSummary,
+        effectiveUtrText,
+        wordsText,
       };
 
-      drawLabeledLine('Received with thanks from:', input.receivedFrom || input.studentName, bodyY);
-      const batchSessionLabel = [input.batchName, input.sessionName ? `(${input.sessionName})` : null]
-        .filter(Boolean)
-        .join(' ');
-      drawLabeledLine(
-        'Student Name:',
-        `${input.studentName} (${input.enrollmentNumber})`,
-        bodyY + 21,
-        'Batch:',
-        batchSessionLabel || '—',
-      );
-      drawLabeledLine('Address:', input.address || '—', bodyY + 42);
-      drawLabeledLine('The sum of Rupees:', wordsText, bodyY + 63);
+      // Top Half: PARENT / STUDENT COPY (y: 14..388)
+      drawReceiptHalfPageCopy(doc, input, 18, 'PARENT / STUDENT COPY', derived);
 
-      // Middle Grid: Modes | Fee Heads | Bold Amount + UTR
-      const gridY = bodyY + 88;
-      const gridHeight = 96;
+      // Dashed Perforation / Cut Line in center of A4 (y = 412)
+      const cutY = 412;
+      doc.save();
       doc
         .lineWidth(0.8)
-        .strokeColor('#CBD5E1')
-        .rect(pageLeft, gridY, pageWidth, gridHeight)
-        .stroke();
-
-      // Column dividers
-      const col1W = 148;
-      const col2W = 195;
+        .strokeColor('#94A3B8')
+        .dash(5, { space: 4 })
+        .moveTo(24, cutY)
+        .lineTo(doc.page.width - 24, cutY)
+        .stroke()
+        .undash();
       doc
-        .moveTo(pageLeft + col1W, gridY)
-        .lineTo(pageLeft + col1W, gridY + gridHeight)
-        .moveTo(pageLeft + col1W + col2W, gridY)
-        .lineTo(pageLeft + col1W + col2W, gridY + gridHeight)
-        .stroke();
-
-      // Col 1: Payment Mode Checkboxes
-      const normalizedMode = String(input.paymentMode || '').toUpperCase();
-      doc
-        .fillColor('#475569')
-        .font('Helvetica-Bold')
-        .fontSize(8)
-        .text('PAYMENT MODE', pageLeft + 10, gridY + 7);
-      drawCheckbox(doc, pageLeft + 10, gridY + 23, normalizedMode === 'CHEQUE', 'Cheque');
-      drawCheckbox(doc, pageLeft + 10, gridY + 40, normalizedMode === 'CASH', 'Cash');
-      drawCheckbox(
-        doc,
-        pageLeft + 10,
-        gridY + 57,
-        normalizedMode === 'ONLINE' || normalizedMode === 'UPI' || normalizedMode === 'BANK_TRANSFER',
-        'Online',
-      );
-      drawCheckbox(
-        doc,
-        pageLeft + 10,
-        gridY + 74,
-        normalizedMode === 'SWAP_MACHINE' || normalizedMode === 'CARD',
-        'Swap Machine',
-      );
-
-      // Col 2: Fee Heads Checkboxes & Values
-      const col2X = pageLeft + col1W + 10;
-      doc
-        .fillColor('#475569')
-        .font('Helvetica-Bold')
-        .fontSize(8)
-        .text('FEE ALLOCATION HEADS', col2X, gridY + 7);
-      drawCheckbox(
-        doc,
-        col2X,
-        gridY + 23,
-        headTotals.TUITION > 0,
-        'Tuition fee',
-        headTotals.TUITION > 0 ? `Rs. ${formatInr(headTotals.TUITION)}/-` : '—',
-      );
-      drawCheckbox(
-        doc,
-        col2X,
-        gridY + 40,
-        headTotals.HOSTEL > 0,
-        'Hostel fee',
-        headTotals.HOSTEL > 0 ? `Rs. ${formatInr(headTotals.HOSTEL)}/-` : '—',
-      );
-      drawCheckbox(
-        doc,
-        col2X,
-        gridY + 57,
-        headTotals.MESS > 0,
-        'Mess fee',
-        headTotals.MESS > 0 ? `Rs. ${formatInr(headTotals.MESS)}/-` : '—',
-      );
-      drawCheckbox(
-        doc,
-        col2X,
-        gridY + 74,
-        headTotals.OTHER > 0,
-        'Other fee',
-        headTotals.OTHER > 0 ? `Rs. ${formatInr(headTotals.OTHER)}/-` : '—',
-      );
-
-      // Col 3: Bold ₹ Amount Box & UTR/Cheque Info
-      const col3X = pageLeft + col1W + col2W + 10;
-      const col3W = pageWidth - col1W - col2W - 20;
-      doc
-        .fillColor('#ECFDF5')
-        .strokeColor('#065F46')
-        .lineWidth(1.2)
-        .rect(col3X, gridY + 8, col3W, 28)
-        .fillAndStroke();
-      doc
-        .fillColor('#064E3B')
-        .font('Helvetica-Bold')
-        .fontSize(13)
-        .text(`Rs. ${formatInr(input.totalAmountPaise)}/-`, col3X + 6, gridY + 15, {
-          width: col3W - 12,
-          align: 'center',
-        });
-
-      doc
-        .fillColor('#475569')
-        .font('Helvetica-Bold')
-        .fontSize(7.5)
-        .text('UTR / CHEQUE NUMBER(S)', col3X, gridY + 43);
-      doc
-        .fillColor('#0F172A')
-        .font('Helvetica')
-        .fontSize(8)
-        .text(effectiveUtrText, col3X, gridY + 54, { width: col3W, height: 18 });
-      if (accountSet.size > 0) {
-        doc
-          .fillColor('#475569')
-          .font('Helvetica')
-          .fontSize(7)
-          .text(Array.from(accountSet).join(' | '), col3X, gridY + 75, {
-            width: col3W,
-            height: 18,
-          });
-      }
-
-      // Bottom Footer Grid: Note | Remaining Balances | Collector Signatory
-      const footerY = gridY + gridHeight + 10;
-      const footerH = 82;
-      doc
-        .lineWidth(0.8)
-        .strokeColor('#CBD5E1')
-        .rect(pageLeft, footerY, pageWidth, footerH)
-        .stroke();
-
-      // Left Note Box
-      doc
-        .fillColor('#FFFBEB')
-        .rect(pageLeft + 8, footerY + 8, 138, footerH - 16)
+        .fillColor('#FFFFFF')
+        .rect(doc.page.width / 2 - 115, cutY - 6, 230, 12)
         .fill();
       doc
-        .fillColor('#92400E')
+        .fillColor('#64748B')
         .font('Helvetica-Bold')
-        .fontSize(8.5)
-        .text('Note:- Fee paid is not refundable', pageLeft + 14, footerY + 14, {
-          width: 126,
+        .fontSize(7)
+        .text('CUT HERE  •  PARENT COPY ABOVE / OFFICE COPY BELOW', 24, cutY - 3, {
+          width: doc.page.width - 48,
+          align: 'center',
+          lineBreak: false,
         });
-      if (input.remarks?.trim()) {
-        doc
-          .fillColor('#78350F')
-          .font('Helvetica')
-          .fontSize(7.5)
-          .text(`Remarks: ${input.remarks.trim()}`, pageLeft + 14, footerY + 36, {
-            width: 126,
-            height: 28,
-          });
-      }
+      doc.restore();
 
-      // Middle Remaining Balances Box
-      const remX = pageLeft + 158;
-      doc
-        .fillColor('#334155')
-        .font('Helvetica-Bold')
-        .fontSize(8)
-        .text('REMAINING BALANCE AFTER THIS RECEIPT', remX, footerY + 8);
-      doc
-        .fillColor('#0F172A')
-        .font('Helvetica')
-        .fontSize(8)
-        .text(
-          `Remaining Hostel Fee: Rs. ${formatInr(input.remainingHostelFee)}/-`,
-          remX,
-          footerY + 20,
-        )
-        .text(
-          `Remaining Mess Fee:   Rs. ${formatInr(input.remainingMessFee)}/-`,
-          remX,
-          footerY + 31,
-        )
-        .text(
-          `Remaining Tuition Fee (if any): Rs. ${formatInr(input.remainingTuitionFee)}/-`,
-          remX,
-          footerY + 42,
-        )
-        .text(
-          `Till Present Month (Hostel+Mess): Rs. ${formatInr(input.remainingHostelMessTillPresentMonth ?? (input.remainingHostelFee + input.remainingMessFee))}/-`,
-          remX,
-          footerY + 53,
-        )
-        .text(
-          `Till Present Month (Other/Amenities): Rs. ${formatInr(input.remainingOtherFeeTillPresentMonth ?? input.remainingOtherFee)}/-`,
-          remX,
-          footerY + 64,
-        );
-
-      // Right Authorised Signatory Box
-      const sigX = pageLeft + pageWidth - 140;
-      doc
-        .fillColor('#475569')
-        .font('Helvetica')
-        .fontSize(8)
-        .text(
-          input.collectedByName ? `Collected by: ${input.collectedByName}` : 'Accounts Office',
-          sigX,
-          footerY + 12,
-          { width: 130, align: 'right' },
-        );
-      doc
-        .moveTo(sigX + 10, footerY + 52)
-        .lineTo(sigX + 130, footerY + 52)
-        .lineWidth(0.7)
-        .strokeColor('#475569')
-        .stroke();
-      doc
-        .fillColor('#0F172A')
-        .font('Helvetica-Bold')
-        .fontSize(8.5)
-        .text('Authorised Signatory', sigX, footerY + 56, {
-          width: 130,
-          align: 'right',
-        });
-
-      // Outer border around whole receipt slip
-      doc
-        .lineWidth(1.2)
-        .strokeColor('#064E3B')
-        .rect(pageLeft - 4, boxTop - 4, pageWidth + 8, footerY + footerH - boxTop + 12)
-        .stroke();
+      // Bottom Half: INSTITUTE / OFFICE COPY (y: 432..806)
+      drawReceiptHalfPageCopy(doc, input, 436, 'INSTITUTE / OFFICE COPY', derived);
 
       doc.end();
     } catch (err) {

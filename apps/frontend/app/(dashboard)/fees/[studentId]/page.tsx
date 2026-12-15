@@ -15,6 +15,7 @@ import {
   Loader2,
   Package,
   Pencil,
+  Printer,
   Receipt,
   Sparkles,
   User,
@@ -60,6 +61,10 @@ import {
   type ReceiptToEdit,
 } from '../components/edit-receipt-number-dialog';
 import { UnifiedCollectFeeDialog } from '../components/unified-collect-fee-dialog';
+import {
+  ReceiptPrintDialog,
+  type PrintableReceiptData,
+} from '@/components/fees/receipt-print-dialog';
 import { NoDuesCertificateButton } from '@/app/(dashboard)/students/[id]/components/no-dues-certificate-button';
 
 interface PaymentTransaction {
@@ -77,6 +82,31 @@ interface PaymentTransaction {
     receiptBranchName?: string | null;
     receiptDate?: string | null;
     transactionDate?: string | null;
+    receiptBranch?: {
+      id: string;
+      name: string;
+      receiptDisplayName?: string | null;
+      academicLevel?: string | null;
+      address?: string | null;
+      city?: string | null;
+      state?: string | null;
+      zipCode?: string | null;
+      contactPhone?: string | null;
+    } | null;
+    receivedFrom?: string | null;
+    studentAddressSnapshot?: string | null;
+    batchNameSnapshot?: string | null;
+    sessionNameSnapshot?: string | null;
+    paymentModeLabel?: string | null;
+    utrChequeNumbers?: string | null;
+    remainingTuitionFee?: number;
+    remainingHostelFee?: number;
+    remainingMessFee?: number;
+    remainingOtherFee?: number;
+    remainingHostelMessTillPresentMonth?: number;
+    remainingOtherFeeTillPresentMonth?: number;
+    collectedByName?: string | null;
+    remarks?: string | null;
     splits?: Array<{
       id: string;
       feeHead: string;
@@ -92,9 +122,33 @@ interface StudentLedgerDetail {
   firstName: string;
   lastName: string;
   enrollmentNumber?: string | null;
+  rollNumber?: string | null;
+  academicLevel?: string | null;
   phone?: string | null;
+  address?: string | null;
+  city?: string | null;
+  state?: string | null;
+  pincode?: string | null;
   status?: string;
   isHosteler?: boolean;
+  branch?: {
+    id: string;
+    name: string;
+    receiptDisplayName?: string | null;
+    academicLevel?: string | null;
+    address?: string | null;
+    city?: string | null;
+    state?: string | null;
+    zipCode?: string | null;
+    contactPhone?: string | null;
+  } | null;
+  guardians?: Array<{
+    id?: string;
+    name?: string | null;
+    relationship?: string | null;
+    phone?: string | null;
+    isPrimary?: boolean | null;
+  }>;
   discountPercent?: number | string | null;
   tuitionDiscountPercent?: number;
   tuitionDiscountAmount?: number;
@@ -105,7 +159,11 @@ interface StudentLedgerDetail {
     hostelPending: number;
     messPending: number;
     otherPending: number;
+    remainingHostelMessTillPresentMonth?: number;
+    remainingOtherFeeTillPresentMonth?: number;
   };
+  remainingHostelMessTillPresentMonth?: number;
+  remainingOtherFeeTillPresentMonth?: number;
   sessionId?: string | null;
   session?: { id: string; name: string; isCurrent?: boolean } | null;
   enrollments?: Array<{
@@ -151,6 +209,7 @@ export default function StudentFeeLedgerPage() {
   const [isUnifiedCollectOpen, setIsUnifiedCollectOpen] = useState(false);
   const [editingReceipt, setEditingReceipt] = useState<ReceiptToEdit | null>(null);
   const [downloadingReceiptId, setDownloadingReceiptId] = useState<string | null>(null);
+  const [printReceipt, setPrintReceipt] = useState<PrintableReceiptData | null>(null);
   const [isAssignPlanOpen, setIsAssignPlanOpen] = useState(false);
   const [selectedInstallment, setSelectedInstallment] = useState<InstallmentSummary | null>(null);
 
@@ -345,6 +404,16 @@ export default function StudentFeeLedgerPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-lg font-semibold text-foreground">{fullName}</h2>
                   {student.status && <StatusBadge status={student.status} />}
+                  {student.branch?.name && (
+                    <Badge variant="outline">
+                      {student.branch.receiptDisplayName || student.branch.name}
+                      {(student.academicLevel || student.branch.academicLevel) === 'JUNIOR'
+                        ? ' · Junior'
+                        : (student.academicLevel || student.branch.academicLevel) === 'SENIOR'
+                          ? ' · Senior'
+                          : ''}
+                    </Badge>
+                  )}
                   {student.enrollments?.[0]?.batch?.name && (
                     <Badge variant="outline">{student.enrollments[0].batch.name}</Badge>
                   )}
@@ -365,6 +434,11 @@ export default function StudentFeeLedgerPage() {
                   <span className="numeric font-medium text-foreground">
                     {student.enrollmentNumber || 'No Enrollment ID'}
                   </span>
+                  {student.rollNumber && (
+                    <span className="numeric font-medium text-foreground">
+                      Roll No: {student.rollNumber}
+                    </span>
+                  )}
                   {student.phone && (
                     <span className="numeric">{student.phone}</span>
                   )}
@@ -503,6 +577,33 @@ export default function StudentFeeLedgerPage() {
               >
                 {formatCurrencyFromPaise(ledgerSummary.balanceDue)}
               </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex items-center justify-between rounded-lg border border-border bg-muted/25 px-4 py-2.5">
+              <span className="text-xs font-medium text-muted-foreground">
+                Remaining Hostel/Mess Fee (Till Present Month)
+              </span>
+              <span className="numeric text-sm font-bold text-foreground">
+                {formatCurrencyFromPaise(
+                  student.remainingHostelMessTillPresentMonth ??
+                    student.headBreakdown?.remainingHostelMessTillPresentMonth ??
+                    0,
+                )}
+              </span>
+            </div>
+            <div className="flex items-center justify-between rounded-lg border border-border bg-muted/25 px-4 py-2.5">
+              <span className="text-xs font-medium text-muted-foreground">
+                Remaining Other Fee (Till Present Month)
+              </span>
+              <span className="numeric text-sm font-bold text-foreground">
+                {formatCurrencyFromPaise(
+                  student.remainingOtherFeeTillPresentMonth ??
+                    student.headBreakdown?.remainingOtherFeeTillPresentMonth ??
+                    0,
+                )}
+              </span>
             </div>
           </div>
         </CardContent>
@@ -739,32 +840,140 @@ export default function StudentFeeLedgerPage() {
                       </TableCell>
                       <TableCell className="text-right">
                         {tx.receipt?.id ? (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            isLoading={downloadingReceiptId === tx.receipt.id}
-                            onClick={async () => {
-                              const rcptId = tx.receipt!.id;
-                              const rcptNo = tx.receipt!.receiptNumber || rcptId;
-                              setDownloadingReceiptId(rcptId);
-                              try {
-                                await openAuthenticatedPdf(
-                                  `/fees/receipts/${rcptId}/pdf`,
-                                  `NKC-Receipt-${rcptNo}.pdf`,
-                                );
-                              } catch (err: unknown) {
-                                toast.error(getApiErrorMessage(err, 'Failed to download receipt PDF.'));
-                              } finally {
-                                setDownloadingReceiptId(null);
-                              }
-                            }}
-                          >
-                            {downloadingReceiptId !== tx.receipt.id && (
-                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                            )}
-                            Receipt PDF
-                          </Button>
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                const rcpt = tx.receipt!;
+                                const branchSource = rcpt.receiptBranch ?? student.branch;
+                                const branchAddressParts = [
+                                  branchSource?.address,
+                                  branchSource?.city,
+                                  branchSource?.state,
+                                  branchSource?.zipCode,
+                                ].filter(Boolean);
+                                const studentAddressParts = [
+                                  student.address,
+                                  student.city,
+                                  student.state,
+                                  student.pincode,
+                                ].filter(Boolean);
+                                const primaryGuardian =
+                                  student.guardians?.find((g) => g.isPrimary) ??
+                                  student.guardians?.[0];
+                                setPrintReceipt({
+                                  receiptId: rcpt.id,
+                                  receiptNumber: rcpt.receiptNumber || rcpt.id.slice(0, 8),
+                                  receiptDate:
+                                    rcpt.receiptDate || tx.receiptDate || tx.createdAt,
+                                  transactionDate:
+                                    rcpt.transactionDate || tx.transactionDate || tx.createdAt,
+                                  branchName:
+                                    rcpt.receiptBranchName ||
+                                    branchSource?.receiptDisplayName ||
+                                    branchSource?.name ||
+                                    'Main Branch',
+                                  branchAcademicLevel:
+                                    student.academicLevel ||
+                                    branchSource?.academicLevel ||
+                                    null,
+                                  branchAddress:
+                                    branchAddressParts.length > 0
+                                      ? branchAddressParts.join(', ')
+                                      : null,
+                                  branchPhone: branchSource?.contactPhone ?? null,
+                                  receivedFrom:
+                                    rcpt.receivedFrom || primaryGuardian?.name || fullName,
+                                  studentName: fullName,
+                                  enrollmentNumber: student.enrollmentNumber || '—',
+                                  rollNumber: student.rollNumber ?? null,
+                                  batchName:
+                                    rcpt.batchNameSnapshot ||
+                                    student.enrollments?.[0]?.batch?.name ||
+                                    null,
+                                  sessionName:
+                                    rcpt.sessionNameSnapshot || student.session?.name || null,
+                                  address:
+                                    rcpt.studentAddressSnapshot ||
+                                    (studentAddressParts.length > 0
+                                      ? studentAddressParts.join(', ')
+                                      : null),
+                                  totalAmountPaise: tx.amount,
+                                  paymentMode: rcpt.paymentModeLabel || tx.paymentMethod,
+                                  utrChequeNumbers:
+                                    rcpt.utrChequeNumbers || tx.referenceNumber || null,
+                                  splits: (rcpt.splits ?? []).map((s) => ({
+                                    feeHead: s.feeHead,
+                                    amount: s.amount,
+                                    accountNumber: s.bankAccount?.accountNumber ?? null,
+                                    accountLabel: s.bankAccount?.accountLabel ?? null,
+                                    utrNumber: s.utrNumber ?? null,
+                                  })),
+                                  remainingTuitionFee:
+                                    rcpt.remainingTuitionFee ??
+                                    student.headBreakdown?.tuitionPending ??
+                                    0,
+                                  remainingHostelFee:
+                                    rcpt.remainingHostelFee ??
+                                    student.headBreakdown?.hostelPending ??
+                                    0,
+                                  remainingMessFee:
+                                    rcpt.remainingMessFee ??
+                                    student.headBreakdown?.messPending ??
+                                    0,
+                                  remainingOtherFee:
+                                    rcpt.remainingOtherFee ??
+                                    student.headBreakdown?.otherPending ??
+                                    0,
+                                  remainingHostelMessTillPresentMonth:
+                                    rcpt.remainingHostelMessTillPresentMonth ??
+                                    student.remainingHostelMessTillPresentMonth ??
+                                    student.headBreakdown?.remainingHostelMessTillPresentMonth ??
+                                    0,
+                                  remainingOtherFeeTillPresentMonth:
+                                    rcpt.remainingOtherFeeTillPresentMonth ??
+                                    student.remainingOtherFeeTillPresentMonth ??
+                                    student.headBreakdown?.remainingOtherFeeTillPresentMonth ??
+                                    0,
+                                  collectedByName: rcpt.collectedByName ?? null,
+                                  remarks: rcpt.remarks ?? null,
+                                });
+                              }}
+                            >
+                              <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                              Print A4
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              isLoading={downloadingReceiptId === tx.receipt.id}
+                              onClick={async () => {
+                                const rcptId = tx.receipt!.id;
+                                const rcptNo = tx.receipt!.receiptNumber || rcptId;
+                                setDownloadingReceiptId(rcptId);
+                                try {
+                                  await openAuthenticatedPdf(
+                                    `/fees/receipts/${rcptId}/pdf`,
+                                    `NKC-Receipt-${rcptNo}.pdf`,
+                                  );
+                                } catch (err: unknown) {
+                                  toast.error(
+                                    getApiErrorMessage(err, 'Failed to download receipt PDF.'),
+                                  );
+                                } finally {
+                                  setDownloadingReceiptId(null);
+                                }
+                              }}
+                            >
+                              {downloadingReceiptId !== tx.receipt.id && (
+                                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                              Receipt PDF
+                            </Button>
+                          </div>
                         ) : (
                           <Badge variant="secondary" className="gap-1 text-[11px]">
                             <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
@@ -822,6 +1031,11 @@ export default function StudentFeeLedgerPage() {
         receipt={editingReceipt}
         studentId={student.id}
         onClose={() => setEditingReceipt(null)}
+      />
+
+      <ReceiptPrintDialog
+        receipt={printReceipt}
+        onClose={() => setPrintReceipt(null)}
       />
     </div>
   );

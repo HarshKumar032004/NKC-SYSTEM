@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -105,23 +105,32 @@ function getStatusVariant(status: EmployeeStatus): 'success' | 'warning' | 'seco
 export default function EmployeesDirectoryPage() {
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const userRole = useAuthStore((s) => s.user?.role);
-  const canEdit = userRole === 'SUPER_ADMIN' || userRole === 'BRANCH_ADMIN';
+  const canEdit =
+    userRole === 'SUPER_ADMIN' || userRole === 'BRANCH_ADMIN' || userRole === 'ACCOUNTANT';
 
   const queryClient = useQueryClient();
   const [groupFilter, setGroupFilter] = useState<'ALL' | 'TEACHING' | 'NON_TEACHING'>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   const { data, isLoading, isError, refetch } = useQuery<EmployeesResponse>({
-    queryKey: ['employees', activeBranchId, groupFilter, categoryFilter, statusFilter, search],
+    queryKey: ['employees', activeBranchId, groupFilter, categoryFilter, statusFilter, debouncedSearch],
     queryFn: async () => {
       const { data: res } = await apiClient.get<EmployeesResponse>('/employees', {
         params: {
           group: groupFilter,
           ...(categoryFilter !== 'ALL' ? { category: categoryFilter } : {}),
           ...(statusFilter !== 'ALL' ? { status: statusFilter } : {}),
-          ...(search.trim() ? { search: search.trim() } : {}),
+          ...(debouncedSearch.trim() ? { search: debouncedSearch.trim() } : {}),
         },
       });
       return res;

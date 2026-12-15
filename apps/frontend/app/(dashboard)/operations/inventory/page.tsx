@@ -80,6 +80,7 @@ const CATEGORY_VARIANT_MAP = new Map<string, 'primary' | 'info' | 'warning' | 's
   ['STUDY_MATERIAL', 'primary'],
   ['UNIFORM', 'info'],
   ['LAB_KIT', 'info'],
+  ['CLEANING_ITEMS', 'info'],
   ['ID_ACCESSORIES', 'warning'],
   ['MERCH', 'warning'],
 ]);
@@ -254,7 +255,11 @@ export default function InventoryDashboardPage() {
       const matchesQuery =
         q === '' ||
         item.name.toLowerCase().includes(q) ||
-        item.sku.toLowerCase().includes(q);
+        item.sku.toLowerCase().includes(q) ||
+        (item.customCategory && item.customCategory.toLowerCase().includes(q)) ||
+        (item.lastSupplierName && item.lastSupplierName.toLowerCase().includes(q)) ||
+        (item.lastInvoiceNumber && item.lastInvoiceNumber.toLowerCase().includes(q)) ||
+        (CATEGORY_LABEL_MAP.get(item.category)?.toLowerCase().includes(q) ?? false);
       const matchesCategory = categoryFilter === 'ALL' || item.category === categoryFilter;
       const matchesIssuable =
         issuableFilter === 'ALL' ||
@@ -575,7 +580,11 @@ export default function InventoryDashboardPage() {
                     </TableHeader>
                     <TableBody>
                       {filteredInventory.map((item) => {
-                        const catLabel = CATEGORY_LABEL_MAP.get(item.category) ?? item.category;
+                        const baseCatLabel = CATEGORY_LABEL_MAP.get(item.category) ?? item.category;
+                        const catLabel =
+                          item.category === 'OTHER' && item.customCategory
+                            ? `${baseCatLabel}: ${item.customCategory}`
+                            : baseCatLabel;
                         const catVariant = CATEGORY_VARIANT_MAP.get(item.category) ?? 'secondary';
                         const isOut = item.stockQuantity <= 0;
                         const isLow = item.stockQuantity <= item.minStockThreshold;

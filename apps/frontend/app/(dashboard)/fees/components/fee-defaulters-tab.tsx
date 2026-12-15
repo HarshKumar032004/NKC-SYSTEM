@@ -62,8 +62,16 @@ export interface FeeDefaulterStudent {
   firstName: string;
   lastName: string;
   enrollmentNumber?: string | null;
+  rollNumber?: string | null;
+  academicLevel?: string | null;
   phone?: string | null;
   emergencyContactPhone?: string | null;
+  branch?: {
+    id: string;
+    name: string;
+    receiptDisplayName?: string | null;
+    academicLevel?: string | null;
+  } | null;
   guardians?: DefaulterGuardianLike[];
   sessionId?: string | null;
   session?: { id: string; name: string; isCurrent?: boolean } | null;
@@ -84,6 +92,8 @@ export interface FeeDefaulterStudent {
   }>;
   currentSessionDueAmount?: number;
   totalCombinedDueAmount?: number;
+  remainingHostelMessTillPresentMonth?: number;
+  remainingOtherFeeTillPresentMonth?: number;
   isCarryoverDefaulter?: boolean;
   overdueAmount?: number;
   overdueCount?: number;
@@ -490,6 +500,21 @@ export function FeeDefaultersTab({
                               <span>
                                 {student.firstName} {student.lastName}
                               </span>
+                              {student.rollNumber && (
+                                <Badge variant="outline" className="numeric px-1.5 py-0 text-[10px]">
+                                  Roll {student.rollNumber}
+                                </Badge>
+                              )}
+                              {student.branch?.name && (
+                                <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                                  {student.branch.receiptDisplayName || student.branch.name}
+                                  {(student.academicLevel || student.branch.academicLevel) === 'JUNIOR'
+                                    ? ' · Jr'
+                                    : (student.academicLevel || student.branch.academicLevel) === 'SENIOR'
+                                      ? ' · Sr'
+                                      : ''}
+                                </Badge>
+                              )}
                               {student.session?.name && (
                                 <Badge variant="outline" className="numeric px-1.5 py-0 text-[10px]">
                                   {student.session.name}

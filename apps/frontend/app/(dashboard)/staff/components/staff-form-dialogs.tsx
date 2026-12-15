@@ -100,7 +100,6 @@ export function CreateStaffDialog({
   }>({});
 
   useEffect(() => {
-    if (!isOpen) return;
     setFormErrors({});
     setFormData({
       name: '',
@@ -253,7 +252,7 @@ export function CreateStaffDialog({
         if (!open && !createMutation.isPending) onClose();
       }}
     >
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[90vh] overflow-y-auto w-[95vw] sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>Create Staff Account</DialogTitle>
           <DialogDescription>
@@ -261,7 +260,7 @@ export function CreateStaffDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-4 pt-1">
+        <form onSubmit={handleSubmit} autoComplete="off" className="space-y-4 pt-1">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="staff-name">
@@ -269,6 +268,8 @@ export function CreateStaffDialog({
               </Label>
               <Input
                 id="staff-name"
+                name="create-staff-name"
+                autoComplete="off"
                 required
                 aria-invalid={!!formErrors.name}
                 value={formData.name}
@@ -313,7 +314,9 @@ export function CreateStaffDialog({
               </Label>
               <Input
                 id="staff-email"
+                name="create-staff-email"
                 type="email"
+                autoComplete="off"
                 required
                 aria-invalid={!!formErrors.email}
                 value={formData.email}
@@ -608,7 +611,7 @@ export function EditStaffDialog({
         if (!open && !updateMutation.isPending) onClose();
       }}
     >
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[90vh] overflow-y-auto w-[95vw] sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>Edit Staff Member</DialogTitle>
           <DialogDescription>

@@ -248,6 +248,10 @@ interface StudentProfile {
   firstName: string;
   lastName: string;
   enrollmentNumber: string;
+  rollNumber?: string | null;
+  academicLevel?: 'JUNIOR' | 'SENIOR' | null;
+  hostelRoomType?: 'AC' | 'NON_AC' | null;
+  hasLaundry?: boolean;
   status: string;
   dob: string;
   gender: string;
@@ -280,6 +284,13 @@ interface StudentProfile {
   };
   paymentType: string;
   branchId?: string | null;
+  branch?: {
+    id: string;
+    name: string;
+    code?: string;
+    academicLevel?: 'JUNIOR' | 'SENIOR' | null;
+    receiptDisplayName?: string | null;
+  } | null;
   sessionId?: string | null;
   session?: { id: string; name: string; isCurrent?: boolean } | null;
   hasPreviousSessionDues?: boolean;
@@ -540,18 +551,49 @@ function StudentSummary({
             <div className="flex flex-wrap items-center gap-2">
               <StatusBadge status={student.status} />
               <Badge variant="outline">{formatEnumLabel(student.gender)}</Badge>
+              {(student.academicLevel || student.branch?.academicLevel) && (
+                <Badge
+                  variant={
+                    (student.academicLevel || student.branch?.academicLevel) === 'JUNIOR'
+                      ? 'info'
+                      : 'secondary'
+                  }
+                >
+                  {(student.academicLevel || student.branch?.academicLevel) === 'JUNIOR'
+                    ? 'Junior Branch'
+                    : 'Senior Branch'}
+                </Badge>
+              )}
               {student.session?.name && (
                 <Badge variant="outline" className="numeric">
                   Session {student.session.name}
                 </Badge>
               )}
-              {student.isHosteler && <Badge variant="info">Hosteler</Badge>}
+              {student.isHosteler && (
+                <Badge variant="info">
+                  Hosteler
+                  {student.hostelRoomType
+                    ? ` · ${student.hostelRoomType === 'AC' ? 'AC' : 'Non-AC'}`
+                    : ''}
+                  {student.hasLaundry ? ' + Laundry' : ''}
+                </Badge>
+              )}
             </div>
 
-            <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
-              <DetailItem label="Enrollment number">
+            <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-5">
+              <DetailItem label="Registration / Enrol No">
                 <span className="numeric font-semibold text-foreground">
                   {student.enrollmentNumber}
+                </span>
+              </DetailItem>
+              <DetailItem label="Roll Number">
+                <span className="numeric font-semibold text-foreground">
+                  {student.rollNumber || 'Not assigned'}
+                </span>
+              </DetailItem>
+              <DetailItem label="Branch">
+                <span className="font-medium text-foreground">
+                  {student.branch?.receiptDisplayName || student.branch?.name || 'Assigned Branch'}
                 </span>
               </DetailItem>
               <DetailItem label="Academic session">
@@ -818,7 +860,11 @@ function OverviewTab({ student }: { student: StudentProfile }) {
                   </div>
                 </DetailItem>
               )}
-              <DetailItem label="Hosteler">{student.isHosteler ? 'Yes' : 'No'}</DetailItem>
+              <DetailItem label="Hosteler">
+                {student.isHosteler
+                  ? `Yes (${student.hostelRoomType === 'AC' ? 'AC Room' : 'Non-AC Room'}${student.hasLaundry ? ' + Laundry' : ''})`
+                  : 'No (Day Scholar)'}
+              </DetailItem>
             </dl>
           </CardContent>
         </Card>

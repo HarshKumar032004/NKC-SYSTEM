@@ -8,9 +8,16 @@ import { Controller, useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import {
+  BRANCH_ACADEMIC_LEVELS,
+  BRANCH_ACADEMIC_LEVEL_LABELS,
   CreateStudentSchema,
+  HOSTEL_ROOM_TYPES,
+  HOSTEL_ROOM_TYPE_LABELS,
   type AdmissionKitNode,
   type AdmissionKitSelectionInput,
+  type BranchAcademicLevel,
+  type HostelRoomType,
+  type StudentIdentifiersPreview,
 } from '@nkc/shared-types';
 import {
   ArrowLeft,
@@ -35,6 +42,7 @@ import { formatCurrencyFromPaise } from '@/lib/formatters/currency';
 import { previewFeePlanClient } from '@/lib/formatters/fee-calculator';
 import { useAcademicSessions } from '@/lib/hooks/use-academic-sessions';
 import { useBatches } from '@/lib/hooks/use-batches';
+import { useBranches } from '@/lib/hooks/use-branches';
 import { AdmissionKitSelector } from './components/admission-kit-selector';
 import { UnifiedCollectFeeDialog } from '@/app/(dashboard)/fees/components/unified-collect-fee-dialog';
 import { useAuthStore } from '@/store/auth-store';
@@ -191,10 +199,18 @@ type WizardFormOutput = z.infer<typeof WizardStudentSchema>;
 const STEP_FIELDS_MAP = new Map<number, Array<keyof WizardFormInput>>([
   [1, ['firstName', 'lastName', 'dob', 'gender', 'category', 'nationality', 'email', 'phone', 'aadharNumber']],
   [2, ['guardians', 'emergencyContactName', 'emergencyContactPhone']],
-  [3, ['sessionId', 'batchId', 'admissionDate', 'previousSchool', 'address', 'city', 'state', 'pincode']],
-  [4, ['isHosteler', 'paymentType', 'feeStructureIds', 'discountPercent']],
+  [3, ['sessionId', 'batchId', 'academicLevel', 'admissionDate', 'previousSchool', 'address', 'city', 'state', 'pincode']],
+  [4, ['isHosteler', 'hostelRoomType', 'hasLaundry', 'paymentType', 'feeStructureIds', 'discountPercent']],
   [5, []],
 ]);
+
+const ACADEMIC_LEVEL_LABELS = new Map<BranchAcademicLevel, string>(
+  Object.entries(BRANCH_ACADEMIC_LEVEL_LABELS) as [BranchAcademicLevel, string][],
+);
+const ROOM_TYPE_LABELS = new Map<HostelRoomType, string>(
+  Object.entries(HOSTEL_ROOM_TYPE_LABELS) as [HostelRoomType, string][],
+);
+const CASTE_CATEGORY_PRESETS = new Set(['GENERAL', 'OBC', 'SC', 'ST', 'EWS']);
 
 interface BatchItem {
   id: string;
@@ -208,7 +224,10 @@ interface FeeStructureItem {
   totalAmount: number;
   tuitionAmount?: number;
   hostelAmount?: number;
+  hostelAcFee?: number;
+  hostelNonAcFee?: number;
   messAmount?: number;
+  laundryFee?: number;
   otherAmount?: number;
   admissionTuitionAmount?: number;
   admissionHostelAmount?: number;
@@ -242,6 +261,12 @@ function NewStudentPageContent() {
 
   const { activeSessions, currentSession } = useAcademicSessions({ activeOnly: true });
   const { batches } = useBatches<BatchItem>();
+  const { branches } = useBranches();
+  const activeBranch = useMemo(
+    () => branches.find((b) => b.id === effectiveBranchId) ?? null,
+    [branches, effectiveBranchId],
+  );
+  const [customCategoryMode, setCustomCategoryMode] = useState(false);
 
   const { data: feeStructures = [] } = useQuery<FeeStructureItem[]>({
     queryKey: ['fees-structures', effectiveBranchId, 'ALL'],
@@ -283,8 +308,10 @@ function NewStudentPageContent() {
   const searchParams = useSearchParams();
   const leadId = searchParams.get('leadId');
   const nameParam = searchParams.get('name') || '';
+  const fatherNameParam = searchParams.get('fatherName') || '';
   const phoneParam = searchParams.get('phone') || '';
   const emailParam = searchParams.get('email') || '';
+  const addressParam = searchParams.get('address') || '';
   const batchIdParam = searchParams.get('batchId') || '';
   const sessionIdParam = searchParams.get('sessionId') || '';
 
@@ -303,7 +330,14 @@ function NewStudentPageContent() {
       branchId: effectiveBranchId,
       sessionId: sessionIdParam || currentSession?.id || '',
       guardians: [
-        { name: '', relationship: 'Father', phone: '', email: '', occupation: '', isPrimary: true },
+        {
+          name: fatherNameParam,
+          relationship: 'Father',
+          phone: '',
+          email: '',
+          occupation: '',
+          isPrimary: true,
+        },
       ],
       batchId: batchIdParam,
       email: emailParam,
@@ -311,15 +345,18 @@ function NewStudentPageContent() {
       aadharNumber: '',
       category: 'GENERAL',
       nationality: 'Indian',
+      academicLevel: 'SENIOR',
       admissionDate: new Date().toISOString().split('T')[0] as unknown as Date,
       previousSchool: '',
-      address: '',
+      address: addressParam,
       city: '',
       state: '',
       pincode: '',
       emergencyContactName: '',
       emergencyContactPhone: '',
       isHosteler: false,
+      hostelRoomType: 'NON_AC',
+      hasLaundry: false,
       discountPercent: 0,
       paymentType: 'LUMP_SUM',
       feeStructureIds: [],
@@ -333,6 +370,12 @@ function NewStudentPageContent() {
     }
   }, [effectiveBranchId, form]);
 
+  useEffect(() => {
+    if (activeBranch?.academicLevel) {
+      form.setValue('academicLevel', activeBranch.academicLevel);
+    }
+  }, [activeBranch?.academicLevel, form]);
+
   // Pre-fill sessionId with currentSession when loaded (if not explicitly set via URL param)
   useEffect(() => {
     if (!form.getValues('sessionId') && currentSession?.id) {
@@ -342,6 +385,40 @@ function NewStudentPageContent() {
 
   const selectedSessionId = form.watch('sessionId');
   const selectedBatchId = form.watch('batchId');
+  const watchedAdmissionDate = form.watch('admissionDate');
+  const admissionDateIso = useMemo(() => {
+    const raw = watchedAdmissionDate as unknown;
+    if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+      return raw.toISOString().slice(0, 10);
+    }
+    if (typeof raw === 'string' && raw.trim()) {
+      return raw.slice(0, 10);
+    }
+    return new Date().toISOString().slice(0, 10);
+  }, [watchedAdmissionDate]);
+
+  const { data: nextIdentifiers, isFetching: loadingIdentifiers } =
+    useQuery<StudentIdentifiersPreview>({
+      queryKey: [
+        'student-next-identifiers',
+        effectiveBranchId,
+        selectedBatchId,
+        selectedSessionId,
+        admissionDateIso,
+      ],
+      queryFn: async () => {
+        const res = await apiClient.get<StudentIdentifiersPreview>('/students/next-identifiers', {
+          params: {
+            ...(selectedBatchId ? { batchId: selectedBatchId } : {}),
+            ...(selectedSessionId ? { sessionId: selectedSessionId } : {}),
+            ...(admissionDateIso ? { admissionDate: admissionDateIso } : {}),
+          },
+        });
+        return res.data;
+      },
+      enabled: Boolean(effectiveBranchId && selectedBatchId),
+      staleTime: 10_000,
+    });
 
   const filteredBatches = useMemo(() => {
     return batches.filter((b) => {
@@ -372,6 +449,8 @@ function NewStudentPageContent() {
 
   const watchedFeeIds = form.watch('feeStructureIds');
   const watchedIsHosteler = form.watch('isHosteler');
+  const watchedHostelRoomType = form.watch('hostelRoomType');
+  const watchedHasLaundry = form.watch('hasLaundry');
   const watchedDiscountPercent = form.watch('discountPercent');
   const watchedPaymentType = form.watch('paymentType');
   const watchedInstallmentsCount = form.watch('installmentsCount');
@@ -383,7 +462,10 @@ function NewStudentPageContent() {
 
     let tuitionSum = 0;
     let hostelSum = 0;
+    let hostelAcSum = 0;
+    let hostelNonAcSum = 0;
     let messSum = 0;
+    let laundrySum = 0;
     let otherSum = 0;
     let maxDefaultInstallments = 1;
     let intervalDays = 30;
@@ -392,12 +474,18 @@ function NewStudentPageContent() {
       const hasBreakdown =
         (s.tuitionAmount ?? 0) > 0 ||
         (s.hostelAmount ?? 0) > 0 ||
+        (s.hostelAcFee ?? 0) > 0 ||
+        (s.hostelNonAcFee ?? 0) > 0 ||
         (s.messAmount ?? 0) > 0 ||
+        (s.laundryFee ?? 0) > 0 ||
         (s.otherAmount ?? 0) > 0;
       const baseTuition = hasBreakdown ? s.tuitionAmount ?? 0 : s.totalAmount;
       tuitionSum += baseTuition + (s.admissionTuitionAmount ?? 0);
       hostelSum += (s.hostelAmount ?? 0) + (s.admissionHostelAmount ?? 0);
+      hostelAcSum += (s.hostelAcFee ?? 0) + (s.admissionHostelAmount ?? 0);
+      hostelNonAcSum += (s.hostelNonAcFee ?? 0) + (s.admissionHostelAmount ?? 0);
       messSum += (s.messAmount ?? 0) + (s.admissionMessAmount ?? 0);
+      laundrySum += s.laundryFee ?? 0;
       otherSum += (s.otherAmount ?? 0) + (s.admissionOtherAmount ?? 0);
       maxDefaultInstallments = Math.max(maxDefaultInstallments, s.defaultInstallments ?? 1);
       intervalDays = s.installmentIntervalDays ?? intervalDays;
@@ -414,7 +502,14 @@ function NewStudentPageContent() {
     return previewFeePlanClient({
       tuitionAmount: tuitionSum,
       hostelAmount: hostelSum,
+      hostelAcFee: hostelAcSum,
+      hostelNonAcFee: hostelNonAcSum,
+      hostelRoomType: watchedIsHosteler
+        ? (watchedHostelRoomType === 'AC' ? 'AC' : 'NON_AC')
+        : null,
       messAmount: messSum,
+      laundryFee: laundrySum,
+      hasLaundry: watchedIsHosteler ? Boolean(watchedHasLaundry) : false,
       otherAmount: otherSum,
       isHosteler: Boolean(watchedIsHosteler),
       discountPercent: Number.isFinite(parsedDisc) ? parsedDisc : 0,
@@ -426,6 +521,8 @@ function NewStudentPageContent() {
     feeStructures,
     watchedFeeIds,
     watchedIsHosteler,
+    watchedHostelRoomType,
+    watchedHasLaundry,
     watchedDiscountPercent,
     watchedPaymentType,
     watchedInstallmentsCount,
@@ -495,6 +592,10 @@ function NewStudentPageContent() {
         pincode: data.pincode?.trim() || undefined,
         emergencyContactName: data.emergencyContactName?.trim() || undefined,
         emergencyContactPhone: data.emergencyContactPhone?.trim() || undefined,
+        academicLevel: data.academicLevel ?? activeBranch?.academicLevel ?? 'SENIOR',
+        isHosteler: Boolean(data.isHosteler),
+        hostelRoomType: data.isHosteler ? (data.hostelRoomType || 'NON_AC') : null,
+        hasLaundry: data.isHosteler ? Boolean(data.hasLaundry) : false,
         leadId: leadId || undefined,
         ...(admissionKitSelections.length > 0 ? { admissionKitSelections } : {}),
       });
@@ -896,21 +997,49 @@ function NewStudentPageContent() {
                     <Controller
                       control={form.control}
                       name="category"
-                      render={({ field }) => (
-                        <Select onValueChange={field.onChange} value={field.value || 'GENERAL'}>
-                          <SelectTrigger id="category">
-                            <SelectValue placeholder="Select category" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="GENERAL">General</SelectItem>
-                            <SelectItem value="OBC">OBC</SelectItem>
-                            <SelectItem value="SC">SC</SelectItem>
-                            <SelectItem value="ST">ST</SelectItem>
-                            <SelectItem value="EWS">EWS</SelectItem>
-                            <SelectItem value="OTHER">Other</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      )}
+                      render={({ field }) => {
+                        const rawVal = field.value || 'GENERAL';
+                        const isPreset = CASTE_CATEGORY_PRESETS.has(rawVal);
+                        const selectVal = isPreset && !customCategoryMode ? rawVal : 'OTHER';
+                        return (
+                          <div className="space-y-2">
+                            <Select
+                              value={selectVal}
+                              onValueChange={(val) => {
+                                if (val === 'OTHER') {
+                                  setCustomCategoryMode(true);
+                                  if (CASTE_CATEGORY_PRESETS.has(rawVal)) {
+                                    field.onChange('');
+                                  }
+                                } else {
+                                  setCustomCategoryMode(false);
+                                  field.onChange(val);
+                                }
+                              }}
+                            >
+                              <SelectTrigger id="category">
+                                <SelectValue placeholder="Select category" />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="GENERAL">General</SelectItem>
+                                <SelectItem value="OBC">OBC</SelectItem>
+                                <SelectItem value="SC">SC</SelectItem>
+                                <SelectItem value="ST">ST</SelectItem>
+                                <SelectItem value="EWS">EWS</SelectItem>
+                                <SelectItem value="OTHER">Other</SelectItem>
+                              </SelectContent>
+                            </Select>
+                            {selectVal === 'OTHER' && (
+                              <Input
+                                value={rawVal === 'OTHER' ? '' : rawVal}
+                                onChange={(e) => field.onChange(e.target.value)}
+                                placeholder="Please specify category..."
+                                aria-label="Custom student category"
+                              />
+                            )}
+                          </div>
+                        );
+                      }}
                     />
                   </div>
                   <div className="space-y-2">
@@ -1137,7 +1266,31 @@ function NewStudentPageContent() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+                <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+                  <div className="space-y-2">
+                    <Label htmlFor="academicLevel">Campus Wing (Junior / Senior)</Label>
+                    <Controller
+                      control={form.control}
+                      name="academicLevel"
+                      render={({ field }) => (
+                        <Select
+                          onValueChange={(val) => field.onChange(val as BranchAcademicLevel)}
+                          value={field.value || activeBranch?.academicLevel || 'SENIOR'}
+                        >
+                          <SelectTrigger id="academicLevel">
+                            <SelectValue placeholder="Select Junior / Senior" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {BRANCH_ACADEMIC_LEVELS.map((lvl) => (
+                              <SelectItem key={lvl} value={lvl}>
+                                {ACADEMIC_LEVEL_LABELS.get(lvl) ?? lvl}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      )}
+                    />
+                  </div>
                   <div className="space-y-2">
                     <Label htmlFor="admissionDate">Admission Date</Label>
                     <Input
@@ -1155,6 +1308,36 @@ function NewStudentPageContent() {
                     />
                   </div>
                 </div>
+
+                {selectedBatchId && (
+                  <div className="rounded-xl border border-primary/25 bg-primary-subtle/30 p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+                          Auto-Generated Student Identifiers (#15)
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          Assigned atomically at enrollment from Admission Date, Session &amp; Batch stream.
+                        </p>
+                      </div>
+                      {loadingIdentifiers ? (
+                        <Badge variant="outline" className="gap-1.5 text-xs">
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                          Calculating...
+                        </Badge>
+                      ) : nextIdentifiers ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant="secondary" className="numeric px-2.5 py-1 text-xs font-semibold">
+                            Reg No: {nextIdentifiers.enrollmentNumber}
+                          </Badge>
+                          <Badge variant="info" className="numeric px-2.5 py-1 text-xs font-semibold">
+                            Roll No: {nextIdentifiers.rollNumber}
+                          </Badge>
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                )}
 
                 <div className="space-y-2">
                   <Label htmlFor="address">Street / Locality Address (optional)</Label>
@@ -1299,6 +1482,60 @@ function NewStudentPageContent() {
                     />
                   </div>
                 </div>
+
+                {watchedIsHosteler && (
+                  <div className="grid grid-cols-1 gap-4 rounded-xl border border-primary/25 bg-primary-subtle/25 p-4 md:grid-cols-2">
+                    <div className="space-y-2">
+                      <Label htmlFor="hostelRoomType">
+                        Hostel Room Type <span className="text-destructive">*</span>
+                      </Label>
+                      <Controller
+                        control={form.control}
+                        name="hostelRoomType"
+                        render={({ field }) => (
+                          <Select
+                            onValueChange={(val) => field.onChange(val as HostelRoomType)}
+                            value={field.value || 'NON_AC'}
+                          >
+                            <SelectTrigger id="hostelRoomType">
+                              <SelectValue placeholder="Select AC / Non-AC" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {HOSTEL_ROOM_TYPES.map((rt) => (
+                                <SelectItem key={rt} value={rt}>
+                                  {ROOM_TYPE_LABELS.get(rt) ?? rt}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        )}
+                      />
+                    </div>
+
+                    <Controller
+                      control={form.control}
+                      name="hasLaundry"
+                      render={({ field }) => (
+                        <div className="flex flex-row items-start gap-3 rounded-xl border border-border bg-card p-3.5">
+                          <Checkbox
+                            id="hasLaundry"
+                            checked={Boolean(field.value)}
+                            onChange={(e) => field.onChange(e.target.checked)}
+                            className="mt-0.5"
+                          />
+                          <div className="space-y-1 leading-none">
+                            <Label htmlFor="hasLaundry" className="cursor-pointer">
+                              Include Laundry Service (Amenities)
+                            </Label>
+                            <p className="text-xs leading-relaxed text-muted-foreground">
+                              Adds configured hostel laundry charge (credited to Amenities ...017).
+                            </p>
+                          </div>
+                        </div>
+                      )}
+                    />
+                  </div>
+                )}
 
                 <div className="space-y-2">
                   <Label htmlFor="feeStructureIds">Applicable Fee Structures (optional)</Label>
@@ -1643,7 +1880,7 @@ function NewStudentPageContent() {
           }
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="w-[95vw] sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
               <CheckCircle2 className="h-5 w-5" aria-hidden="true" />

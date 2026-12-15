@@ -37,7 +37,10 @@ export interface FeeStructureOption {
   totalAmount: number;
   tuitionAmount?: number;
   hostelAmount?: number;
+  hostelAcFee?: number;
+  hostelNonAcFee?: number;
   messAmount?: number;
+  laundryFee?: number;
   otherAmount?: number;
   admissionTuitionAmount?: number;
   admissionHostelAmount?: number;
@@ -56,6 +59,8 @@ export interface StudentOptionForPlan {
   lastName: string;
   enrollmentNumber?: string | null;
   isHosteler?: boolean;
+  hostelRoomType?: 'AC' | 'NON_AC' | null;
+  hasLaundry?: boolean;
   discountPercent?: number | string | null;
   sessionId?: string | null;
   enrollments?: Array<{
@@ -84,6 +89,8 @@ export function AssignFeePlanDialog({
   const [selectedStudentId, setSelectedStudentId] = useState('');
   const [selectedStructureId, setSelectedStructureId] = useState('');
   const [isHosteler, setIsHosteler] = useState(false);
+  const [hostelRoomType, setHostelRoomType] = useState<'AC' | 'NON_AC'>('NON_AC');
+  const [hasLaundry, setHasLaundry] = useState(false);
   const [discountStr, setDiscountStr] = useState('0');
   const [installmentsStr, setInstallmentsStr] = useState('1');
   const [intervalDaysStr, setIntervalDaysStr] = useState('30');
@@ -115,6 +122,8 @@ export function AssignFeePlanDialog({
     const targetStudent = student ?? studentsList[0] ?? null;
     setSelectedStudentId(targetStudent?.id ?? '');
     setIsHosteler(Boolean(targetStudent?.isHosteler));
+    setHostelRoomType(targetStudent?.hostelRoomType === 'AC' ? 'AC' : 'NON_AC');
+    setHasLaundry(Boolean(targetStudent?.hasLaundry));
     const discNum = Number(targetStudent?.discountPercent ?? 0);
     setDiscountStr(Number.isFinite(discNum) ? String(discNum) : '0');
 
@@ -154,6 +163,8 @@ export function AssignFeePlanDialog({
     const match = studentsList.find((s) => s.id === stuId);
     if (match) {
       setIsHosteler(Boolean(match.isHosteler));
+      setHostelRoomType(match.hostelRoomType === 'AC' ? 'AC' : 'NON_AC');
+      setHasLaundry(Boolean(match.hasLaundry));
       const discNum = Number(match.discountPercent ?? 0);
       setDiscountStr(Number.isFinite(discNum) ? String(discNum) : '0');
     }
@@ -174,7 +185,12 @@ export function AssignFeePlanDialog({
     return previewFeePlanClient({
       tuitionAmount: tuitionBase,
       hostelAmount: selectedStructure.hostelAmount ?? 0,
+      hostelAcFee: selectedStructure.hostelAcFee ?? 0,
+      hostelNonAcFee: selectedStructure.hostelNonAcFee ?? 0,
+      hostelRoomType: isHosteler ? hostelRoomType : null,
       messAmount: selectedStructure.messAmount ?? 0,
+      laundryFee: selectedStructure.laundryFee ?? 0,
+      hasLaundry: isHosteler ? hasLaundry : false,
       otherAmount: selectedStructure.otherAmount ?? 0,
       isHosteler,
       discountPercent: Number.isFinite(parsedDisc) ? parsedDisc : 0,
@@ -185,6 +201,8 @@ export function AssignFeePlanDialog({
   }, [
     selectedStructure,
     isHosteler,
+    hostelRoomType,
+    hasLaundry,
     discountStr,
     installmentsStr,
     intervalDaysStr,
@@ -204,6 +222,7 @@ export function AssignFeePlanDialog({
         studentId: targetId,
         feeStructureId: selectedStructureId,
         isHosteler,
+        ...(isHosteler ? { hostelRoomType, hasLaundry } : { hostelRoomType: null, hasLaundry: false }),
         discountPercent: Number.isFinite(discount) ? Math.min(100, Math.max(0, discount)) : 0,
         installmentsCount: Math.min(12, Math.max(1, Number.isFinite(installmentsCount) ? installmentsCount : 1)),
         intervalDays: Math.min(365, Math.max(1, Number.isFinite(intervalDays) ? intervalDays : 30)),
@@ -245,7 +264,7 @@ export function AssignFeePlanDialog({
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && !assignMutation.isPending && onClose()}>
-      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="max-h-[92vh] overflow-y-auto w-[95vw] sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-primary" aria-hidden="true" />
@@ -351,6 +370,41 @@ export function AssignFeePlanDialog({
               </div>
             </div>
           </div>
+
+          {isHosteler && (
+            <div className="grid grid-cols-1 gap-3 rounded-xl border border-primary/25 bg-primary-subtle/25 p-3.5 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="plan-room-type">Hostel Room Type (#5)</Label>
+                <Select
+                  value={hostelRoomType}
+                  onValueChange={(v) => setHostelRoomType(v as 'AC' | 'NON_AC')}
+                >
+                  <SelectTrigger id="plan-room-type">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="AC">AC Room</SelectItem>
+                    <SelectItem value="NON_AC">Non-AC Room</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex items-center gap-3 rounded-lg border border-border bg-card px-3 py-2">
+                <Checkbox
+                  id="plan-laundry"
+                  checked={hasLaundry}
+                  onChange={(e) => setHasLaundry(e.target.checked)}
+                />
+                <div>
+                  <Label htmlFor="plan-laundry" className="cursor-pointer font-medium">
+                    Include Laundry Service (Amenities)
+                  </Label>
+                  <p className="text-[11px] text-muted-foreground">
+                    Adds configured laundry fee without tuition discount.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="space-y-1.5">

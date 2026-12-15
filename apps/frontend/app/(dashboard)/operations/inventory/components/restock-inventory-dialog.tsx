@@ -2,6 +2,11 @@
 
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  EXPENSE_PAYMENT_MODES,
+  EXPENSE_PAYMENT_MODE_LABELS,
+  type ExpensePaymentMode,
+} from '@nkc/shared-types';
 import { toast } from 'sonner';
 
 import { apiClient } from '@/lib/api/client';
@@ -26,6 +31,10 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { InventoryCatalogItem } from './issue-inventory-dialog';
+
+const PAYMENT_MODE_LABELS = new Map<string, string>(
+  Object.entries(EXPENSE_PAYMENT_MODE_LABELS),
+);
 
 function todayYmd(): string {
   const d = new Date();
@@ -61,6 +70,8 @@ export function RestockInventoryDialog({
   const [supplierName, setSupplierName] = useState('');
   const [supplierContact, setSupplierContact] = useState('');
   const [purchaseDate, setPurchaseDate] = useState(todayYmd);
+  const [paymentMode, setPaymentMode] = useState<ExpensePaymentMode>('CASH');
+  const [utrNumber, setUtrNumber] = useState('');
   const [restockRemarks, setRestockRemarks] = useState('');
   const [restockErrors, setRestockErrors] = useState<{ itemId?: string; quantity?: string }>({});
 
@@ -80,6 +91,8 @@ export function RestockInventoryDialog({
     setSupplierName(selected?.lastSupplierName ?? '');
     setSupplierContact(selected?.lastSupplierContact ?? '');
     setPurchaseDate(todayYmd());
+    setPaymentMode('CASH');
+    setUtrNumber('');
     setRestockRemarks('');
     setRestockErrors({});
   }, [isOpen, initialItem, inventory]);
@@ -105,6 +118,8 @@ export function RestockInventoryDialog({
       supplierName?: string;
       supplierContact?: string;
       purchaseDate?: string;
+      paymentMode?: ExpensePaymentMode;
+      utrNumber?: string;
       remarks?: string;
     }) => {
       const { itemId, ...body } = payload;
@@ -117,6 +132,7 @@ export function RestockInventoryDialog({
       queryClient.invalidateQueries({ queryKey: ['inventory-purchases', activeBranchId] });
       queryClient.invalidateQueries({ queryKey: ['inventory-issuances', activeBranchId] });
       queryClient.invalidateQueries({ queryKey: ['admission-kits', activeBranchId] });
+      queryClient.invalidateQueries({ queryKey: ['cash-ledger'] });
       toast.success('Stock replenished and purchase entry recorded.');
       onClose();
     },
@@ -159,6 +175,8 @@ export function RestockInventoryDialog({
       ...(supplierName.trim() ? { supplierName: supplierName.trim() } : {}),
       ...(supplierContact.trim() ? { supplierContact: supplierContact.trim() } : {}),
       ...(purchaseDate ? { purchaseDate } : {}),
+      paymentMode,
+      ...(utrNumber.trim() ? { utrNumber: utrNumber.trim() } : {}),
       remarks: restockRemarks.trim() || undefined,
     });
   };
@@ -172,7 +190,7 @@ export function RestockInventoryDialog({
         }
       }}
     >
-      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[92vh] overflow-y-auto w-[95vw] sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>Replenish Stock &amp; Log Purchase</DialogTitle>
           <DialogDescription>
@@ -301,6 +319,36 @@ export function RestockInventoryDialog({
                 value={supplierContact}
                 onChange={(e) => setSupplierContact(e.target.value)}
                 placeholder="e.g. +91 9876543210"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="restock-pay-mode">Payment Mode</Label>
+              <Select
+                value={paymentMode}
+                onValueChange={(v) => setPaymentMode(v as ExpensePaymentMode)}
+              >
+                <SelectTrigger id="restock-pay-mode">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {EXPENSE_PAYMENT_MODES.map((m) => (
+                    <SelectItem key={m} value={m}>
+                      {PAYMENT_MODE_LABELS.get(m) ?? m}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="restock-utr">UTR / Ref No. (Optional)</Label>
+              <Input
+                id="restock-utr"
+                value={utrNumber}
+                onChange={(e) => setUtrNumber(e.target.value)}
+                placeholder="Unique UTR / Cheque ref"
               />
             </div>
           </div>

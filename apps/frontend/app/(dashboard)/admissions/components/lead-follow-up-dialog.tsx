@@ -131,7 +131,7 @@ export function LeadFollowUpDialog({
       }}
     >
       {lead && (
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="w-[95vw] sm:max-w-2xl">
           <DialogHeader>
             <div className="flex items-center gap-3">
               <Avatar className="h-10 w-10 rounded-xl border border-border">

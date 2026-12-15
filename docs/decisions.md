@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-14
+> Last verified against codebase: 2026-12-15
 > Update this file when: a significant architectural choice is made or changed.
 
 # NKC IMS — Architectural Decisions
@@ -160,6 +160,15 @@
   2. **Non-Blocking Welcome Email (`EmailService.sendStaffCredentialsEmail` + Redacted Preview Logs):** `UsersService.create` and `HrService.createTeacher` (`createAccount: true`) dispatch credentials automatically by default (`sendCredentialsEmail !== false`) after persisting the `argon2`-hashed user, catching provider errors cleanly without rolling back account creation and returning `{ credentialEmail: { attempted, sent, recipient, errorMessage? } }`. Dev-preview email logging explicitly sets `redactLogPreview: true` so temporary passwords never appear in logs, DB, or `AuditLog` (`credentialEmailSent` boolean metadata only).
   3. **Isolated One-Time Creator Summary (`StaffCredentialsConfirmationDialog`):** Clears the temporary password from React state on dialog close so admins can verify delivery status or copy a formatted message once without holding credentials in state or persisting them.
 - **Reason:** Eliminates manual weak temporary passwords during onboarding while guaranteeing zero plaintext credential exposure in PostgreSQL, `audit_logs`, API responses, or server logs, and prevents email provider outages from blocking urgent staff provisioning.
+
+## 30. Why Isolated Debounced Search State, Wide Non-Blurred Form Dialogs, and 2-on-1 A4 Receipts?
+- **Decision:**
+  1. **Focused-Input Isolated `DataTableFilter` (`isSearchFocusedRef` + `lastEmittedSearchRef`):** Prevents router/parent query echoes from resetting `searchDraft` while users type into multi-field list search bars across `/students`, `/admissions`, `/fees`, `/employees`, and `/maintenance`.
+  2. **Global Wide Form Modals & Dynamic `"Other"` Inputs:** Standardized form dialogs on spacious responsive widths (`w-[95vw] sm:max-w-3xl` / `sm:max-w-4xl`) over non-blurring scrims (`dialog.tsx`) with inline `customCategory`/`customLabel` inputs whenever `"Other"` is chosen.
+  3. **Canonical 2-on-1 A4 Duplicate Money Receipts (`nkc-receipt-pdf.util.ts` & `ReceiptPrintDialog`):** Both PDFKit exports and browser `@media print` previews render two complete halves (`PARENT / STUDENT COPY` top + `INSTITUTE / OFFICE COPY` bottom) onto ONE A4 page headed **`NAVODAYA KNOWLEDGE CITY`** / **`An Institute of IIT | JEE | NEET`** with dynamic selected branch + `Junior Branch`/`Senior Branch` + branch address and both Till-Present-Month dues lines.
+  4. **Blank Staff / Teacher Create Forms:** Unconditionally reset dialog state on open/close and apply `autoComplete="off"` / `autoComplete="new-password"` to prevent browser credential managers from autofilling cached emails or passwords into provisioning modals.
+- **Reason:** Eliminates keystroke cursor loss during live filtering, fits multi-column ERP forms without cramped scrolling, aligns physical printer paper usage to one A4 sheet per fee collection with full branch/institute branding, and avoids accidental overwriting of new staff credentials by saved admin browser passwords.
+
 
 
 

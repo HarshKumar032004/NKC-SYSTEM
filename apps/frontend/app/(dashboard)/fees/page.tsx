@@ -35,6 +35,7 @@ import {
   UnifiedCollectFeeDialog,
   type UnifiedCollectStudentHint,
 } from './components/unified-collect-fee-dialog';
+import { CashLedgerView } from '../cash-ledger/components/cash-ledger-view';
 import { useAuthStore } from '@/store/auth-store';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge, StatusBadge } from '@/components/ui/badge';
@@ -83,8 +84,18 @@ interface FeeLedgerStudent {
   firstName: string;
   lastName: string;
   enrollmentNumber?: string | null;
+  rollNumber?: string | null;
+  academicLevel?: string | null;
   phone?: string | null;
+  address?: string | null;
+  city?: string | null;
   emergencyContactPhone?: string | null;
+  branch?: {
+    id: string;
+    name: string;
+    receiptDisplayName?: string | null;
+    academicLevel?: string | null;
+  } | null;
   guardians?: Array<{
     id?: string;
     name?: string | null;
@@ -96,6 +107,8 @@ interface FeeLedgerStudent {
   discountPercent?: number | string | null;
   tuitionDiscountPercent?: number;
   tuitionDiscountAmount?: number;
+  remainingHostelMessTillPresentMonth?: number;
+  remainingOtherFeeTillPresentMonth?: number;
   sessionId?: string | null;
   session?: { id: string; name: string; isCurrent?: boolean } | null;
   enrollments?: Array<{
@@ -199,7 +212,9 @@ export default function FeesGlobalLedgerPage() {
   const activeBranchId = useAuthStore((s) => s.activeBranchId);
   const userRole = useAuthStore((s) => s.user?.role);
 
-  const [activeTab, setActiveTab] = useState<'ledger' | 'defaulters' | 'bank-accounts' | 'structures'>('ledger');
+  const [activeTab, setActiveTab] = useState<
+    'ledger' | 'defaulters' | 'cash-ledger' | 'bank-accounts' | 'structures'
+  >('ledger');
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [sessionFilter, setSessionFilter] = useState<string>('ALL');
   const [isNewStructureOpen, setIsNewStructureOpen] = useState(false);
@@ -345,11 +360,22 @@ export default function FeesGlobalLedgerPage() {
     const searchQuery = (filters.search || '').trim().toLowerCase();
     return students.filter((student) => {
       if (searchQuery) {
-        const matchesName =
-          student.firstName.toLowerCase().includes(searchQuery) ||
-          student.lastName.toLowerCase().includes(searchQuery) ||
-          student.enrollmentNumber?.toLowerCase().includes(searchQuery);
-        if (!matchesName) return false;
+        const fullName = `${student.firstName} ${student.lastName}`.toLowerCase();
+        const matchesKeyword =
+          fullName.includes(searchQuery) ||
+          student.enrollmentNumber?.toLowerCase().includes(searchQuery) ||
+          student.rollNumber?.toLowerCase().includes(searchQuery) ||
+          student.phone?.toLowerCase().includes(searchQuery) ||
+          student.address?.toLowerCase().includes(searchQuery) ||
+          student.city?.toLowerCase().includes(searchQuery) ||
+          student.branch?.name?.toLowerCase().includes(searchQuery) ||
+          student.branch?.receiptDisplayName?.toLowerCase().includes(searchQuery) ||
+          student.guardians?.some(
+            (g) =>
+              g.name?.toLowerCase().includes(searchQuery) ||
+              g.phone?.toLowerCase().includes(searchQuery),
+          );
+        if (!matchesKeyword) return false;
       }
 
       if (filters.feeStatus) {
@@ -542,11 +568,18 @@ export default function FeesGlobalLedgerPage() {
           <Tabs
             value={activeTab}
             onValueChange={(value) =>
-              setActiveTab(value as 'ledger' | 'defaulters' | 'bank-accounts' | 'structures')
+              setActiveTab(
+                value as
+                  | 'ledger'
+                  | 'defaulters'
+                  | 'cash-ledger'
+                  | 'bank-accounts'
+                  | 'structures',
+              )
             }
             className="w-full space-y-4"
           >
-            <TabsList className="grid w-full max-w-2xl grid-cols-2 sm:inline-grid sm:w-auto sm:grid-cols-4">
+            <TabsList className="grid w-full max-w-4xl grid-cols-2 sm:inline-grid sm:w-auto sm:grid-cols-5">
               <TabsTrigger value="ledger" className="gap-1.5">
                 Fee Ledgers
                 <span className="numeric rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
@@ -558,6 +591,9 @@ export default function FeesGlobalLedgerPage() {
                 <span className="numeric rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
                   {defaulters.length}
                 </span>
+              </TabsTrigger>
+              <TabsTrigger value="cash-ledger" className="gap-1.5">
+                Cash Ledger
               </TabsTrigger>
               <TabsTrigger value="bank-accounts" className="gap-1.5">
                 <Landmark className="h-3.5 w-3.5" aria-hidden="true" />
@@ -579,7 +615,7 @@ export default function FeesGlobalLedgerPage() {
             <TabsContent value="ledger" className="space-y-4">
               <div className="rounded-xl border border-border bg-card p-3.5 shadow-xs [&>div]:mb-0">
                 <DataTableFilter
-                  searchPlaceholder="Search students by name or enrollment ID..."
+                  searchPlaceholder="Search by student name, roll no, enrollment ID, phone, or city..."
                   filters={filterOptions}
                   onFilterChange={setFilters}
                 />
@@ -628,12 +664,25 @@ export default function FeesGlobalLedgerPage() {
                                   </div>
                                   <div className="numeric text-xs text-muted-foreground">
                                     {student.enrollmentNumber || 'No Enrol ID'}
+                                    {student.rollNumber ? ` · Roll ${student.rollNumber}` : ''}
                                   </div>
-                                  {(student.enrollments?.[0]?.batch?.name ||
+                                  {(student.branch?.name ||
+                                    student.enrollments?.[0]?.batch?.name ||
                                     student.session?.name ||
                                     (student.tuitionDiscountPercent ?? Number(student.discountPercent ?? 0)) > 0 ||
-                                    student.hasPreviousSessionDues) && (
+                                    student.hasPreviousSessionDues ||
+                                    (student.remainingHostelMessTillPresentMonth ?? 0) > 0) && (
                                     <div className="mt-1 flex flex-wrap items-center gap-1">
+                                      {student.branch?.name && (
+                                        <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                                          {student.branch.receiptDisplayName || student.branch.name}
+                                          {(student.academicLevel || student.branch.academicLevel) === 'JUNIOR'
+                                            ? ' · Jr'
+                                            : (student.academicLevel || student.branch.academicLevel) === 'SENIOR'
+                                              ? ' · Sr'
+                                              : ''}
+                                        </Badge>
+                                      )}
                                       {student.enrollments?.[0]?.batch?.name && (
                                         <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
                                           {student.enrollments[0].batch.name}
@@ -764,7 +813,12 @@ export default function FeesGlobalLedgerPage() {
               />
             </TabsContent>
 
-            {/* Tab 3: Bank Accounts */}
+            {/* Tab 3: Cash Ledger */}
+            <TabsContent value="cash-ledger">
+              <CashLedgerView enabled={activeTab === 'cash-ledger'} />
+            </TabsContent>
+
+            {/* Tab 4: Bank Accounts */}
             <TabsContent value="bank-accounts">
               <BankAccountsTab enabled={activeTab === 'bank-accounts'} />
             </TabsContent>

@@ -7,6 +7,7 @@ import {
   Download,
   IndianRupee,
   Landmark,
+  Printer,
   Receipt,
   Sparkles,
   Wand2,
@@ -32,6 +33,7 @@ import { useBankAccounts } from '@/lib/hooks/use-bank-accounts';
 import { useBranches } from '@/lib/hooks/use-branches';
 import { useAuthStore } from '@/store/auth-store';
 import { Badge } from '@/components/ui/badge';
+import { ReceiptPrintDialog, type PrintableReceiptData } from '@/components/fees/receipt-print-dialog';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -74,7 +76,19 @@ interface LedgerForCollect {
   state?: string | null;
   pincode?: string | null;
   branchId?: string;
-  branch?: { id: string; name: string; receiptDisplayName?: string | null } | null;
+  branch?: {
+    id: string;
+    name: string;
+    receiptDisplayName?: string | null;
+    academicLevel?: string | null;
+    address?: string | null;
+    city?: string | null;
+    state?: string | null;
+    zipCode?: string | null;
+    contactPhone?: string | null;
+  } | null;
+  rollNumber?: string | null;
+  academicLevel?: string | null;
   session?: { id: string; name: string } | null;
   enrollments?: Array<{ batch?: { id: string; name: string } | null }>;
   guardians?: Array<{ name: string; relationship: string; isPrimary?: boolean }>;
@@ -84,6 +98,8 @@ interface LedgerForCollect {
     messPending: number;
     otherPending: number;
   };
+  remainingHostelMessTillPresentMonth?: number;
+  remainingOtherFeeTillPresentMonth?: number;
   summary?: {
     balanceDue: number;
     tuitionTotal?: number;
@@ -190,15 +206,32 @@ function resolveDefaultBankId(
       ? DEFAULT_REFERENCE_BANK_ACCOUNTS.TUITION
       : head === 'HOSTEL' || head === 'MESS'
         ? DEFAULT_REFERENCE_BANK_ACCOUNTS.HOSTEL_MESS
-        : DEFAULT_REFERENCE_BANK_ACCOUNTS.OTHER;
+        : DEFAULT_REFERENCE_BANK_ACCOUNTS.AMENITIES;
 
   const byNumber = accounts.find((a) => a.accountNumber === targetNo);
   if (byNumber) return byNumber.id;
 
-  const targetCategory =
-    head === 'TUITION' ? 'TUITION' : head === 'HOSTEL' || head === 'MESS' ? 'HOSTEL_MESS' : 'OTHER';
-  const byCategory = accounts.find((a) => a.defaultFeeCategory === targetCategory);
-  return byCategory?.id ?? accounts[0]?.id ?? NONE_BANK_VALUE;
+  if (head === 'TUITION') {
+    return (
+      accounts.find((a) => a.defaultFeeCategory === 'TUITION')?.id ??
+      accounts[0]?.id ??
+      NONE_BANK_VALUE
+    );
+  }
+  if (head === 'HOSTEL' || head === 'MESS') {
+    return (
+      accounts.find((a) => a.defaultFeeCategory === 'HOSTEL_MESS')?.id ??
+      accounts[0]?.id ??
+      NONE_BANK_VALUE
+    );
+  }
+  return (
+    accounts.find(
+      (a) => a.defaultFeeCategory === 'AMENITIES' || a.defaultFeeCategory === 'OTHER',
+    )?.id ??
+    accounts[0]?.id ??
+    NONE_BANK_VALUE
+  );
 }
 
 export function UnifiedCollectFeeDialog({
@@ -251,6 +284,8 @@ export function UnifiedCollectFeeDialog({
   const [quickTotalRupees, setQuickTotalRupees] = useState('');
   const [receiptResult, setReceiptResult] = useState<UnifiedCollectFeeResponse | null>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [printPreviewData, setPrintPreviewData] = useState<PrintableReceiptData | null>(null);
+  const [utrInlineError, setUtrInlineError] = useState<string | null>(null);
 
   const [splits, setSplits] = useState<SplitRowsMap>({
     TUITION: { amountRupees: '', bankAccountId: NONE_BANK_VALUE, utrNumber: '' },
@@ -490,13 +525,19 @@ export function UnifiedCollectFeeDialog({
       queryClient.invalidateQueries({ queryKey: ['fees-ledger'] });
       queryClient.invalidateQueries({ queryKey: ['fees-defaulters'] });
       queryClient.invalidateQueries({ queryKey: ['bank-accounts'] });
+      queryClient.invalidateQueries({ queryKey: ['cash-ledger'] });
       queryClient.invalidateQueries({ queryKey: ['next-receipt-number'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard-kpis'] });
+      setUtrInlineError(null);
       setReceiptResult(data);
       onCollected?.(data);
     },
     onError: (err: unknown) => {
-      toast.error(getApiErrorMessage(err, 'Failed to collect split payment.'));
+      const msg = getApiErrorMessage(err, 'Failed to collect split payment.');
+      if (msg.toLowerCase().includes('utr')) {
+        setUtrInlineError(msg);
+      }
+      toast.error(msg);
     },
   });
 
@@ -534,14 +575,70 @@ export function UnifiedCollectFeeDialog({
     }
   };
 
+  const openPrintDuplicateModal = () => {
+    if (!receiptResult || !ledger) return;
+    const selectedBranch =
+      branches.find((b) => b.id === (receiptResult.receipt.receiptBranchId || receiptBranchId)) ??
+      ledger.branch;
+    const fullBranchAddress = selectedBranch
+      ? [
+          selectedBranch.address,
+          selectedBranch.city,
+          selectedBranch.state,
+          selectedBranch.zipCode,
+        ]
+          .filter(Boolean)
+          .join(', ')
+      : null;
+
+    setPrintPreviewData({
+      receiptId: receiptResult.receipt.id,
+      receiptNumber: receiptResult.receipt.receiptNumber,
+      receiptDate: receiptResult.receipt.receiptDate,
+      transactionDate: receiptResult.receipt.transactionDate,
+      branchName:
+        receiptResult.receipt.receiptBranchName ||
+        selectedBranch?.receiptDisplayName ||
+        selectedBranch?.name ||
+        'Main Campus',
+      branchAcademicLevel: selectedBranch?.academicLevel ?? ledger.academicLevel ?? null,
+      branchAddress: fullBranchAddress,
+      branchPhone: selectedBranch?.contactPhone ?? null,
+      receivedFrom:
+        receiptResult.receipt.receivedFrom ||
+        `${ledger.firstName} ${ledger.lastName}`.trim(),
+      studentName: `${ledger.firstName} ${ledger.lastName}`.trim(),
+      enrollmentNumber: ledger.enrollmentNumber || 'N/A',
+      rollNumber: ledger.rollNumber ?? null,
+      batchName: receiptResult.receipt.batchNameSnapshot || ledger.enrollments?.[0]?.batch?.name || null,
+      sessionName: receiptResult.receipt.sessionNameSnapshot || ledger.session?.name || null,
+      address: receiptResult.receipt.studentAddressSnapshot || address || null,
+      totalAmountPaise: receiptResult.transaction.amount,
+      paymentMode: receiptResult.receipt.paymentModeLabel || receiptResult.transaction.paymentMethod,
+      utrChequeNumbers: receiptResult.receipt.utrChequeNumbers,
+      splits: receiptResult.receipt.splits ?? [],
+      remainingTuitionFee: receiptResult.receipt.remainingTuitionFee,
+      remainingHostelFee: receiptResult.receipt.remainingHostelFee,
+      remainingMessFee: receiptResult.receipt.remainingMessFee,
+      remainingOtherFee: receiptResult.receipt.remainingOtherFee,
+      remainingHostelMessTillPresentMonth:
+        receiptResult.receipt.remainingHostelMessTillPresentMonth,
+      remainingOtherFeeTillPresentMonth:
+        receiptResult.receipt.remainingOtherFeeTillPresentMonth,
+      collectedByName: receiptResult.receipt.collectedByName,
+      remarks: remarks.trim() || null,
+    });
+  };
+
   return (
+    <>
     <Dialog
       open={isOpen}
       onOpenChange={(open) => {
         if (!open && !collectMutation.isPending) onClose();
       }}
     >
-      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
+      <DialogContent className="max-h-[92vh] overflow-y-auto w-[95vw] sm:max-w-4xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Receipt className="h-4 w-4 text-primary" aria-hidden="true" />
@@ -575,7 +672,7 @@ export function UnifiedCollectFeeDialog({
                 </div>
               </div>
 
-              <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
                 <div className="rounded-lg border border-border bg-card p-2.5 text-xs">
                   <div className="text-muted-foreground">Rem. Tuition</div>
                   <div className="numeric font-semibold text-foreground">
@@ -600,10 +697,37 @@ export function UnifiedCollectFeeDialog({
                     {formatCurrencyFromPaise(receiptResult.receipt.remainingOtherFee)}
                   </div>
                 </div>
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs">
+                  <div className="text-[10px] font-medium text-emerald-800 dark:text-emerald-300">
+                    Hostel/Mess (Till Month)
+                  </div>
+                  <div className="numeric font-bold text-emerald-900 dark:text-emerald-200">
+                    {formatCurrencyFromPaise(
+                      receiptResult.receipt.remainingHostelMessTillPresentMonth ??
+                        receiptResult.receipt.remainingHostelFee +
+                          receiptResult.receipt.remainingMessFee,
+                    )}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs">
+                  <div className="text-[10px] font-medium text-emerald-800 dark:text-emerald-300">
+                    Other Fee (Till Month)
+                  </div>
+                  <div className="numeric font-bold text-emerald-900 dark:text-emerald-200">
+                    {formatCurrencyFromPaise(
+                      receiptResult.receipt.remainingOtherFeeTillPresentMonth ??
+                        receiptResult.receipt.remainingOtherFee,
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
 
             <DialogFooter className="gap-2 border-t border-border pt-4">
+              <Button type="button" variant="outline" onClick={openPrintDuplicateModal}>
+                <Printer className="h-4 w-4" aria-hidden="true" />
+                Print A4 Duplicate
+              </Button>
               <Button
                 type="button"
                 variant="outline"
@@ -611,7 +735,7 @@ export function UnifiedCollectFeeDialog({
                 isLoading={downloadingPdf}
               >
                 <Download className="h-4 w-4" aria-hidden="true" />
-                Download / Print NKC Receipt PDF
+                Download PDF Receipt
               </Button>
               <Button type="button" onClick={onClose}>
                 Done
@@ -748,10 +872,19 @@ export function UnifiedCollectFeeDialog({
                 <Label htmlFor="collect-utr">UTR / Cheque Number(s)</Label>
                 <Input
                   id="collect-utr"
+                  aria-invalid={Boolean(utrInlineError)}
                   value={utrChequeNumbers}
-                  onChange={(e) => setUtrChequeNumbers(e.target.value)}
+                  onChange={(e) => {
+                    setUtrInlineError(null);
+                    setUtrChequeNumbers(e.target.value);
+                  }}
                   placeholder="Optional UTR / Cheque reference(s) for receipt"
                 />
+                {utrInlineError && (
+                  <p role="alert" className="text-xs font-medium text-destructive">
+                    {utrInlineError}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -955,5 +1088,11 @@ export function UnifiedCollectFeeDialog({
         )}
       </DialogContent>
     </Dialog>
+
+    <ReceiptPrintDialog
+      receipt={printPreviewData}
+      onClose={() => setPrintPreviewData(null)}
+    />
+    </>
   );
 }

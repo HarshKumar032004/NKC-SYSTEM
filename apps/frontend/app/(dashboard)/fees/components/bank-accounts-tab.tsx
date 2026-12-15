@@ -120,7 +120,7 @@ function UpdateBalanceDialog({
 
   return (
     <Dialog open={Boolean(account)} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="w-[95vw] sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Pencil className="h-4 w-4 text-primary" aria-hidden="true" />
@@ -245,7 +245,7 @@ function AddBankAccountDialog({
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="w-[95vw] sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Add Reference Bank Account</DialogTitle>
           <DialogDescription>

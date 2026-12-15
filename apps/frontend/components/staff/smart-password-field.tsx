@@ -115,7 +115,9 @@ export function SmartPasswordField({
       <div className="relative">
         <Input
           id={id}
+          name={`${id}-input`}
           type={showPassword ? 'text' : 'password'}
+          autoComplete="new-password"
           required={required}
           aria-invalid={!!error}
           placeholder="Minimum 12 characters or click Generate Password"

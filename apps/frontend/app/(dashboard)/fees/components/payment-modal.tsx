@@ -182,6 +182,8 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
       queryClient.invalidateQueries({ queryKey: ['student-fines-complaints', studentId] });
       queryClient.invalidateQueries({ queryKey: ['student-audit-logs', studentId] });
       queryClient.invalidateQueries({ queryKey: ['inventory-issuances'] });
+      queryClient.invalidateQueries({ queryKey: ['bank-accounts'] });
+      queryClient.invalidateQueries({ queryKey: ['cash-ledger'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       if (response.receipt?.documentUrl) {
         setReceiptUrl(response.receipt.documentUrl);
@@ -213,7 +215,7 @@ export function PaymentModal({ isOpen, onClose, studentId, installment }: Paymen
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && !paymentMutation.isPending && onClose()}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="w-[95vw] sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             {isInventoryCharge && (

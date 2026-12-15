@@ -822,7 +822,7 @@ export default function TeacherProfilePage({
           }
         }}
       >
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="w-[95vw] sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>Edit Teacher Profile</DialogTitle>
             <DialogDescription>

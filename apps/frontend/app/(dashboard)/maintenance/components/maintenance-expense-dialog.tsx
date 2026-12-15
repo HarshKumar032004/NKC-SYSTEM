@@ -58,6 +58,8 @@ export interface MaintenanceExpenseRecord {
   id: string;
   title: string;
   category: ExpenseCategory;
+  customCategory?: string | null;
+  customLabel?: string | null;
   priority: MaintenancePriority;
   workStatus: MaintenanceWorkStatus;
   paymentStatus: ExpensePaymentStatus;
@@ -88,6 +90,8 @@ export interface MaintenanceExpenseRecord {
 interface ExpenseFormState {
   title: string;
   category: ExpenseCategory;
+  customCategory: string;
+  customLabel: string;
   priority: MaintenancePriority;
   workStatus: MaintenanceWorkStatus;
   paymentStatus: ExpensePaymentStatus;
@@ -134,6 +138,8 @@ function makeDefaultExpenseForm(): ExpenseFormState {
   return {
     title: '',
     category: 'ELECTRICAL',
+    customCategory: '',
+    customLabel: '',
     priority: 'MEDIUM',
     workStatus: 'COMPLETED',
     paymentStatus: 'PAID',
@@ -157,6 +163,8 @@ function expenseToForm(exp: MaintenanceExpenseRecord): ExpenseFormState {
   return {
     title: exp.title,
     category: exp.category,
+    customCategory: exp.customCategory ?? '',
+    customLabel: exp.customLabel ?? '',
     priority: exp.priority ?? 'MEDIUM',
     workStatus: exp.workStatus ?? 'COMPLETED',
     paymentStatus: exp.paymentStatus ?? 'PAID',
@@ -217,6 +225,10 @@ export function MaintenanceExpenseDialog({
       const payload = {
         title: formState.title.trim(),
         category: formState.category,
+        ...(formState.category === 'OTHER' && formState.customCategory.trim()
+          ? { customCategory: formState.customCategory.trim() }
+          : {}),
+        ...(formState.customLabel.trim() ? { customLabel: formState.customLabel.trim() } : {}),
         priority: formState.priority,
         workStatus: formState.workStatus,
         paymentStatus: formState.paymentStatus,
@@ -250,6 +262,7 @@ export function MaintenanceExpenseDialog({
     onSuccess: () => {
       onSuccessInvalidate();
       queryClient.invalidateQueries({ queryKey: ['bank-accounts'] });
+      queryClient.invalidateQueries({ queryKey: ['cash-ledger'] });
       toast.success(
         editingExpense
           ? 'Maintenance expense updated & synced to dashboard.'
@@ -266,6 +279,10 @@ export function MaintenanceExpenseDialog({
     e.preventDefault();
     if (formState.title.trim().length < 2) {
       toast.error('Please enter a descriptive expense or repair title.');
+      return;
+    }
+    if (formState.category === 'OTHER' && formState.customCategory.trim().length < 2) {
+      toast.error('Please specify the custom category name.');
       return;
     }
     const totalRupees = Number.parseFloat(formState.amountRupees);
@@ -292,7 +309,7 @@ export function MaintenanceExpenseDialog({
         }
       }}
     >
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="max-h-[90vh] overflow-y-auto w-[95vw] sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Wrench className="h-4 w-4 text-primary" aria-hidden="true" />
@@ -338,6 +355,23 @@ export function MaintenanceExpenseDialog({
                 </SelectContent>
               </Select>
             </div>
+
+            {formState.category === 'OTHER' && (
+              <div className="space-y-1.5 sm:col-span-2 rounded-xl border border-primary/25 bg-primary-subtle/30 p-3">
+                <Label htmlFor="exp-custom-category">
+                  Please Specify Expense Category <span className="text-destructive">*</span>
+                </Label>
+                <Input
+                  id="exp-custom-category"
+                  required
+                  value={formState.customCategory}
+                  onChange={(e) =>
+                    setFormState({ ...formState, customCategory: e.target.value })
+                  }
+                  placeholder="e.g. Pest Control, Campus Security Gear, Generator Diesel..."
+                />
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <Label htmlFor="exp-date">Expense / Bill Date *</Label>

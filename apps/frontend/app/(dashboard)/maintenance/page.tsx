@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -121,9 +121,17 @@ export default function MaintenanceExpensesPage() {
   const queryClient = useQueryClient();
 
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [paymentFilter, setPaymentFilter] = useState('ALL');
   const [workFilter, setWorkFilter] = useState('ALL');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   const [formDialogOpen, setFormDialogOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<MaintenanceExpense | null>(null);
@@ -137,11 +145,18 @@ export default function MaintenanceExpensesPage() {
     isError,
     refetch,
   } = useQuery<MaintenanceExpense[]>({
-    queryKey: ['maintenance-expenses', activeBranchId, search, paymentFilter, workFilter, categoryFilter],
+    queryKey: [
+      'maintenance-expenses',
+      activeBranchId,
+      debouncedSearch,
+      paymentFilter,
+      workFilter,
+      categoryFilter,
+    ],
     queryFn: async () => {
       const res = await apiClient.get<MaintenanceExpense[]>('/maintenance', {
         params: {
-          ...(search.trim() ? { search: search.trim() } : {}),
+          ...(debouncedSearch.trim() ? { search: debouncedSearch.trim() } : {}),
           ...(paymentFilter !== 'ALL' ? { paymentStatus: paymentFilter } : {}),
           ...(workFilter !== 'ALL' ? { workStatus: workFilter } : {}),
           ...(categoryFilter !== 'ALL' ? { category: categoryFilter } : {}),
@@ -162,6 +177,8 @@ export default function MaintenanceExpensesPage() {
   const invalidateAllMaintenanceAndDashboard = () => {
     queryClient.invalidateQueries({ queryKey: ['maintenance-expenses'] });
     queryClient.invalidateQueries({ queryKey: ['maintenance-summary'] });
+    queryClient.invalidateQueries({ queryKey: ['bank-accounts'] });
+    queryClient.invalidateQueries({ queryKey: ['cash-ledger'] });
     queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     queryClient.invalidateQueries({ queryKey: ['dashboard-kpis'] });
     queryClient.invalidateQueries({ queryKey: ['reports'] });
@@ -438,7 +455,11 @@ export default function MaintenanceExpensesPage() {
                 </TableHeader>
                 <TableBody>
                   {expenses.map((exp) => {
-                    const catLabel = CATEGORY_LABELS.get(exp.category) ?? exp.category;
+                    const baseCatLabel = CATEGORY_LABELS.get(exp.category) ?? exp.category;
+                    const catLabel =
+                      exp.category === 'OTHER' && exp.customCategory
+                        ? `${baseCatLabel}: ${exp.customCategory}`
+                        : baseCatLabel;
                     const priorityLabel = PRIORITY_LABELS.get(exp.priority) ?? exp.priority;
                     const workLabel = WORK_STATUS_LABELS.get(exp.workStatus) ?? exp.workStatus;
                     const payLabel = PAY_STATUS_LABELS.get(exp.paymentStatus) ?? exp.paymentStatus;

@@ -1,4 +1,5 @@
 import {
+  Banknote,
   Building2,
   Calendar,
   CalendarCheck,
@@ -8,6 +9,7 @@ import {
   DoorOpen,
   GraduationCap,
   IdCard,
+  Landmark,
   Layers,
   LayoutDashboard,
   MessageSquare,
@@ -32,6 +34,8 @@ const SIDEBAR_ICON_MAP = new Map<SidebarIconKey, LucideIcon>([
   ['batches', Layers],
   ['sessions', CalendarRange],
   ['fees', CreditCard],
+  ['cash-ledger', Banknote],
+  ['bank-accounts', Landmark],
   ['payroll', UserCheck],
   ['timetable', Calendar],
   ['rooms', DoorOpen],

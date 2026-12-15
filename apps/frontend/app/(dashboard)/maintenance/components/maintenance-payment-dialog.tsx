@@ -58,6 +58,7 @@ export function MaintenancePaymentDialog({
   const [payRefInput, setPayRefInput] = useState('');
   const [payDateInput, setPayDateInput] = useState(() => new Date().toISOString().slice(0, 10));
   const [payNotesInput, setPayNotesInput] = useState('');
+  const [utrInlineError, setUtrInlineError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!expense) return;
@@ -68,6 +69,7 @@ export function MaintenancePaymentDialog({
     setPayRefInput(expense.paymentReference ?? '');
     setPayDateInput(new Date().toISOString().slice(0, 10));
     setPayNotesInput(expense.notes ?? '');
+    setUtrInlineError(null);
   }, [expense]);
 
   const recordPaymentMutation = useMutation({
@@ -91,11 +93,16 @@ export function MaintenancePaymentDialog({
     onSuccess: () => {
       onSuccessInvalidate();
       queryClient.invalidateQueries({ queryKey: ['bank-accounts'] });
+      queryClient.invalidateQueries({ queryKey: ['cash-ledger'] });
       toast.success('Expense payment recorded and dashboard cashflow updated.');
       onClose();
     },
     onError: (err: unknown) => {
-      toast.error(getApiErrorMessage(err, 'Failed to record payment.'));
+      const msg = getApiErrorMessage(err, 'Failed to record payment.');
+      if (msg.toLowerCase().includes('utr') || msg.toLowerCase().includes('already exists')) {
+        setUtrInlineError(msg);
+      }
+      toast.error(msg);
     },
   });
 
@@ -121,7 +128,7 @@ export function MaintenancePaymentDialog({
         }
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="w-[95vw] sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Banknote className="h-4 w-4 text-primary" />
@@ -217,10 +224,17 @@ export function MaintenancePaymentDialog({
               <Label htmlFor="modal-pay-ref">UTR / Transaction Reference</Label>
               <Input
                 id="modal-pay-ref"
+                aria-invalid={Boolean(utrInlineError)}
                 value={payRefInput}
-                onChange={(e) => setPayRefInput(e.target.value)}
+                onChange={(e) => {
+                  setPayRefInput(e.target.value);
+                  if (utrInlineError) setUtrInlineError(null);
+                }}
                 placeholder="Optional reference number"
               />
+              {utrInlineError && (
+                <p className="text-xs font-medium text-destructive">{utrInlineError}</p>
+              )}
             </div>
 
             <div className="space-y-1.5">

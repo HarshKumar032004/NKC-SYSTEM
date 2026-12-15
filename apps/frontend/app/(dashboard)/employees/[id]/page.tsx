@@ -173,7 +173,8 @@ export default function EmployeeProfilePage({
   const { id } = use(params);
   const queryClient = useQueryClient();
   const userRole = useAuthStore((s) => s.user?.role);
-  const canEdit = userRole === 'SUPER_ADMIN' || userRole === 'BRANCH_ADMIN';
+  const canEdit =
+    userRole === 'SUPER_ADMIN' || userRole === 'BRANCH_ADMIN' || userRole === 'ACCOUNTANT';
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const docInputRef = useRef<HTMLInputElement | null>(null);

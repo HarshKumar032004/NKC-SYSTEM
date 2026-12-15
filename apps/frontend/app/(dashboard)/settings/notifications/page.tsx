@@ -784,7 +784,7 @@ export default function NotificationSettingsPage() {
           }
         }}
       >
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="w-[95vw] sm:max-w-3xl">
           <DialogHeader>
             <DialogTitle>Create Notification Template</DialogTitle>
             <DialogDescription>

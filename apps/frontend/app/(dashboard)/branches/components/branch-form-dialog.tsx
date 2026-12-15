@@ -3,7 +3,13 @@
 import { useEffect } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { CreateBranchSchema, UpdateBranchSchema } from '@nkc/shared-types';
+import {
+  BRANCH_ACADEMIC_LEVELS,
+  BRANCH_ACADEMIC_LEVEL_LABELS,
+  CreateBranchSchema,
+  UpdateBranchSchema,
+  type BranchAcademicLevel,
+} from '@nkc/shared-types';
 import type { Resolver } from 'react-hook-form';
 import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
@@ -30,13 +36,25 @@ import {
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { NumericInput } from '@/components/ui/numeric-input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
+
+const LEVEL_LABELS = new Map<BranchAcademicLevel, string>(
+  Object.entries(BRANCH_ACADEMIC_LEVEL_LABELS) as [BranchAcademicLevel, string][],
+);
 
 export interface BranchRecord {
   id: string;
   name: string;
   receiptDisplayName?: string | null;
+  academicLevel?: BranchAcademicLevel | null;
   code: string;
   address: string;
   contactPhone: string;
@@ -57,6 +75,7 @@ type UpdateBranchOutput = z.infer<typeof UpdateBranchSchema>;
 const EMPTY_BRANCH_VALUES: BranchFormInput = {
   name: '',
   receiptDisplayName: '',
+  academicLevel: 'SENIOR',
   code: '',
   address: '',
   contactPhone: '',
@@ -74,6 +93,7 @@ function toBranchFormValues(branch: BranchRecord): BranchFormInput {
   return {
     name: branch.name,
     receiptDisplayName: branch.receiptDisplayName || '',
+    academicLevel: branch.academicLevel === 'JUNIOR' ? 'JUNIOR' : 'SENIOR',
     code: branch.code,
     address: branch.address,
     contactPhone: branch.contactPhone,
@@ -156,7 +176,7 @@ export function BranchFormDialog({
         onOpenChange(open);
       }}
     >
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+      <DialogContent className="max-h-[90vh] overflow-y-auto w-[95vw] sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>{isEdit ? 'Edit Branch' : 'Add New Branch'}</DialogTitle>
           <DialogDescription>
@@ -199,6 +219,35 @@ export function BranchFormDialog({
                         value={field.value || ''}
                       />
                     </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="academicLevel"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>
+                      Branch Academic Level <span className="text-destructive">*</span>
+                    </FormLabel>
+                    <Select
+                      value={field.value || 'SENIOR'}
+                      onValueChange={(val) => field.onChange(val as BranchAcademicLevel)}
+                    >
+                      <FormControl>
+                        <SelectTrigger aria-label="Branch Academic Level">
+                          <SelectValue placeholder="Select Junior / Senior" />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent>
+                        {BRANCH_ACADEMIC_LEVELS.map((lvl) => (
+                          <SelectItem key={lvl} value={lvl}>
+                            {LEVEL_LABELS.get(lvl) ?? lvl}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                     <FormMessage />
                   </FormItem>
                 )}

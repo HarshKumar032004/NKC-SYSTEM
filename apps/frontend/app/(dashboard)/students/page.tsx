@@ -326,7 +326,7 @@ function StudentsPageContent() {
       >
         <div className="[&>div]:mb-0">
           <DataTableFilter
-            searchPlaceholder="Search students by name, email, or enrollment ID…"
+            searchPlaceholder="Search by name, father's name, phone, city/address, reg or roll no…"
             filters={filterOptions}
             values={filters}
             onFilterChange={replaceFilterUrl}

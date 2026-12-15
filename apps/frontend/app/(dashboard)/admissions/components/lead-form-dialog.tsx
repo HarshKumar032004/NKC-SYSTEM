@@ -41,8 +41,11 @@ import { Textarea } from '@/components/ui/textarea';
 export interface LeadModalRecord {
   id: string;
   name: string;
+  fatherName?: string | null;
   phone: string;
   email?: string | null;
+  address?: string | null;
+  comments?: string | null;
   source?: string | null;
   status: string;
   batchId?: string | null;
@@ -65,6 +68,11 @@ const leadFormSchema = z.object({
     .trim()
     .min(2, 'Full name must be at least 2 non-whitespace characters')
     .max(100, 'Full name cannot exceed 100 characters'),
+  fatherName: z
+    .string()
+    .trim()
+    .max(120, "Father's name cannot exceed 120 characters")
+    .optional(),
   phone: PHONE_VALIDATION,
   sessionId: z.string().uuid('Please select an academic session'),
   batchId: z.string().optional(),
@@ -77,6 +85,16 @@ const leadFormSchema = z.object({
     .string()
     .trim()
     .refine((v) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Please enter a valid email address')
+    .optional(),
+  address: z
+    .string()
+    .trim()
+    .max(500, 'Address cannot exceed 500 characters')
+    .optional(),
+  comments: z
+    .string()
+    .trim()
+    .max(1000, 'Comments cannot exceed 1000 characters')
     .optional(),
   notes: z
     .string()
@@ -116,11 +134,14 @@ export function LeadFormDialog({
     mode: 'onBlur',
     defaultValues: {
       name: '',
+      fatherName: '',
       phone: '',
       sessionId: currentSessionId ?? '',
       batchId: '',
       source: 'Walk-in',
       email: '',
+      address: '',
+      comments: '',
       notes: '',
     },
   });
@@ -132,21 +153,27 @@ export function LeadFormDialog({
     if (leadToEdit) {
       form.reset({
         name: leadToEdit.name,
+        fatherName: leadToEdit.fatherName || '',
         phone: leadToEdit.phone,
         sessionId: leadToEdit.sessionId || leadToEdit.session?.id || currentSessionId || '',
         batchId: leadToEdit.batchId || leadToEdit.batch?.id || '',
         source: leadToEdit.source || 'Walk-in',
         email: leadToEdit.email || '',
+        address: leadToEdit.address || '',
+        comments: leadToEdit.comments || '',
         notes: '',
       });
     } else {
       form.reset({
         name: '',
+        fatherName: '',
         phone: '',
         sessionId: currentSessionId ?? activeSessions[0]?.id ?? '',
         batchId: '',
         source: 'Walk-in',
         email: '',
+        address: '',
+        comments: '',
         notes: '',
       });
     }
@@ -169,11 +196,14 @@ export function LeadFormDialog({
         values.batchId && values.batchId !== '__NONE__' ? values.batchId : undefined;
       const payload = {
         name: values.name.trim(),
+        fatherName: values.fatherName?.trim() || undefined,
         phone: values.phone.trim(),
         sessionId: values.sessionId,
         ...(cleanBatchId ? { batchId: cleanBatchId } : {}),
         source: values.source.trim(),
         email: values.email?.trim() ? values.email.trim() : undefined,
+        address: values.address?.trim() || undefined,
+        comments: values.comments?.trim() || undefined,
       };
 
       if (leadToEdit) {
@@ -223,7 +253,7 @@ export function LeadFormDialog({
         if (!open) onClose();
       }}
     >
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[92vh] w-[95vw] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>{isEditing ? 'Edit Lead Details' : 'Create New Lead'}</DialogTitle>
           <DialogDescription>
@@ -269,6 +299,36 @@ export function LeadFormDialog({
                     </FormLabel>
                     <FormControl>
                       <Input placeholder="+91 9876543210" {...field} />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <FormField
+                control={form.control}
+                name="fatherName"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Father&apos;s Name</FormLabel>
+                    <FormControl>
+                      <Input placeholder="e.g. Rajesh Kumar Verma" {...field} />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name="email"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Email (optional)</FormLabel>
+                    <FormControl>
+                      <Input type="email" placeholder="student@example.com" {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -340,29 +400,47 @@ export function LeadFormDialog({
               />
             </div>
 
+            <FormField
+              control={form.control}
+              name="source"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>
+                    Lead Source <span className="text-destructive">*</span>
+                  </FormLabel>
+                  <Select value={field.value} onValueChange={field.onChange}>
+                    <FormControl>
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select source" />
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent>
+                      {sourceOptions.map((src) => (
+                        <SelectItem key={src} value={src}>
+                          {src}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <FormField
                 control={form.control}
-                name="source"
+                name="address"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>
-                      Lead Source <span className="text-destructive">*</span>
-                    </FormLabel>
-                    <Select value={field.value} onValueChange={field.onChange}>
-                      <FormControl>
-                        <SelectTrigger>
-                          <SelectValue placeholder="Select source" />
-                        </SelectTrigger>
-                      </FormControl>
-                      <SelectContent>
-                        {sourceOptions.map((src) => (
-                          <SelectItem key={src} value={src}>
-                            {src}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <FormLabel>Residential Address</FormLabel>
+                    <FormControl>
+                      <Textarea
+                        placeholder="House no., locality, city, PIN..."
+                        rows={2}
+                        {...field}
+                      />
+                    </FormControl>
                     <FormMessage />
                   </FormItem>
                 )}
@@ -370,12 +448,16 @@ export function LeadFormDialog({
 
               <FormField
                 control={form.control}
-                name="email"
+                name="comments"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Email (optional)</FormLabel>
+                    <FormLabel>Inquiry Comments / Background</FormLabel>
                     <FormControl>
-                      <Input type="email" placeholder="student@example.com" {...field} />
+                      <Textarea
+                        placeholder="Course preferences, scholarship requests, parent remarks..."
+                        rows={2}
+                        {...field}
+                      />
                     </FormControl>
                     <FormMessage />
                   </FormItem>

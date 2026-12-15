@@ -3,8 +3,11 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
+  EXPENSE_PAYMENT_MODES,
+  EXPENSE_PAYMENT_MODE_LABELS,
   INVENTORY_CATEGORIES,
   INVENTORY_CATEGORY_LABELS,
+  type ExpensePaymentMode,
   type InventoryCategory,
 } from '@nkc/shared-types';
 import { toast } from 'sonner';
@@ -36,6 +39,9 @@ import type { InventoryCatalogItem } from './issue-inventory-dialog';
 const CATEGORY_LABEL_MAP = new Map<string, string>(
   Object.entries(INVENTORY_CATEGORY_LABELS),
 );
+const PAYMENT_MODE_LABEL_MAP = new Map<string, string>(
+  Object.entries(EXPENSE_PAYMENT_MODE_LABELS),
+);
 
 function todayYmd(): string {
   const d = new Date();
@@ -63,6 +69,7 @@ export function InventoryItemDialog({
   const [itemForm, setItemForm] = useState<{
     name: string;
     category: InventoryCategory;
+    customCategory: string;
     sku: string;
     unit: string;
     price: string;
@@ -77,9 +84,12 @@ export function InventoryItemDialog({
     supplierName: string;
     supplierContact: string;
     purchaseDate: string;
+    paymentMode: ExpensePaymentMode;
+    utrNumber: string;
   }>({
     name: '',
     category: 'STUDY_MATERIAL',
+    customCategory: '',
     sku: '',
     unit: 'pcs',
     price: '0',
@@ -94,10 +104,13 @@ export function InventoryItemDialog({
     supplierName: '',
     supplierContact: '',
     purchaseDate: todayYmd(),
+    paymentMode: 'CASH',
+    utrNumber: '',
   });
   const [totalManuallyEdited, setTotalManuallyEdited] = useState(false);
   const [itemErrors, setItemErrors] = useState<{
     name?: string;
+    customCategory?: string;
     sku?: string;
     price?: string;
     initialStock?: string;
@@ -115,6 +128,7 @@ export function InventoryItemDialog({
         category: (INVENTORY_CATEGORIES.includes(editingItem.category as InventoryCategory)
           ? editingItem.category
           : 'OTHER') as InventoryCategory,
+        customCategory: editingItem.customCategory ?? '',
         sku: editingItem.sku,
         unit: editingItem.unit || 'pcs',
         price: (pricePaise / 100).toFixed(pricePaise % 100 === 0 ? 0 : 2),
@@ -131,11 +145,14 @@ export function InventoryItemDialog({
         purchaseDate: editingItem.lastPurchaseDate
           ? new Date(editingItem.lastPurchaseDate).toISOString().slice(0, 10)
           : todayYmd(),
+        paymentMode: 'CASH',
+        utrNumber: '',
       });
     } else {
       setItemForm({
         name: '',
         category: 'STUDY_MATERIAL',
+        customCategory: '',
         sku: '',
         unit: 'pcs',
         price: '0',
@@ -150,6 +167,8 @@ export function InventoryItemDialog({
         supplierName: '',
         supplierContact: '',
         purchaseDate: todayYmd(),
+        paymentMode: 'CASH',
+        utrNumber: '',
       });
     }
     setItemErrors({});
@@ -171,6 +190,7 @@ export function InventoryItemDialog({
       id?: string;
       name: string;
       category: InventoryCategory;
+      customCategory?: string;
       sku: string;
       unit: string;
       price: number;
@@ -185,6 +205,8 @@ export function InventoryItemDialog({
       supplierName?: string;
       supplierContact?: string;
       purchaseDate?: string;
+      paymentMode?: ExpensePaymentMode;
+      utrNumber?: string;
     }) => {
       const { id, ...body } = payload;
       if (id) {
@@ -198,6 +220,7 @@ export function InventoryItemDialog({
       queryClient.invalidateQueries({ queryKey: ['inventory', activeBranchId] });
       queryClient.invalidateQueries({ queryKey: ['inventory-kpis', activeBranchId] });
       queryClient.invalidateQueries({ queryKey: ['inventory-purchases', activeBranchId] });
+      queryClient.invalidateQueries({ queryKey: ['cash-ledger'] });
       toast.success(vars.id ? 'Inventory item updated.' : 'Inventory item created.');
       onClose();
     },
@@ -210,6 +233,7 @@ export function InventoryItemDialog({
     e.preventDefault();
     const errors: {
       name?: string;
+      customCategory?: string;
       sku?: string;
       price?: string;
       initialStock?: string;
@@ -217,6 +241,7 @@ export function InventoryItemDialog({
     } = {};
 
     const trimmedName = itemForm.name.trim();
+    const trimmedCustomCat = itemForm.customCategory.trim();
     const trimmedSku = itemForm.sku.trim().toUpperCase();
     const parsedPriceRupees = Number.parseFloat(itemForm.price || '0');
     const parsedUnitCostRupees = Number.parseFloat(itemForm.unitPurchaseCost || '0');
@@ -226,6 +251,9 @@ export function InventoryItemDialog({
 
     if (trimmedName.length < 2) {
       errors.name = 'Item name must be at least 2 characters.';
+    }
+    if (itemForm.category === 'OTHER' && trimmedCustomCat.length < 2) {
+      errors.customCategory = 'Please specify the custom category name.';
     }
     if (trimmedSku.length < 2) {
       errors.sku = 'SKU / code must be at least 2 characters.';
@@ -251,6 +279,7 @@ export function InventoryItemDialog({
       ...(editingItem ? { id: editingItem.id } : {}),
       name: trimmedName,
       category: itemForm.category,
+      ...(itemForm.category === 'OTHER' && trimmedCustomCat ? { customCategory: trimmedCustomCat } : {}),
       sku: trimmedSku,
       unit: itemForm.unit.trim() || 'pcs',
       price: Math.round(parsedPriceRupees * 100),
@@ -271,6 +300,8 @@ export function InventoryItemDialog({
         ? { supplierContact: itemForm.supplierContact.trim() }
         : {}),
       ...(itemForm.purchaseDate ? { purchaseDate: itemForm.purchaseDate } : {}),
+      ...(!editingItem ? { paymentMode: itemForm.paymentMode } : {}),
+      ...(!editingItem && itemForm.utrNumber.trim() ? { utrNumber: itemForm.utrNumber.trim() } : {}),
     });
   };
 
@@ -283,7 +314,7 @@ export function InventoryItemDialog({
         }
       }}
     >
-      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-xl">
+      <DialogContent className="max-h-[92vh] overflow-y-auto w-[95vw] sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>{editingItem ? 'Edit Inventory Item' : 'Add Inventory Item'}</DialogTitle>
           <DialogDescription>
@@ -318,9 +349,10 @@ export function InventoryItemDialog({
               </Label>
               <Select
                 value={itemForm.category}
-                onValueChange={(value) =>
-                  setItemForm({ ...itemForm, category: value as InventoryCategory })
-                }
+                onValueChange={(value) => {
+                  setItemErrors((prev) => ({ ...prev, customCategory: undefined }));
+                  setItemForm({ ...itemForm, category: value as InventoryCategory });
+                }}
               >
                 <SelectTrigger id="item-category">
                   <SelectValue placeholder="Category" />
@@ -335,6 +367,28 @@ export function InventoryItemDialog({
               </Select>
             </div>
           </div>
+
+          {itemForm.category === 'OTHER' && (
+            <div className="space-y-2 rounded-xl border border-primary/25 bg-primary-subtle/30 p-3.5">
+              <Label htmlFor="item-custom-category">
+                Specify Category <span className="text-destructive">*</span>
+              </Label>
+              <Input
+                id="item-custom-category"
+                required
+                aria-invalid={!!itemErrors.customCategory}
+                value={itemForm.customCategory}
+                onChange={(e) => {
+                  setItemErrors((prev) => ({ ...prev, customCategory: undefined }));
+                  setItemForm({ ...itemForm, customCategory: e.target.value });
+                }}
+                placeholder="Please specify custom category (e.g. Housekeeping Tools)..."
+              />
+              {itemErrors.customCategory && (
+                <p className="text-xs font-medium text-destructive">{itemErrors.customCategory}</p>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
             <div className="space-y-2">
@@ -511,19 +565,52 @@ export function InventoryItemDialog({
               </div>
             </div>
             {!editingItem && (
-              <div className="space-y-1.5">
-                <Label htmlFor="item-purchase-total">Total Opening Purchase Amount (₹)</Label>
-                <NumericInput
-                  id="item-purchase-total"
-                  allowDecimal
-                  maxDecimals={2}
-                  placeholder="0"
-                  value={itemForm.totalPurchaseAmount}
-                  onValueChange={(value) => {
-                    setTotalManuallyEdited(true);
-                    setItemForm((prev) => ({ ...prev, totalPurchaseAmount: value }));
-                  }}
-                />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="item-purchase-total">Total Opening Purchase Amount (₹)</Label>
+                  <NumericInput
+                    id="item-purchase-total"
+                    allowDecimal
+                    maxDecimals={2}
+                    placeholder="0"
+                    value={itemForm.totalPurchaseAmount}
+                    onValueChange={(value) => {
+                      setTotalManuallyEdited(true);
+                      setItemForm((prev) => ({ ...prev, totalPurchaseAmount: value }));
+                    }}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="item-payment-mode">Purchase Payment Mode</Label>
+                  <Select
+                    value={itemForm.paymentMode}
+                    onValueChange={(val) =>
+                      setItemForm((prev) => ({ ...prev, paymentMode: val as ExpensePaymentMode }))
+                    }
+                  >
+                    <SelectTrigger id="item-payment-mode">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {EXPENSE_PAYMENT_MODES.map((m) => (
+                        <SelectItem key={m} value={m}>
+                          {PAYMENT_MODE_LABEL_MAP.get(m) ?? m}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="item-utr-no">UTR / Ref No. (Unique Check)</Label>
+                  <Input
+                    id="item-utr-no"
+                    value={itemForm.utrNumber}
+                    onChange={(e) =>
+                      setItemForm((prev) => ({ ...prev, utrNumber: e.target.value }))
+                    }
+                    placeholder="Optional UTR / Cheque No."
+                  />
+                </div>
               </div>
             )}
           </div>

@@ -128,7 +128,10 @@ export default function BranchesPage() {
         q === '' ||
         b.name.toLowerCase().includes(q) ||
         b.code.toLowerCase().includes(q) ||
+        b.address?.toLowerCase().includes(q) ||
         b.city?.toLowerCase().includes(q) ||
+        b.receiptDisplayName?.toLowerCase().includes(q) ||
+        b.academicLevel?.toLowerCase().includes(q) ||
         b.managerName?.toLowerCase().includes(q);
       const matchesStatus =
         statusFilter === 'ALL' ||
@@ -321,9 +324,17 @@ export default function BranchesPage() {
                   >
                     <CardHeader className="space-y-3 pb-3">
                       <div className="flex items-start justify-between gap-2">
-                        <Badge variant="primary" className="numeric font-semibold uppercase">
-                          {branch.code}
-                        </Badge>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="primary" className="numeric font-semibold uppercase">
+                            {branch.code}
+                          </Badge>
+                          <Badge
+                            variant={branch.academicLevel === 'JUNIOR' ? 'info' : 'secondary'}
+                            className="text-[10px]"
+                          >
+                            {branch.academicLevel === 'JUNIOR' ? 'Junior' : 'Senior'}
+                          </Badge>
+                        </div>
                         <div className="flex items-center gap-1.5">
                           <StatusBadge status={branch.isActive ? 'ACTIVE' : 'INACTIVE'} />
                           {isSuperAdmin && (

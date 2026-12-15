@@ -122,6 +122,7 @@ export default function TeacherDirectoryPage() {
   const canManageHR =
     userRole === 'SUPER_ADMIN' ||
     userRole === 'BRANCH_ADMIN' ||
+    userRole === 'ACCOUNTANT' ||
     userRole === 'HR_ADMIN' ||
     userRole === 'BRANCH_MANAGER';
 

@@ -24,15 +24,19 @@ describe('Sprint B — NKC Money Receipt PDF, Bank Accounts Ledger & Expense Del
     assert.strictEqual(numberToIndianRupeesWords(1000000000), 'One Crore Only');
   });
 
-  it('builds valid NKC Money Receipt PDF buffer with all mandatory fields', async () => {
+  it('builds valid single-page 2-on-1 A4 duplicate NKC Money Receipt PDF buffer with both copies & updated header', async () => {
     const buffer = await buildNkcMoneyReceiptPdf({
       receiptNumber: '3225',
       receiptDate: new Date('2026-12-10T00:00:00.000Z'),
       transactionDate: new Date('2026-12-09T00:00:00.000Z'),
       branchName: 'Senior Branch',
+      branchAddress: 'Boring Road, Patna, Bihar - 800001',
+      branchAcademicLevel: 'SENIOR',
+      branchPhone: '+91 9876543210',
       receivedFrom: 'Ramesh Verma',
       studentName: 'Aarav Verma',
-      enrollmentNumber: 'NKC-MAIN-2026-0042',
+      enrollmentNumber: '2612110042',
+      rollNumber: '2627111042',
       batchName: 'Class 12 NEET',
       sessionName: '2026-27',
       address: 'Kankarbagh, Patna, Bihar - 800020',
@@ -79,6 +83,18 @@ describe('Sprint B — NKC Money Receipt PDF, Bank Accounts Ledger & Expense Del
     assert.ok(buffer instanceof Buffer);
     assert.ok(buffer.length > 1500, 'Expected substantial PDF buffer output');
     assert.strictEqual(buffer.subarray(0, 5).toString('utf8'), '%PDF-');
+    const pdfText = buffer.toString('latin1');
+    const decodedText = pdfText
+      .replace(/>\s*-?\d+(?:\.\d+)?\s*</g, '')
+      .replace(/<([0-9a-fA-F]+)>/g, (_, hex: string) =>
+        Buffer.from(hex, 'hex').toString('latin1'),
+      );
+    assert.ok(pdfText.includes('/Count 1'), '2-on-1 duplicate receipt must fit on 1 single A4 page');
+    assert.ok(decodedText.includes('NAVODAYA KNOWLEDGE CITY'));
+    assert.ok(decodedText.includes('An Institute of IIT | JEE | NEET'));
+    assert.ok(decodedText.includes('PARENT / STUDENT COPY'));
+    assert.ok(decodedText.includes('INSTITUTE / OFFICE COPY'));
+    assert.ok(!decodedText.includes('NKC CAMPUS'));
   });
 
   it('BankAccountsService tracks manual reconciliation adjustments and incremental expense debits without double deduction', async () => {

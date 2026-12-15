@@ -815,7 +815,7 @@ function SettingsPageContent() {
                   }
                 }}
               >
-                <DialogContent className="sm:max-w-md">
+                <DialogContent className="w-[95vw] sm:max-w-2xl">
                   <DialogHeader>
                     <DialogTitle>Disable Two-Factor Authentication</DialogTitle>
                     <DialogDescription>

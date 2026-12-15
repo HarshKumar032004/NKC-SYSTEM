@@ -207,7 +207,7 @@ export function ScheduleExamModal({ isOpen, onClose }: ScheduleExamModalProps) {
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+      <DialogContent className="max-h-[90vh] w-[95vw] sm:max-w-3xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Schedule New Exam</DialogTitle>
           <DialogDescription>

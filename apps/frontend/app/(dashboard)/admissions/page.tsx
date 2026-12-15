@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -71,8 +71,11 @@ interface LeadFollowUp {
 interface LeadRecord {
   id: string;
   name: string;
+  fatherName?: string | null;
   phone: string;
   email?: string | null;
+  address?: string | null;
+  comments?: string | null;
   source?: string | null;
   status: string;
   batchId?: string | null;
@@ -154,11 +157,19 @@ export default function AdmissionsPage() {
   const [editingLead, setEditingLead] = useState<LeadRecord | null>(null);
 
   const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [sessionFilter, setSessionFilter] = useState<string>('ALL');
   const [batchFilter, setBatchFilter] = useState<string>('ALL');
   const [sourceFilter, setSourceFilter] = useState<string>('ALL');
   const [pendingLeadIds, setPendingLeadIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchInput);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
   const filterBatches = useMemo(() => {
     if (sessionFilter === 'ALL') return batches;
@@ -167,12 +178,12 @@ export default function AdmissionsPage() {
 
   const queryParams = useMemo(() => {
     const next: Record<string, string> = {};
-    if (searchInput.trim()) next.search = searchInput.trim();
+    if (debouncedSearch.trim()) next.search = debouncedSearch.trim();
     if (statusFilter !== 'ALL' && statusFilter !== 'FOLLOW_UP') next.status = statusFilter;
     if (sessionFilter !== 'ALL') next.sessionId = sessionFilter;
     if (batchFilter !== 'ALL') next.batchId = batchFilter;
     return next;
-  }, [searchInput, statusFilter, sessionFilter, batchFilter]);
+  }, [debouncedSearch, statusFilter, sessionFilter, batchFilter]);
 
   const {
     data: leads = [],
@@ -309,6 +320,8 @@ export default function AdmissionsPage() {
       phone: lead.phone,
       email: lead.email || '',
     });
+    if (lead.fatherName?.trim()) params.set('fatherName', lead.fatherName.trim());
+    if (lead.address?.trim()) params.set('address', lead.address.trim());
     const resolvedBatchId = lead.batchId || lead.batch?.id;
     const resolvedSessionId = lead.sessionId || lead.session?.id;
     if (resolvedBatchId) params.set('batchId', resolvedBatchId);
@@ -491,7 +504,7 @@ export default function AdmissionsPage() {
               <Input
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Search by lead name, phone, or email…"
+                placeholder="Search by name, father's name, phone, address, or comments…"
                 aria-label="Search leads"
                 className="pl-9 pr-8"
               />
@@ -603,9 +616,19 @@ export default function AdmissionsPage() {
                         </Avatar>
                         <div className="min-w-0">
                           <p className="truncate font-semibold text-foreground">{lead.name}</p>
+                          {lead.fatherName && (
+                            <p className="truncate text-[11px] text-muted-foreground">
+                              S/D/o {lead.fatherName}
+                            </p>
+                          )}
                           <p className="numeric text-xs text-muted-foreground">{lead.phone}</p>
                           {lead.email && (
                             <p className="truncate text-[11px] text-muted-foreground">{lead.email}</p>
+                          )}
+                          {lead.address && (
+                            <p className="line-clamp-1 text-[11px] text-muted-foreground">
+                              {lead.address}
+                            </p>
                           )}
                         </div>
                       </div>
@@ -619,6 +642,12 @@ export default function AdmissionsPage() {
                         <StatusBadge status={lead.status} />
                       )}
                     </div>
+
+                    {lead.comments && (
+                      <p className="line-clamp-2 rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                        {lead.comments}
+                      </p>
+                    )}
 
                     <div className="flex flex-wrap items-center gap-1.5">
                       {lead.batch?.name && <Badge variant="info">{lead.batch.name}</Badge>}
@@ -733,12 +762,21 @@ export default function AdmissionsPage() {
                           </Avatar>
                           <div className="min-w-0">
                             <p className="truncate font-semibold text-foreground">{lead.name}</p>
-                            {lastTouch ? (
+                            {lead.fatherName && (
+                              <p className="truncate text-[11px] text-muted-foreground">
+                                Father: <span className="font-medium text-foreground">{lead.fatherName}</span>
+                              </p>
+                            )}
+                            {lead.comments ? (
+                              <p className="line-clamp-1 text-xs text-muted-foreground">
+                                {lead.comments}
+                              </p>
+                            ) : lastTouch ? (
                               <p className="line-clamp-1 text-xs text-muted-foreground">
                                 {lastTouch.notes}
                               </p>
                             ) : (
-                              <p className="text-xs text-muted-foreground">No follow-ups logged</p>
+                              <p className="text-xs text-muted-foreground">No comments logged</p>
                             )}
                           </div>
                         </div>
@@ -751,6 +789,11 @@ export default function AdmissionsPage() {
                             <p className="flex max-w-[180px] items-center gap-1 truncate text-[11px] text-muted-foreground">
                               <Mail className="h-3 w-3 shrink-0" aria-hidden="true" />
                               <span className="truncate">{lead.email}</span>
+                            </p>
+                          )}
+                          {lead.address && (
+                            <p className="line-clamp-1 max-w-[200px] text-[11px] text-muted-foreground">
+                              {lead.address}
                             </p>
                           )}
                         </div>

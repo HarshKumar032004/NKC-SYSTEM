@@ -89,7 +89,7 @@ export function StaffCredentialsConfirmationDialog({
         if (!open) onClose();
       }}
     >
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[90vh] overflow-y-auto w-[95vw] sm:max-w-2xl">
         <DialogHeader>
           <div className="flex items-center gap-2">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-primary/25 bg-primary-subtle text-primary">

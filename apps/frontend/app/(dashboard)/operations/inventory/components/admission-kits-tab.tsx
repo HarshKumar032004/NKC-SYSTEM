@@ -181,7 +181,7 @@ function AdmissionKitItemDialog({
         if (!open && !saveMutation.isPending) onClose();
       }}
     >
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[90vh] overflow-y-auto w-[95vw] sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>
             {editingNode

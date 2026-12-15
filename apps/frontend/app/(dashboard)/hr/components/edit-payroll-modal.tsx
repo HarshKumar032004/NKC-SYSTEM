@@ -121,7 +121,7 @@ export function EditPayrollModal({ entry, periodLabel, onClose }: EditPayrollMod
         }
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="w-[95vw] sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Calculator className="h-4 w-4 text-primary" aria-hidden="true" />

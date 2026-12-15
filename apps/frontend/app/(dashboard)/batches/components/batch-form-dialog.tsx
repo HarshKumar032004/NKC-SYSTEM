@@ -208,7 +208,7 @@ export function BatchFormDialog({
         if (!open && !saveMutation.isPending) onClose();
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="w-[95vw] sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{isEditing ? 'Edit Batch' : 'Add New Batch'}</DialogTitle>
           <DialogDescription>

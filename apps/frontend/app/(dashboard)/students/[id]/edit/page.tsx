@@ -8,7 +8,15 @@ import { getApiErrorMessage } from '@/lib/api-error';
 import { Controller, useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { CreateStudentSchema } from '@nkc/shared-types';
+import {
+  BRANCH_ACADEMIC_LEVELS,
+  BRANCH_ACADEMIC_LEVEL_LABELS,
+  CreateStudentSchema,
+  HOSTEL_ROOM_TYPES,
+  HOSTEL_ROOM_TYPE_LABELS,
+  type BranchAcademicLevel,
+  type HostelRoomType,
+} from '@nkc/shared-types';
 import {
   ArrowLeft,
   CreditCard,
@@ -196,6 +204,14 @@ function resolvePhotoMimeType(file: File): string {
   return 'image/jpeg';
 }
 
+const EDIT_LEVEL_LABELS = new Map<BranchAcademicLevel, string>(
+  Object.entries(BRANCH_ACADEMIC_LEVEL_LABELS) as [BranchAcademicLevel, string][],
+);
+const EDIT_ROOM_TYPE_LABELS = new Map<HostelRoomType, string>(
+  Object.entries(HOSTEL_ROOM_TYPE_LABELS) as [HostelRoomType, string][],
+);
+const EDIT_CATEGORY_PRESETS = new Set(['GENERAL', 'OBC', 'SC', 'ST', 'EWS']);
+
 type EditStudentInput = z.input<typeof EditStudentFormSchema>;
 type EditStudentOutput = z.infer<typeof EditStudentFormSchema>;
 
@@ -212,11 +228,13 @@ export default function EditStudentPage() {
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [currentPhotoUrl, setCurrentPhotoUrl] = useState('');
   const [isUploading, setIsUploading] = useState(false);
+  const [customCategoryMode, setCustomCategoryMode] = useState(false);
 
   const form = useForm<EditStudentInput, unknown, EditStudentOutput>({
     resolver: zodResolver(EditStudentFormSchema),
     mode: 'onBlur',
   });
+  const watchedEditIsHosteler = form.watch('isHosteler');
 
   const { fields: guardianFields, append: appendGuardian, remove: removeGuardian } = useFieldArray({
     control: form.control,
@@ -242,6 +260,7 @@ export default function EditStudentPage() {
           bloodGroup: student.bloodGroup || undefined,
           category: student.category || '',
           nationality: student.nationality || '',
+          academicLevel: student.academicLevel || 'SENIOR',
           address: student.address || '',
           city: student.city || '',
           state: student.state || '',
@@ -255,6 +274,8 @@ export default function EditStudentPage() {
           previousSchool: student.previousSchool || '',
           sessionId: student.sessionId || student.session?.id || '',
           isHosteler: Boolean(student.isHosteler),
+          hostelRoomType: student.hostelRoomType === 'AC' ? 'AC' : 'NON_AC',
+          hasLaundry: Boolean(student.hasLaundry),
           discountPercent: Number.isFinite(parsedDiscount) ? parsedDiscount : 0,
           paymentType: student.paymentType || 'LUMP_SUM',
           guardians:
@@ -316,6 +337,7 @@ export default function EditStudentPage() {
         bloodGroup: data.bloodGroup || undefined,
         category: trimToUndefined(data.category),
         nationality: trimToUndefined(data.nationality),
+        academicLevel: data.academicLevel ?? 'SENIOR',
         sessionId: data.sessionId,
         email: trimToUndefined(data.email),
         phone: trimToUndefined(data.phone),
@@ -332,6 +354,8 @@ export default function EditStudentPage() {
             ? data.admissionDate.toISOString()
             : undefined,
         isHosteler: Boolean(data.isHosteler),
+        hostelRoomType: data.isHosteler ? (data.hostelRoomType || 'NON_AC') : null,
+        hasLaundry: data.isHosteler ? Boolean(data.hasLaundry) : false,
         discountPercent: Number.isFinite(data.discountPercent) ? data.discountPercent : 0,
         paymentType: data.paymentType,
         guardians: data.guardians.map((g) => ({
@@ -558,21 +582,50 @@ export default function EditStudentPage() {
                 <Controller
                   control={form.control}
                   name="category"
-                  render={({ field }) => (
-                    <Select onValueChange={field.onChange} value={field.value || ''}>
-                      <SelectTrigger id="category">
-                        <SelectValue placeholder="Select category" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="GENERAL">General</SelectItem>
-                        <SelectItem value="OBC">OBC</SelectItem>
-                        <SelectItem value="SC">SC</SelectItem>
-                        <SelectItem value="ST">ST</SelectItem>
-                        <SelectItem value="EWS">EWS</SelectItem>
-                        <SelectItem value="OTHER">Other</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  )}
+                  render={({ field }) => {
+                    const rawVal = field.value || '';
+                    const isKnownPreset = rawVal === '' || EDIT_CATEGORY_PRESETS.has(rawVal);
+                    const selectVal =
+                      customCategoryMode || (!isKnownPreset && rawVal !== '')
+                        ? 'OTHER'
+                        : rawVal;
+                    return (
+                      <div className="space-y-2">
+                        <Select
+                          value={selectVal}
+                          onValueChange={(val) => {
+                            if (val === 'OTHER') {
+                              setCustomCategoryMode(true);
+                              if (EDIT_CATEGORY_PRESETS.has(rawVal)) field.onChange('');
+                            } else {
+                              setCustomCategoryMode(false);
+                              field.onChange(val);
+                            }
+                          }}
+                        >
+                          <SelectTrigger id="category">
+                            <SelectValue placeholder="Select category" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="GENERAL">General</SelectItem>
+                            <SelectItem value="OBC">OBC</SelectItem>
+                            <SelectItem value="SC">SC</SelectItem>
+                            <SelectItem value="ST">ST</SelectItem>
+                            <SelectItem value="EWS">EWS</SelectItem>
+                            <SelectItem value="OTHER">Other</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        {selectVal === 'OTHER' && (
+                          <Input
+                            value={rawVal === 'OTHER' ? '' : rawVal}
+                            onChange={(e) => field.onChange(e.target.value)}
+                            placeholder="Please specify category..."
+                            aria-label="Custom student category"
+                          />
+                        )}
+                      </div>
+                    );
+                  }}
                 />
               </div>
               <div className="space-y-2">
@@ -644,6 +697,30 @@ export default function EditStudentPage() {
               <div className="space-y-2">
                 <Label htmlFor="previousSchool">Previous School (if any)</Label>
                 <Input id="previousSchool" {...form.register('previousSchool')} />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="edit-academicLevel">Campus Wing (Junior / Senior)</Label>
+                <Controller
+                  control={form.control}
+                  name="academicLevel"
+                  render={({ field }) => (
+                    <Select
+                      onValueChange={(val) => field.onChange(val as BranchAcademicLevel)}
+                      value={field.value || 'SENIOR'}
+                    >
+                      <SelectTrigger id="edit-academicLevel">
+                        <SelectValue placeholder="Select Junior / Senior" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {BRANCH_ACADEMIC_LEVELS.map((lvl) => (
+                          <SelectItem key={lvl} value={lvl}>
+                            {EDIT_LEVEL_LABELS.get(lvl) ?? lvl}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                />
               </div>
             </div>
 
@@ -814,6 +891,58 @@ export default function EditStudentPage() {
                 </div>
               )}
             />
+
+            {watchedEditIsHosteler && (
+              <div className="grid grid-cols-1 gap-4 rounded-xl border border-primary/25 bg-primary-subtle/25 p-4 md:grid-cols-2">
+                <div className="space-y-2">
+                  <Label htmlFor="edit-hostelRoomType">Hostel Room Type</Label>
+                  <Controller
+                    control={form.control}
+                    name="hostelRoomType"
+                    render={({ field }) => (
+                      <Select
+                        onValueChange={(val) => field.onChange(val as HostelRoomType)}
+                        value={field.value || 'NON_AC'}
+                      >
+                        <SelectTrigger id="edit-hostelRoomType">
+                          <SelectValue placeholder="Select AC / Non-AC" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {HOSTEL_ROOM_TYPES.map((rt) => (
+                            <SelectItem key={rt} value={rt}>
+                              {EDIT_ROOM_TYPE_LABELS.get(rt) ?? rt}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+                  />
+                </div>
+
+                <Controller
+                  control={form.control}
+                  name="hasLaundry"
+                  render={({ field }) => (
+                    <div className="flex flex-row items-start gap-3 rounded-xl border border-border bg-card p-3.5">
+                      <Checkbox
+                        id="hasLaundry-edit"
+                        checked={Boolean(field.value)}
+                        onChange={(e) => field.onChange(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <div className="space-y-1 leading-none">
+                        <Label htmlFor="hasLaundry-edit" className="cursor-pointer">
+                          Include Laundry Service (Amenities)
+                        </Label>
+                        <p className="text-xs leading-relaxed text-muted-foreground">
+                          Tracks laundry service opt-in alongside hostel room type.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                />
+              </div>
+            )}
           </CardContent>
         </Card>
 
