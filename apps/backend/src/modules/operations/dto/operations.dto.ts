@@ -19,6 +19,7 @@ import {
   AdmissionKitCategory,
   InventoryCategory,
   InventoryIssueType,
+  PaymentMethod,
   RoomType,
 } from '@prisma/client';
 import { EmptyToUndefined, TrimString } from '../../../common/dto/trim.decorator';
@@ -293,6 +294,18 @@ export class AddInventoryItemDto {
   @IsEnum(InventoryCategory)
   category!: InventoryCategory;
 
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(100)
+  customCategory?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(150)
+  customLabel?: string;
+
   @TrimString()
   @IsString()
   @IsNotEmpty({ message: 'SKU cannot be empty or whitespace' })
@@ -375,6 +388,22 @@ export class AddInventoryItemDto {
   @IsString()
   @MaxLength(500)
   purchaseRemarks?: string;
+
+  @IsOptional()
+  @IsEnum(PaymentMethod)
+  paymentMode?: PaymentMethod;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(150)
+  paymentReference?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(150)
+  utrNumber?: string;
 }
 
 export class UpdateInventoryItemDto {
@@ -387,6 +416,18 @@ export class UpdateInventoryItemDto {
   @IsOptional()
   @IsEnum(InventoryCategory)
   category?: InventoryCategory;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(100)
+  customCategory?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(150)
+  customLabel?: string;
 
   @IsOptional()
   @TrimString()
@@ -456,6 +497,22 @@ export class UpdateInventoryItemDto {
   @Transform(({ value, obj, key }) => normalizeOptionalDateInput(rawInput(value, obj, key)))
   @IsDateString({}, { message: 'purchaseDate must be a valid ISO date' })
   purchaseDate?: string;
+
+  @IsOptional()
+  @IsEnum(PaymentMethod)
+  paymentMode?: PaymentMethod;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(150)
+  paymentReference?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(150)
+  utrNumber?: string;
 }
 
 export class AddStockDto {
@@ -525,6 +582,22 @@ export class RestockInventoryItemDto {
   @Transform(({ value, obj, key }) => normalizeOptionalDateInput(rawInput(value, obj, key)))
   @IsDateString({}, { message: 'purchaseDate must be a valid ISO date' })
   purchaseDate?: string;
+
+  @IsOptional()
+  @IsEnum(PaymentMethod)
+  paymentMode?: PaymentMethod;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(150)
+  paymentReference?: string;
+
+  @IsOptional()
+  @Transform(({ value, obj, key }) => normalizeOptionalString(rawInput(value, obj, key)))
+  @IsString()
+  @MaxLength(150)
+  utrNumber?: string;
 }
 
 const rawInput = (value: unknown, obj: unknown, key: string): unknown =>

@@ -1,9 +1,14 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { FIXTURE_IDS } from '../../../prisma/e2e-fixtures';
 import { PrismaService } from '../../prisma/prisma.service';
 import { tenantAls } from './tenant.context';
+import { CaslAbilityFactory } from '../../casl/casl-ability.factory';
+import { Action } from '../../casl/action.enum';
+import { UtrValidationService } from '../finance/utr-validation.service';
+import { CashLedgerService } from '../../modules/cash-ledger/cash-ledger.service';
 import { BranchesService } from '../../modules/branches/branches.service';
 import { StudentsService } from '../../modules/students/students.service';
 import { AuditService } from '../../modules/audit/audit.service';
@@ -3126,6 +3131,792 @@ describe('PostgreSQL RLS Adversarial Test Suite (Role: nkc_app)', () => {
           await tx.user.deleteMany({ where: { id: createdUserId } });
         }
       });
+    }
+  });
+
+  it('ADV-40: Bank mapping 025/023/017, Hostel AC+Laundry fees, Till-Present-Month dues & Global UTR 409 prevention under nkc_app', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const adminUser = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'adv40-actor' },
+      async () =>
+        prismaService.user.findFirst({
+          where: { role: { name: 'SUPER_ADMIN' } },
+          select: { id: true, branchId: true, email: true, name: true },
+        }),
+    );
+    assert.ok(adminUser?.id);
+    const actor = { ...adminUser, role: 'SUPER_ADMIN' } as any;
+
+    const utrValidation = new UtrValidationService(prismaService);
+    const cashLedgerService = new CashLedgerService(prismaService, { emit: () => true } as any);
+    const bankService = new BankAccountsService(
+      prismaService,
+      { emit: () => true } as any,
+      utrValidation,
+    );
+    const feesService = new FeesService(
+      prismaService,
+      { send: async () => undefined } as any,
+      { get: () => 'nkc-ims-vault' } as any,
+      { incr: async () => 1, set: async () => 'OK' } as any,
+      { sendSecurityAlert: async () => undefined } as any,
+      { emit: () => true } as any,
+      bankService,
+      utrValidation,
+      cashLedgerService,
+    );
+    const maintenanceService = new MaintenanceService(
+      prismaService,
+      { emit: () => true } as any,
+      bankService,
+      utrValidation,
+      cashLedgerService,
+    );
+    const inventoryService = new InventoryService(prismaService, utrValidation, cashLedgerService);
+
+    const accounts = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'adv40-accs' },
+      async () => bankService.findAll(MAIN_BRANCH_ID),
+    );
+    const acc025 = accounts.find((a) => a.accountNumber === '327102000000025')!;
+    const acc023 = accounts.find((a) => a.accountNumber === '327102000000023')!;
+    const acc017 = accounts.find((a) => a.accountNumber === '327102000000017')!;
+    assert.ok(acc025 && acc023 && acc017);
+    assert.strictEqual(acc025.defaultFeeCategory, 'HOSTEL_MESS', '00025 must map to HOSTEL_MESS');
+    assert.strictEqual(acc023.defaultFeeCategory, 'TUITION', '00023 must map to TUITION');
+    assert.strictEqual(acc017.defaultFeeCategory, 'AMENITIES', '00017 must map to AMENITIES');
+
+    const initBal025 = BigInt(acc025.currentBalance);
+    const initBal023 = BigInt(acc023.currentBalance);
+    const initBal017 = BigInt(acc017.currentBalance);
+
+    const dupUtr = `UTR-GLOB-${suffix}`;
+    let studentId: string | undefined;
+    let student2Id: string | undefined;
+    let structureId: string | undefined;
+    let northStructureId: string | undefined;
+    let cashTxIds: string[] = [];
+
+    try {
+      let northSessionId: string | undefined;
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'adv40-setup' },
+        async () => {
+          const [session, northSession] = await Promise.all([
+            prismaService.academicSession.findFirst({
+              where: { branchId: MAIN_BRANCH_ID, isActive: true },
+            }),
+            prismaService.academicSession.findFirst({
+              where: { branchId: NORTH_BRANCH_ID, isActive: true },
+            }),
+          ]);
+          northSessionId = northSession?.id ?? session?.id;
+
+          const struct = await feesService.createFeeStructure(MAIN_BRANCH_ID, {
+            name: `ADV40 Hostel AC+Laundry ${suffix}`,
+            sessionId: session!.id,
+            tuitionAmount: 4000000,    // ₹40,000
+            hostelAcFee: 3600000,      // ₹36,000 AC
+            hostelNonAcFee: 2400000,   // ₹24,000 Non-AC
+            messAmount: 1800000,       // ₹18,000 Mess
+            laundryFee: 600000,        // ₹6,000 Laundry (Amenities)
+            otherAmount: 200000,       // ₹2,000 Other (Amenities)
+            defaultInstallments: 2,    // Split into 2: today & +30d
+            installmentIntervalDays: 45,
+          });
+          structureId = struct.id;
+
+          const student = await prismaService.student.create({
+            data: {
+              branchId: MAIN_BRANCH_ID,
+              sessionId: session!.id,
+              enrollmentNumber: `ADV40A-${suffix}`,
+              rollNumber: `9999060${suffix.slice(-3)}`,
+              firstName: 'Hostel',
+              lastName: 'ACStudent',
+              dob: new Date('2009-04-10'),
+              gender: 'MALE',
+              isHosteler: true,
+              hostelRoomType: 'AC',
+              hasLaundry: true,
+              status: 'ENROLLED',
+            },
+          });
+          studentId = student.id;
+
+          await feesService.assignFeePlan(
+            MAIN_BRANCH_ID,
+            {
+              studentId: student.id,
+              feeStructureId: struct.id,
+              firstDueDate: new Date().toISOString().slice(0, 10),
+            },
+            actor,
+          );
+
+          const student2 = await prismaService.student.create({
+            data: {
+              branchId: NORTH_BRANCH_ID,
+              sessionId: northSessionId,
+              enrollmentNumber: `ADV40B-${suffix}`,
+              rollNumber: `9998060${suffix.slice(-3)}`,
+              firstName: 'Cross',
+              lastName: 'Branch',
+              dob: new Date('2009-05-10'),
+              gender: 'FEMALE',
+              isHosteler: false,
+              status: 'ENROLLED',
+            },
+          });
+          student2Id = student2.id;
+
+          const northStruct = await feesService.createFeeStructure(NORTH_BRANCH_ID, {
+            name: `ADV40 North Plan ${suffix}`,
+            sessionId: northSessionId!,
+            tuitionAmount: 1000000,
+            defaultInstallments: 1,
+          });
+          northStructureId = northStruct.id;
+          await feesService.assignFeePlan(
+            NORTH_BRANCH_ID,
+            { studentId: student2.id, feeStructureId: northStruct.id },
+            actor,
+          );
+
+          const ledgerBefore = await feesService.getStudentLedger(student.id, MAIN_BRANCH_ID);
+          // Total AC = ₹36k hostel + ₹18k mess = ₹54k; Total Other = ₹2k + ₹6k laundry = ₹8k
+          assert.strictEqual(ledgerBefore.headBreakdown.hostelPending, 3600000);
+          assert.strictEqual(ledgerBefore.headBreakdown.messPending, 1800000);
+          assert.strictEqual(ledgerBefore.headBreakdown.otherPending, 800000);
+          // Installment 1 (50%) due today <= month-end, Installment 2 due +45 days (next month) -> till-present-month = 50%
+          assert.strictEqual(ledgerBefore.remainingHostelMessTillPresentMonth, 2700000);
+          assert.strictEqual(ledgerBefore.remainingOtherFeeTillPresentMonth, 400000);
+
+          // Collect payment on 023 (Tuition), 025 (Hostel), 017 (Amenities) with explicit UTR
+          const receiptRes = await feesService.collectUnifiedPayment(
+            MAIN_BRANCH_ID,
+            {
+              studentId: student.id,
+              receiptDate: new Date().toISOString().slice(0, 10),
+              paymentMode: PaymentMethod.ONLINE,
+              splits: [
+                { feeHead: 'TUITION', amount: 1000000, bankAccountId: acc023.id, utrNumber: dupUtr },
+                { feeHead: 'HOSTEL', amount: 1000000, bankAccountId: acc025.id },
+                { feeHead: 'OTHER', amount: 200000, bankAccountId: acc017.id },
+              ],
+            },
+            actor,
+          );
+          assert.strictEqual(receiptRes.receipt.remainingHostelMessTillPresentMonth, 1700000);
+          assert.strictEqual(receiptRes.receipt.remainingOtherFeeTillPresentMonth, 200000);
+
+          // Verify duplicate UTR is REJECTED GLOBALLY (409) in another branch, Maintenance, Inventory & Bank Adjustments
+          await assert.rejects(
+            () =>
+              feesService.collectUnifiedPayment(
+                NORTH_BRANCH_ID,
+                {
+                  studentId: student2.id,
+                  receiptDate: new Date().toISOString().slice(0, 10),
+                  paymentMode: PaymentMethod.ONLINE,
+                  splits: [
+                    {
+                      feeHead: 'TUITION',
+                      amount: 500000,
+                      bankAccountId: acc023.id,
+                      utrNumber: `  ${dupUtr.toLowerCase()}  `,
+                    },
+                  ],
+                },
+                actor,
+              ),
+            (err: any) =>
+              err instanceof ConflictException &&
+              err.message === 'Duplicate UTR number: this UTR has already been recorded in the system.',
+          );
+
+          await assert.rejects(
+            () =>
+              maintenanceService.create(
+                {
+                  title: 'AC Repair Dup UTR',
+                  category: ExpenseCategory.HVAC_AC,
+                  amount: 100000,
+                  paymentStatus: ExpensePaymentStatus.PAID,
+                  paidAmount: 100000,
+                  paymentMode: PaymentMethod.ONLINE,
+                  paymentReference: dupUtr.toLowerCase(),
+                },
+                actor,
+              ),
+            (err: any) => err instanceof ConflictException,
+          );
+
+          await assert.rejects(
+            () =>
+              inventoryService.addInventoryItem(
+                MAIN_BRANCH_ID,
+                {
+                  name: `Cleaning Liquid ${suffix}`,
+                  category: InventoryCategory.CLEANING_ITEMS,
+                  sku: `CLN-${suffix}`,
+                  price: 5000,
+                  minStockThreshold: 2,
+                  initialStock: 5,
+                  unitPurchaseCost: 4000,
+                  paymentMode: PaymentMethod.ONLINE,
+                  utrNumber: dupUtr,
+                },
+                actor.id,
+              ),
+            (err: any) => err instanceof ConflictException,
+          );
+
+          await assert.rejects(
+            () =>
+              bankService.adjustBalanceManually(
+                acc023.id,
+                {
+                  newBalance: Number(initBal023) + 1000000 + 500,
+                  referenceNo: dupUtr,
+                  remarks: 'Duplicate UTR check',
+                },
+                actor,
+                MAIN_BRANCH_ID,
+              ),
+            (err: any) => err instanceof ConflictException,
+          );
+
+          // Collect CASH fee payment and confirm auto-sync to CashTransaction
+          const cashPayRes = await feesService.collectUnifiedPayment(
+            MAIN_BRANCH_ID,
+            {
+              studentId: student.id,
+              receiptDate: new Date().toISOString().slice(0, 10),
+              paymentMode: PaymentMethod.CASH,
+              splits: [{ feeHead: 'TUITION', amount: 500000 }],
+            },
+            actor,
+          );
+
+          const syncedCash = await prismaService.cashTransaction.findFirst({
+            where: {
+              branchId: MAIN_BRANCH_ID,
+              referenceType: 'FEE_PAYMENT',
+              referenceId: cashPayRes.transaction.id,
+            },
+          });
+          assert.ok(syncedCash, 'CASH fee collection must auto-sync to cash_transactions');
+          assert.strictEqual(syncedCash!.direction, 'INFLOW');
+          assert.strictEqual(syncedCash!.amount, 500000);
+          cashTxIds.push(syncedCash!.id);
+
+          // North structure will be cleaned up reliably in finally block
+        },
+      );
+    } finally {
+      await runTestCleanup(async (tx) => {
+        if (cashTxIds.length > 0) {
+          await tx.cashTransaction.deleteMany({ where: { id: { in: cashTxIds } } });
+        }
+        for (const sid of [studentId, student2Id].filter(Boolean) as string[]) {
+          await tx.auditLog.deleteMany({ where: { studentId: sid } });
+          await tx.feePaymentSplit.deleteMany({ where: { transaction: { studentId: sid } } });
+          const pts = await tx.paymentTransaction.findMany({ where: { studentId: sid }, select: { id: true } });
+          if (pts.length > 0) {
+            await tx.bankAccountTransaction.deleteMany({
+              where: { sourceType: 'FEE_PAYMENT', sourceId: { in: pts.map((p: any) => p.id) } },
+            });
+          }
+          await tx.receipt.deleteMany({ where: { transaction: { studentId: sid } } });
+          await tx.paymentTransaction.deleteMany({ where: { studentId: sid } });
+          await tx.feeInstallment.deleteMany({ where: { studentId: sid } });
+          await tx.student.deleteMany({ where: { id: sid } });
+        }
+        if (structureId) {
+          await tx.feeStructure.deleteMany({ where: { id: structureId } });
+        }
+        if (northStructureId) {
+          await tx.feeStructure.deleteMany({ where: { id: northStructureId } });
+        }
+        await tx.bankAccount.update({ where: { id: acc025.id }, data: { currentBalance: initBal025 } });
+        await tx.bankAccount.update({ where: { id: acc023.id }, data: { currentBalance: initBal023 } });
+        await tx.bankAccount.update({ where: { id: acc017.id }, data: { currentBalance: initBal017 } });
+      });
+    }
+  });
+
+  it('ADV-41: Cash Ledger auto-syncs Expenses & Inventory CLEANING_ITEMS/OTHER purchases, supports audited edits & enforces nkc_app RLS', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const adminUser = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'adv41-actor' },
+      async () =>
+        prismaService.user.findFirst({
+          where: { branchId: MAIN_BRANCH_ID, role: { name: 'BRANCH_ADMIN' } },
+          select: { id: true, branchId: true, email: true, name: true },
+        }),
+    );
+    assert.ok(adminUser?.id);
+    const actor = { ...adminUser, sub: adminUser!.id, role: 'BRANCH_ADMIN' } as any;
+
+    const utrValidation = new UtrValidationService(prismaService);
+    const cashLedgerService = new CashLedgerService(prismaService, { emit: () => true } as any);
+    const maintenanceService = new MaintenanceService(
+      prismaService,
+      { emit: () => true } as any,
+      undefined,
+      utrValidation,
+      cashLedgerService,
+    );
+    const inventoryService = new InventoryService(prismaService, utrValidation, cashLedgerService);
+
+    let createdExpenseId: string | undefined;
+    let createdItemId: string | undefined;
+    let manualCashId: string | undefined;
+    let extraCashIds: string[] = [];
+
+    try {
+      await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'adv41-main' },
+        async () => {
+          const exp = await maintenanceService.create(
+            {
+              title: `ADV41 Cash Cleaning ${suffix}`,
+              category: ExpenseCategory.OTHER,
+              customCategory: 'Pest Control',
+              customLabel: 'Deep Sanitisation',
+              amount: 250000, // ₹2,500
+              paymentStatus: ExpensePaymentStatus.PAID,
+              paymentMode: PaymentMethod.CASH,
+              vendorName: 'CleanCare Co',
+            },
+            actor,
+          );
+          createdExpenseId = exp.id;
+          assert.strictEqual((exp as any).customCategory, 'Pest Control');
+
+          const item = await inventoryService.addInventoryItem(
+            MAIN_BRANCH_ID,
+            {
+              name: `Floor Disinfectant ${suffix}`,
+              category: InventoryCategory.CLEANING_ITEMS,
+              customLabel: 'Sanitary Supply',
+              sku: `CLN-${suffix}`,
+              price: 15000,
+              minStockThreshold: 2,
+              initialStock: 10,
+              unitPurchaseCost: 10000,
+              totalPurchaseAmount: 100000, // ₹1,000
+              paymentMode: PaymentMethod.CASH,
+              supplierName: 'Hygiene Mart',
+            },
+            actor.id,
+          );
+          createdItemId = item.id;
+          assert.strictEqual(item.category, InventoryCategory.CLEANING_ITEMS);
+
+          // Record manual inflow + deposit & edit one with mandatory reason
+          const manualIn = await cashLedgerService.create(
+            MAIN_BRANCH_ID,
+            {
+              direction: 'INFLOW',
+              category: 'OTHER',
+              customCategory: 'Canteen Rent',
+              amount: 1000000, // ₹10,000
+              description: `ADV41 Counter Cash ${suffix}`,
+              partyName: 'Canteen Vendor',
+            },
+            actor,
+          );
+          manualCashId = manualIn.id;
+
+          const depositTx = await cashLedgerService.create(
+            MAIN_BRANCH_ID,
+            {
+              direction: 'OUTFLOW',
+              entryType: 'DEPOSIT',
+              category: 'CASH_DEPOSIT',
+              amount: 400000, // ₹4,000
+              description: `ADV41 Bank Deposit ${suffix}`,
+            },
+            actor,
+          );
+          extraCashIds.push(depositTx.id);
+
+          const edited = await cashLedgerService.update(
+            manualIn.id,
+            MAIN_BRANCH_ID,
+            {
+              amount: 1200000, // ₹12,000 (+₹2k)
+              lastEditReason: 'Corrected denomination bundle count',
+            },
+            actor,
+          );
+          assert.strictEqual(edited.amount, 1200000);
+          assert.strictEqual(edited.lastEditReason, 'Corrected denomination bundle count');
+
+          const editAudit = await prismaService.auditLog.findFirst({
+            where: { branchId: MAIN_BRANCH_ID, entity: 'CashTransaction', entityId: manualIn.id, action: 'UPDATE' },
+          });
+          assert.ok(editAudit && JSON.stringify(editAudit.newData).includes('Corrected denomination bundle count'));
+
+          const ledgerView = await cashLedgerService.findAll(MAIN_BRANCH_ID, {
+            search: `ADV41`,
+            page: 1,
+            limit: 50,
+          });
+          // Received: 12,00,000 (wait: exp & item descriptions don't have ADV41 on item unless name matched; exp has ADV41, item doesn't -> let's query without search or search all)
+          assert.ok(ledgerView.summary.totalCashReceived >= 1200000);
+          assert.ok(ledgerView.summary.totalCashDeposited >= 400000);
+
+          const allMain = await cashLedgerService.findAll(MAIN_BRANCH_ID, { page: 1, limit: 100 });
+          const syncedExp = allMain.items.find(
+            (i: any) => i.referenceType === 'MAINTENANCE_EXPENSE' && i.referenceId === exp.id,
+          );
+          const syncedInv = allMain.items.find(
+            (i: any) => i.referenceType === 'INVENTORY_PURCHASE' && i.description.includes(item.name),
+          );
+          assert.ok(syncedExp && syncedExp.amount === 250000);
+          assert.ok(syncedInv && syncedInv.amount === 100000);
+        },
+      );
+
+      // Verify strict nkc_app cross-tenant RLS on cash_transactions
+      await tenantAls.run(
+        { branchId: NORTH_BRANCH_ID, bypassRls: false, requestId: 'adv41-cross' },
+        async () => {
+          const crossRows = await prismaService.cashTransaction.findMany({
+            where: { id: manualCashId! },
+          });
+          assert.strictEqual(crossRows.length, 0, 'NORTH branch must NOT see MAIN branch cash transactions');
+        },
+      );
+    } finally {
+      await runTestCleanup(async (tx) => {
+        if (createdItemId) {
+          const purchases = await tx.inventoryPurchase.findMany({ where: { itemId: createdItemId }, select: { id: true } });
+          if (purchases.length > 0) {
+            await tx.cashTransaction.deleteMany({
+              where: { referenceType: 'INVENTORY_PURCHASE', referenceId: { in: purchases.map((p: any) => p.id) } },
+            });
+          }
+          await tx.inventoryPurchase.deleteMany({ where: { itemId: createdItemId } });
+          await tx.stockTransaction.deleteMany({ where: { itemId: createdItemId } });
+          await tx.inventoryItem.deleteMany({ where: { id: createdItemId } });
+        }
+        if (createdExpenseId) {
+          await tx.cashTransaction.deleteMany({
+            where: { referenceType: 'MAINTENANCE_EXPENSE', referenceId: createdExpenseId },
+          });
+          await tx.maintenanceExpense.deleteMany({ where: { id: createdExpenseId } });
+        }
+        if (manualCashId) {
+          await tx.auditLog.deleteMany({ where: { entity: 'CashTransaction', entityId: manualCashId } });
+          await tx.cashTransaction.deleteMany({ where: { id: manualCashId } });
+        }
+        for (const eid of extraCashIds) {
+          await tx.auditLog.deleteMany({ where: { entity: 'CashTransaction', entityId: eid } });
+          await tx.cashTransaction.deleteMany({ where: { id: eid } });
+        }
+      });
+    }
+  });
+
+  it('ADV-42: Branch JUNIOR/SENIOR, Lead fatherName/address/comments + conversion prefill, and 10-digit Student Reg/Roll generators under nkc_app', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const adminUser = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'adv42-actor' },
+      async () =>
+        prismaService.user.findFirst({
+          where: { role: { name: 'SUPER_ADMIN' } },
+          select: { id: true, branchId: true, email: true, name: true },
+        }),
+    );
+    assert.ok(adminUser?.id);
+    const actor = { ...adminUser, role: 'SUPER_ADMIN' } as any;
+
+    const branchesService = new BranchesService(prismaService);
+    const admissionsService = new AdmissionsService(
+      prismaService,
+      { incr: async () => 1, set: async () => 'OK' } as any,
+      { emit: () => true } as any,
+    );
+    const studentsService = new StudentsService(
+      prismaService,
+      {} as any,
+      { get: () => 'nkc-ims-vault' } as any,
+      { incr: async () => 1, set: async () => 'OK', del: async () => 1 } as any,
+      { emit: () => true } as any,
+    );
+
+    let juniorBranchId: string | undefined;
+    let leadId: string | undefined;
+    let convertedStudentId: string | undefined;
+    let directStudentId: string | undefined;
+    let testSessionId: string | undefined;
+    let testBatch11Id: string | undefined;
+
+    try {
+      const jrBranch = await branchesService.create({
+        name: `NKC Junior Campus ${suffix}`,
+        code: `JR-${suffix}`,
+        academicLevel: 'JUNIOR',
+        address: 'Sector 4, Junior Academic Wing',
+        contactPhone: '+919988776655',
+        hostelFee: 0,
+        messFee: 0,
+        isActive: true,
+      });
+      juniorBranchId = jrBranch.id;
+      assert.strictEqual((jrBranch as any).academicLevel, 'JUNIOR');
+
+      await tenantAls.run(
+        { branchId: juniorBranchId, bypassRls: false, requestId: 'adv42-flow' },
+        async () => {
+          const sess = await prismaService.academicSession.findFirst({
+            where: { branchId: juniorBranchId!, isActive: true },
+          });
+          testSessionId = sess!.id;
+
+          const batch11 = await prismaService.batch.create({
+            data: {
+              branchId: juniorBranchId!,
+              sessionId: sess!.id,
+              name: '11th NEET',
+              startDate: sess!.startDate,
+              endDate: sess!.endDate,
+              capacity: 60,
+            },
+          });
+          testBatch11Id = batch11.id;
+
+          // Create Lead with fatherName, address, comments (#11)
+          const lead = await admissionsService.createLead(juniorBranchId!, {
+            name: `Aarav Mishra`,
+            fatherName: `Sanjay Mishra ${suffix}`,
+            phone: '9876500112',
+            address: `Kankarbagh Colony ${suffix}`,
+            comments: `Scholarship inquiry for NEET batch ${suffix}`,
+            sessionId: sess!.id,
+            batchId: batch11.id,
+          });
+          leadId = lead.id;
+          assert.strictEqual((lead as any).fatherName, `Sanjay Mishra ${suffix}`);
+
+          // Search by fatherName / address / comments
+          const searchHits = await admissionsService.getLeads(juniorBranchId!, {
+            search: `Kankarbagh Colony ${suffix}`,
+          });
+          assert.ok(searchHits.some((l: any) => l.id === lead.id));
+
+          // Preview next identifiers (#15)
+          const preview = await studentsService.getNextIdentifiers(juniorBranchId!, {
+            batchId: batch11.id,
+            sessionId: sess!.id,
+            admissionDate: '2027-02-10',
+          });
+          assert.strictEqual(preview.enrollmentNumber.length, 10);
+          assert.strictEqual(preview.rollNumber.length, 10);
+          assert.ok(preview.enrollmentNumber.startsWith('270211'));
+          assert.ok(preview.rollNumber.startsWith('2627111')); // session seeded 2026-27 -> 2627, cc=11, o=1
+
+          // Advance lead cleanly through LeadStateMachine before conversion
+          await admissionsService.updateLeadStatus(lead.id, 'CONTACTED', actor, juniorBranchId!);
+          await admissionsService.updateLeadStatus(lead.id, 'COUNSELED', actor, juniorBranchId!);
+          await admissionsService.updateLeadStatus(lead.id, 'ADMISSION_PENDING', actor, juniorBranchId!);
+
+          // Convert Lead -> inherits fatherName guardian + address + generates 10-digit reg & roll
+          const conv = await admissionsService.convertLeadToStudent(
+            lead.id,
+            {
+              dob: '2010-03-14',
+              gender: 'MALE',
+              parentPhone: '9876500112',
+            },
+            actor,
+            undefined,
+            juniorBranchId!,
+          );
+          convertedStudentId = conv.student.id;
+          assert.strictEqual(conv.student.address, `Kankarbagh Colony ${suffix}`);
+          assert.strictEqual(conv.student.enrollmentNumber.length, 10);
+          assert.strictEqual((conv.student as any).rollNumber.length, 10);
+
+          const directCreated = await studentsService.createStudent(
+            {
+              firstName: 'Second',
+              lastName: 'Student',
+              dob: new Date('2010-08-20'),
+              gender: 'FEMALE',
+              branchId: juniorBranchId!,
+              batchId: batch11.id,
+              sessionId: sess!.id,
+              admissionDate: new Date('2027-02-15'),
+              isHosteler: false,
+              discountPercent: 0,
+              paymentType: 'LUMP_SUM',
+              guardians: [
+                {
+                  name: 'Guardian Two',
+                  relationship: 'Mother',
+                  phone: '9876500222',
+                  isPrimary: true,
+                },
+              ],
+            },
+            juniorBranchId!,
+            actor,
+          );
+          directStudentId = directCreated.id;
+          assert.strictEqual((directCreated as any).academicLevel, 'JUNIOR');
+          assert.ok(directCreated.enrollmentNumber.startsWith('270211'));
+          assert.ok((directCreated as any).rollNumber.startsWith('2627111'));
+          assert.strictEqual(directCreated.enrollmentNumber.length, 10);
+          assert.strictEqual((directCreated as any).rollNumber.length, 10);
+        },
+      );
+    } finally {
+      await runTestCleanup(async (tx) => {
+        for (const sid of [convertedStudentId, directStudentId].filter(Boolean) as string[]) {
+          await tx.auditLog.deleteMany({ where: { studentId: sid } });
+          await tx.enrollment.deleteMany({ where: { studentId: sid } });
+          await tx.guardian.deleteMany({ where: { studentId: sid } });
+          await tx.student.deleteMany({ where: { id: sid } });
+        }
+        if (leadId) {
+          await tx.lead.deleteMany({ where: { id: leadId } });
+        }
+        if (testBatch11Id) {
+          await tx.batch.deleteMany({ where: { id: testBatch11Id } });
+        }
+        if (juniorBranchId) {
+          await tx.batch.deleteMany({ where: { branchId: juniorBranchId } });
+          await tx.academicSession.deleteMany({ where: { branchId: juniorBranchId } });
+          await tx.branch.deleteMany({ where: { id: juniorBranchId } });
+        } else if (testSessionId) {
+          await tx.academicSession.deleteMany({ where: { id: testSessionId } });
+        }
+      });
+    }
+  });
+
+  it('ADV-43: ACCOUNTANT RBAC grants access to /admission, /hr, /staff, /cash-ledger while blocking lead deletion & privilege escalation under nkc_app', async () => {
+    const caslFactory = new CaslAbilityFactory(prismaService);
+    const accountantAbility = await caslFactory.createForUser({
+      sub: 'accountant-id',
+      email: 'accountant@nkc.edu.in',
+      role: 'ACCOUNTANT',
+      branchId: MAIN_BRANCH_ID,
+    });
+
+    assert.ok(accountantAbility.can(Action.Read, 'Lead'));
+    assert.ok(accountantAbility.can(Action.Create, 'Lead'));
+    assert.ok(accountantAbility.can(Action.Update, 'Lead'));
+    assert.ok(accountantAbility.can(Action.Read, 'Employee'));
+    assert.ok(accountantAbility.can(Action.Create, 'Employee'));
+    assert.ok(accountantAbility.can(Action.Update, 'Employee'));
+    assert.ok(accountantAbility.can(Action.Read, 'TeacherProfile'));
+    assert.ok(accountantAbility.can(Action.Create, 'TeacherProfile'));
+    assert.ok(accountantAbility.can(Action.Read, 'PayrollRecord'));
+    assert.ok(accountantAbility.can(Action.Read, 'User'));
+    assert.ok(accountantAbility.can(Action.Create, 'User'));
+    assert.ok(accountantAbility.can(Action.Update, 'User'));
+    assert.ok(accountantAbility.can(Action.Read, 'Role'));
+    assert.ok(accountantAbility.can(Action.Read, 'CashTransaction'));
+    assert.ok(accountantAbility.can(Action.Create, 'CashTransaction'));
+    assert.ok(accountantAbility.can(Action.Update, 'CashTransaction'));
+
+    // Admissions permanent retention blocks delete even if role has privileges
+    const admissionsService = new AdmissionsService(
+      prismaService,
+      { incr: async () => 1, set: async () => 'OK' } as any,
+      { emit: () => true } as any,
+    );
+    assert.throws(() => admissionsService.blockLeadDeletion(), /permanently retained/i);
+
+    // ACCOUNTANT cannot assign SUPER_ADMIN role in /users
+    const roles = await prismaService.role.findMany({
+      where: { name: { in: ['SUPER_ADMIN', 'RECEPTIONIST'] } },
+      select: { id: true, name: true },
+    });
+    const superAdminRole = roles.find((r) => r.name === 'SUPER_ADMIN');
+    const recRole = roles.find((r) => r.name === 'RECEPTIONIST');
+    assert.ok(superAdminRole && recRole);
+
+    const dispatched: any[] = [];
+    const usersService = new UsersService(prismaService, {
+      sendStaffCredentialsEmail: async (p: any) => {
+        dispatched.push(p);
+        return { id: 'em-1', simulated: true, loginUrl: 'http://localhost:3000/login' };
+      },
+    } as any);
+
+    const pw = generateStaffPassword({ mode: 'RANDOM' });
+    await assert.rejects(
+      () =>
+        usersService.create(
+          {
+            name: 'Escalated',
+            phone: '9876543210',
+            email: `esc-${Date.now()}@nkc.edu.in`,
+            password: pw,
+            roleId: superAdminRole!.id,
+            branchId: MAIN_BRANCH_ID,
+          },
+          {
+            sub: 'accountant-id',
+            email: 'acc@nkc.edu.in',
+            role: 'ACCOUNTANT',
+            branchId: MAIN_BRANCH_ID,
+          },
+        ),
+      ForbiddenException,
+    );
+
+    // ACCOUNTANT CAN create a regular staff member in own branch and dispatches credential email
+    let createdStaffId: string | undefined;
+    const realActor = await tenantAls.run(
+      { branchId: MAIN_BRANCH_ID, bypassRls: true, requestId: 'adv43-actor' },
+      async () =>
+        prismaService.user.findFirst({
+          where: { branchId: MAIN_BRANCH_ID },
+          select: { id: true, email: true, name: true },
+        }),
+    );
+    const accountantActor = {
+      sub: realActor!.id,
+      email: 'acc@nkc.edu.in',
+      name: 'Accountant Actor',
+      role: 'ACCOUNTANT',
+      branchId: MAIN_BRANCH_ID,
+    };
+    try {
+      const email = `acc.created.${Date.now()}@nkc.edu.in`;
+      const created = await tenantAls.run(
+        { branchId: MAIN_BRANCH_ID, bypassRls: false, requestId: 'adv43-create' },
+        async () =>
+          usersService.create(
+            {
+              name: 'Front Desk From Accountant',
+              phone: '9876543212',
+              email,
+              password: pw,
+              roleId: recRole!.id,
+              branchId: MAIN_BRANCH_ID,
+            },
+            accountantActor,
+          ),
+      );
+      createdStaffId = created.id;
+      assert.strictEqual(created.credentialEmail.sent, true);
+      assert.strictEqual(dispatched.length, 1);
+    } finally {
+      if (createdStaffId) {
+        await runTestCleanup(async (tx) => {
+          await tx.auditLog.deleteMany({ where: { entity: 'User', entityId: createdStaffId } });
+          await tx.user.deleteMany({ where: { id: createdStaffId } });
+        });
+      }
     }
   });
 });

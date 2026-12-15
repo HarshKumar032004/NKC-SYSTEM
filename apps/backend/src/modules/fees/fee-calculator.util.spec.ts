@@ -6,6 +6,7 @@ import {
   calculateAdmissionFeeItem,
   calculateFeePlan,
   computeInstallmentHeadBalances,
+  computeTillPresentMonthDues,
   resolveEffectiveInstallmentStatus,
 } from './fee-calculator.util';
 import { FeesService } from './fees.service';
@@ -277,5 +278,97 @@ describe('Sprint 3 Fee Calculator & FeesService Partial Payment Policy', () => {
     assert.strictEqual(headSummary.messPending, 200000);    // ₹2,000 left
     assert.strictEqual(headSummary.otherPending, 100000);   // ₹1,000 left
     assert.strictEqual(headSummary.totalPending, 1200000);  // ₹12,000 total
+  });
+
+  it('applies Hostel AC vs Non-AC and Laundry fees accurately for hostelers and zero for day scholars', () => {
+    const baseStruct = {
+      tuitionAmount: 5000000, // ₹50,000
+      hostelAcFee: 4500000,   // ₹45,000
+      hostelNonAcFee: 3000000,// ₹30,000
+      messAmount: 2000000,    // ₹20,000
+      laundryFee: 600000,     // ₹6,000 (Amenities)
+      otherAmount: 200000,    // ₹2,000 (Amenities)
+      discountPercent: 10,    // 10% off Tuition ONLY -> -₹5,000
+      installmentsCount: 1,
+      firstDueDate: new Date('2026-07-01T00:00:00.000Z'),
+    };
+
+    const acWithLaundry = calculateFeePlan({
+      ...baseStruct,
+      isHosteler: true,
+      hostelRoomType: 'AC',
+      hasLaundry: true,
+    });
+    assert.strictEqual(acWithLaundry.netTuitionTotal, 4500000);
+    assert.strictEqual(acWithLaundry.hostelTotal, 4500000);
+    assert.strictEqual(acWithLaundry.messTotal, 2000000);
+    assert.strictEqual(acWithLaundry.otherTotal, 800000); // ₹2k + ₹6k laundry, untouched by discount
+    assert.strictEqual(acWithLaundry.installments[0].otherComponent, 800000);
+
+    const nonAcNoLaundry = calculateFeePlan({
+      ...baseStruct,
+      isHosteler: true,
+      hostelRoomType: 'NON_AC',
+      hasLaundry: false,
+    });
+    assert.strictEqual(nonAcNoLaundry.hostelTotal, 3000000);
+    assert.strictEqual(nonAcNoLaundry.otherTotal, 200000);
+
+    const dayScholar = calculateFeePlan({
+      ...baseStruct,
+      isHosteler: false,
+      hostelRoomType: 'AC',
+      hasLaundry: true,
+    });
+    assert.strictEqual(dayScholar.hostelTotal, 0);
+    assert.strictEqual(dayScholar.messTotal, 0);
+    assert.strictEqual(dayScholar.otherTotal, 200000);
+  });
+
+  it('computes till-present-month Hostel+Mess and Other/Amenities remaining dues accurately', () => {
+    const now = new Date('2026-12-15T10:00:00.000Z');
+    const installments = [
+      {
+        id: 'i-dec',
+        dueDate: new Date('2026-12-20T00:00:00.000Z'),
+        chargeType: FeeChargeType.COMBINED_INSTALLMENT,
+        status: InstallmentStatus.PARTIALLY_PAID,
+        amountDue: 2500000,
+        amountPaid: 1000000,
+        tuitionComponent: 1000000,
+        hostelComponent: 800000,
+        messComponent: 400000,
+        otherComponent: 300000,
+        discountAmount: 0,
+        paymentSplits: [
+          { feeHead: 'TUITION', amount: 800000 },
+          { feeHead: 'HOSTEL', amount: 200000 },
+        ],
+      },
+      {
+        id: 'i-jan',
+        dueDate: new Date('2027-01-15T00:00:00.000Z'), // Future month -> excluded
+        chargeType: FeeChargeType.COMBINED_INSTALLMENT,
+        status: InstallmentStatus.PENDING,
+        amountDue: 1500000,
+        amountPaid: 0,
+        tuitionComponent: 500000,
+        hostelComponent: 500000,
+        messComponent: 300000,
+        otherComponent: 200000,
+        discountAmount: 0,
+        paymentSplits: [],
+      },
+    ];
+
+    const headSummary = computeInstallmentHeadBalances(installments);
+    const till = computeTillPresentMonthDues(installments, headSummary, now);
+
+    assert.strictEqual(till.monthEndCutoffDate, '2026-12-31');
+    assert.strictEqual(till.remainingHostelTillPresentMonth, 600000);
+    assert.strictEqual(till.remainingMessTillPresentMonth, 400000);
+    assert.strictEqual(till.remainingHostelMessTillPresentMonth, 1000000);
+    assert.strictEqual(till.remainingOtherFeeTillPresentMonth, 300000);
+    assert.strictEqual(till.remainingTuitionTillPresentMonth, 200000);
   });
 });

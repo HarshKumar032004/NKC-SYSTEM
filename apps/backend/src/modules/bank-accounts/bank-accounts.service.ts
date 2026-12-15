@@ -14,6 +14,7 @@ import {
   BankTransactionSourceType,
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { UtrValidationService } from '../../common/finance/utr-validation.service';
 import type { JwtPayload } from '../../auth/interfaces/jwt-payload.interface';
 import type {
   BankAccountTransactionsQueryDto,
@@ -42,21 +43,21 @@ export interface RecordBankMovementInput {
 const DEFAULT_REFERENCE_ACCOUNTS_SEED = [
   {
     accountNumber: '327102000000025',
-    accountLabel: 'Tuition Fee Account (025)',
-    bankName: 'Navodaya Reference Bank',
-    defaultFeeCategory: BankAccountCategory.TUITION,
-  },
-  {
-    accountNumber: '327102000000023',
-    accountLabel: 'Hostel & Mess Account (023)',
+    accountLabel: 'Hostel & Mess Account (025)',
     bankName: 'Navodaya Reference Bank',
     defaultFeeCategory: BankAccountCategory.HOSTEL_MESS,
   },
   {
-    accountNumber: '327102000000017',
-    accountLabel: 'Other / Fine / Inventory Account (017)',
+    accountNumber: '327102000000023',
+    accountLabel: 'Tuition Fee Account (023)',
     bankName: 'Navodaya Reference Bank',
-    defaultFeeCategory: BankAccountCategory.OTHER,
+    defaultFeeCategory: BankAccountCategory.TUITION,
+  },
+  {
+    accountNumber: '327102000000017',
+    accountLabel: 'Amenities Account (017)',
+    bankName: 'Navodaya Reference Bank',
+    defaultFeeCategory: (BankAccountCategory as any).AMENITIES ?? BankAccountCategory.OTHER,
   },
 ] as const;
 
@@ -65,6 +66,7 @@ export class BankAccountsService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly eventEmitter?: EventEmitter2,
+    @Optional() private readonly utrValidation?: UtrValidationService,
   ) {}
 
   private serializeAccount(row: any) {
@@ -157,10 +159,11 @@ export class BankAccountsService {
     });
 
     const categoryRank: Record<string, number> = {
-      TUITION: 0,
-      HOSTEL_MESS: 1,
-      OTHER: 2,
-      GENERAL: 3,
+      HOSTEL_MESS: 0,
+      TUITION: 1,
+      AMENITIES: 2,
+      OTHER: 3,
+      GENERAL: 4,
     };
 
     return accounts
@@ -322,6 +325,13 @@ export class BankAccountsService {
     }
 
     const result = await this.prisma.$transaction(async (tx) => {
+      if (dto.referenceNo?.trim() && this.utrValidation) {
+        await this.utrValidation.assertNoDuplicateUtrs({
+          client: tx,
+          utrValues: [dto.referenceNo],
+        });
+      }
+
       const account = await this.lockAccountInTx(tx, id, branchId);
       const balanceBefore = BigInt(account.currentBalance);
       const balanceAfter = BigInt(dto.newBalance);

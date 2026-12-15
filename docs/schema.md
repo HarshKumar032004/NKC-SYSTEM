@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-13
+> Last verified against codebase: 2026-12-15
 > Update this file when: any Prisma migration runs, a column is added/changed/removed, or a new enum value is introduced.
 
 # NKC IMS — Database Schema Reference
@@ -27,7 +27,11 @@
 | `InstallmentStatus` | `PENDING` `PARTIALLY_PAID` `PAID` `OVERDUE` `WAIVED` |
 | `PaymentMethod` | `CASH` `UPI` `BANK_TRANSFER` `CHEQUE` `CARD` `ONLINE` `SWAP_MACHINE` `OTHER` |
 | `PaymentStatus` | `SUCCESS` `FAILED` `PENDING` |
-| `BankAccountCategory` | `TUITION` `HOSTEL_MESS` `OTHER` `GENERAL` |
+| `BankAccountCategory` | `TUITION` `HOSTEL_MESS` `AMENITIES` `OTHER` `GENERAL` |
+| `BranchAcademicLevel` | `JUNIOR` `SENIOR` |
+| `HostelRoomType` | `AC` `NON_AC` |
+| `CashTransactionDirection` | `INFLOW` `OUTFLOW` |
+| `CashTransactionCategory` | `FEE_COLLECTION` `HOSTEL_MESS` `FINE` `INVENTORY_PURCHASE` `EXPENSE` `CASH_DEPOSIT` `OTHER` |
 | `BankTransactionDirection` | `CREDIT` `DEBIT` `MANUAL_ADJUSTMENT` |
 | `BankTransactionSourceType` | `FEE_PAYMENT` `MAINTENANCE_EXPENSE` `INVENTORY_PURCHASE` `PAYROLL` `MANUAL_BALANCE_UPDATE` |
 | `FeeSplitHead` | `TUITION` `HOSTEL` `MESS` `OTHER` |
@@ -38,7 +42,7 @@
 | `NotificationChannel` | `IN_APP` `WHATSAPP` `SMS` `EMAIL` |
 | `NotificationStatus` | `QUEUED` `SENT` `DELIVERED` `FAILED` |
 | `PayrollStatus` | `PENDING` `PROCESSED` `PAID` |
-| `InventoryCategory` | `BOOK` `STUDY_MATERIAL` `UNIFORM` `LAB_KIT` `STATIONERY` `ID_ACCESSORIES` `MERCH` `EQUIPMENT` `CONSUMABLE` `FURNITURE` `OTHER` |
+| `InventoryCategory` | `BOOK` `STUDY_MATERIAL` `UNIFORM` `LAB_KIT` `STATIONERY` `ID_ACCESSORIES` `MERCH` `EQUIPMENT` `CONSUMABLE` `FURNITURE` `CLEANING_ITEMS` `OTHER` |
 | `FeeChargeType` | `TUITION_INSTALLMENT` `HOSTEL_MESS` `COMBINED_INSTALLMENT` `INVENTORY_ITEM` `FINE` `OTHER` |
 | `InventoryIssueType` | `STUDENT_ISSUE` `INTERNAL_USE` `RESTOCK` `ADJUSTMENT` |
 | `StockTransactionType` | `IN` `OUT` |
@@ -73,6 +77,7 @@
 | `id` | UUID PK | |
 | `name` | VarChar(150) | |
 | `receipt_display_name` | VarChar(150)? | Optional print label for Money Receipts (e.g. `Senior Branch`) |
+| `academic_level` | BranchAcademicLevel | Default `SENIOR` (`JUNIOR` \| `SENIOR`) |
 | `code` | VarChar(20) | UNIQUE |
 | `address` | Text | |
 | `contact_phone` | VarChar(20) | |
@@ -143,7 +148,8 @@
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | |
-| `enrollment_number` | VarChar(30) | UNIQUE — format: `NKC-<prefix>-<year>-<seq4>` |
+| `enrollment_number` | VarChar(30) | UNIQUE — format: `YYMMCC0001` (10 digits, or legacy `NKC-...`) |
+| `roll_number` | VarChar(30)? | UNIQUE — format: `YYYYCCOS001` (10 digits) |
 | `first_name`, `last_name` | VarChar(100) | |
 | `dob` | Date | |
 | `gender` | Gender enum | |
@@ -164,7 +170,10 @@
 | `aadhar_number` | VarChar(20)? | UNIQUE |
 | `admission_date` | Date | Default now() |
 | `previous_school` | VarChar(255)? | |
+| `academic_level` | BranchAcademicLevel? | Optional student-level Junior/Senior designation |
 | `is_hosteler` | Boolean | Default false |
+| `hostel_room_type` | HostelRoomType? | `AC` \| `NON_AC` (when hosteler) |
+| `has_laundry` | Boolean | Default false (adds `laundry_fee` to Amenities head) |
 | `discount_percent` | Decimal(5,2) | Default 0 (mirrored to `tuition_discount_percent`) |
 | `tuition_discount_percent` | Decimal(5,2) | Default 0 — applied strictly to Tuition Fee ONLY |
 | `tuition_discount_amount` | Int | **Paise** (computed tuition rebate total) |
@@ -172,7 +181,7 @@
 | `admitted_by_id` | UUID? FK → `users` | Staff/counselor who admitted the student (`SET NULL`) |
 | `created_at`, `updated_at` | Timestamptz | |
 | `deleted_at` | Timestamptz? | **Soft delete** — always filter `deletedAt: null` |
-- **Indexes:** `(branch_id, created_at)`, `(branch_id, status)`, `(branch_id, deleted_at, created_at)`, `(branch_id, status, admission_date)`, `(branch_id, session_id)`, `(branch_id, course_id)`, `(branch_id, admitted_by_id)`
+- **Indexes:** `(branch_id, created_at)`, `(branch_id, status)`, `(branch_id, deleted_at, created_at)`, `(branch_id, status, admission_date)`, `(branch_id, session_id)`, `(branch_id, course_id)`, `(branch_id, admitted_by_id)`, `(branch_id, roll_number)`
 
 ### `documents`
 | Column | Type | Notes |
@@ -316,7 +325,10 @@
 | `name` | VarChar | |
 | `tuition_amount` | Int | **Paise/cents** |
 | `hostel_amount` | Int | **Paise/cents** — included only if student `isHosteler` |
+| `hostel_ac_fee` | Int | **Paise** — AC hostel fee when `hostelRoomType = 'AC'` |
+| `hostel_non_ac_fee` | Int | **Paise** — Non-AC hostel fee when `hostelRoomType = 'NON_AC'` |
 | `mess_amount` | Int | **Paise/cents** — included only if student `isHosteler` |
+| `laundry_fee` | Int | **Paise** — added to Amenities (`OTHER` component) when `hasLaundry = true` |
 | `other_amount` | Int | **Paise/cents** |
 | `admission_tuition_amount` | Int | **Paise** — upfront admission-time tuition fee |
 | `admission_hostel_amount` | Int | **Paise** — upfront admission-time hostel fee (hostelers only) |
@@ -380,6 +392,7 @@
 | `batch_name_snapshot`, `session_name_snapshot` | VarChar? | Snapshot Batch & Session |
 | `payment_mode_label`, `utr_cheque_numbers` | VarChar? | Printed mode & combined UTR/Cheque ref(s) |
 | `remaining_tuition_fee`, `remaining_hostel_fee`, `remaining_mess_fee`, `remaining_other_fee` | Int | **Paise** post-receipt balances printed on NKC Money Receipt |
+| `remaining_hostel_mess_till_present_month`, `remaining_other_fee_till_present_month` | Int | **Paise** post-receipt unpaid Hostel+Mess & Other/Amenities dues due `<= end of current month` |
 | `collected_by_id`, `collected_by_name`, `remarks` | UUID? / VarChar? / Text? | Collector signatory & audit note |
 | `created_at` | Timestamptz | |
 
@@ -400,7 +413,7 @@
 | `branch_id` | UUID? FK → `branches` | Nullable (`NULL` = institute-wide shared reference accounts `...025`, `...023`, `...017`) |
 | `account_number` | VarChar(60) | UNIQUE |
 | `account_label`, `bank_name` | VarChar(150) | Display label & bank name |
-| `default_fee_category` | BankAccountCategory | `TUITION` (`025`), `HOSTEL_MESS` (`023`), `OTHER` (`017`), `GENERAL` |
+| `default_fee_category` | BankAccountCategory | `HOSTEL_MESS` (`025`), `TUITION` (`023`), `AMENITIES` (`017`), `OTHER`, `GENERAL` |
 | `current_balance` | BigInt | **Exact integer paise** (serialized as JSON `number`) |
 | `is_active`, `updated_by_id` | Boolean / UUID? | |
 | `created_at`, `updated_at` | Timestamptz | |
@@ -423,6 +436,21 @@
 | `fee_head` | FeeSplitHead | `TUITION` \| `HOSTEL` \| `MESS` \| `OTHER` |
 | `amount` | Int | **Paise** applied FIFO to matching head dues |
 | `bank_account_id`, `utr_number`, `installment_id` | UUID? / VarChar? / UUID? | Linked bank credit & settled installment |
+
+### `cash_transactions` (`@@map("cash_transactions")`, RLS enabled)
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `branch_id` | UUID FK → `branches` | Direct PostgreSQL FORCE RLS + `nkc_app` grants |
+| `transaction_date` | Timestamptz | Default now() |
+| `direction`, `entry_type` | CashTransactionDirection / VarChar(20) | `INFLOW`/`OUTFLOW` & `RECEIVED`/`DEPOSIT`/`PAID` |
+| `category`, `custom_category` | CashTransactionCategory / VarChar? | `FEE_COLLECTION`, `HOSTEL_MESS`, `FINE`, `INVENTORY_PURCHASE`, `EXPENSE`, `CASH_DEPOSIT`, `OTHER` |
+| `amount` | Int | **Paise** |
+| `description`, `party_name` | Text / VarChar? | |
+| `reference_type`, `reference_id` | VarChar? | Auto-sync origin (`FEE_PAYMENT`, `MAINTENANCE_EXPENSE`, `INVENTORY_PURCHASE`, `PAYROLL`, `MANUAL`) |
+| `created_by_id`, `updated_by_id`, `last_edit_reason` | UUID / UUID? / Text? | Mandatory edit reason + permanent `AuditLog` diff on edits |
+| `created_at`, `updated_at` | Timestamptz | |
+- **Indexes:** `(branch_id, transaction_date DESC)`, `(branch_id, direction, category)`, `(branch_id, reference_type, reference_id)`
 
 ### `rooms`
 | Column | Type | Notes |
@@ -536,8 +564,11 @@
 | `session_id` | UUID FK → `academic_sessions`? | Nullable on legacy rows; required on new leads (`SET NULL`) |
 | `batch_id` | UUID FK → `batches`? | Optional target batch (`SET NULL`) for Session + Batch admissions funnel |
 | `name` | VarChar | |
+| `father_name` | VarChar(150)? | Guardian/Father name (prefilled on conversion) |
 | `phone` | VarChar | |
 | `email` | VarChar? | |
+| `address` | Text? | Prefilled on student conversion |
+| `comments` | Text? | Counseling / lead remarks |
 | `source` | VarChar(50)? | e.g. `WALK_IN`, `REFERRAL`, `ONLINE` |
 | `status` | LeadStatus | Default `NEW` |
 | `created_at`, `updated_at` | Timestamptz | |
@@ -623,6 +654,7 @@
 | `bonus`, `deductions` | Int | **Paise** — manually adjusted |
 | `status` | PayrollStatus | Default `PENDING` |
 | `payment_date` | Timestamptz? | Set when status → `PAID` |
+| `payment_mode`, `payment_reference` | PaymentMethod? / VarChar(150)? | Settlement mode (`CASH` syncs Cash Ledger) & UTR ref |
 | `bank_account_id` | UUID? FK → `bank_accounts` | Selected payout reference bank account |
 | `bank_deducted_amount` | Int | **Paise** already debited from bank account |
 - **Unique:** `(teacher_id, month, year)`, `(employee_id, month, year)`
@@ -634,6 +666,7 @@
 | `branch_id` | UUID FK | |
 | `name` | VarChar | |
 | `category` | InventoryCategory | |
+| `custom_category`, `custom_label` | VarChar? | Free-text label when `OTHER` or custom tag is entered |
 | `sku` | VarChar | |
 | `price` | Int | **Paise** (student issue price) |
 | `unit_purchase_cost` | Int | **Paise** (latest purchase cost/unit, default `0`) |
@@ -664,6 +697,7 @@
 | `quantity` | Int | Units purchased |
 | `unit_cost` | Int | **Paise** |
 | `total_amount` | Int | **Paise** (drives Total Purchased & Inventory Expense KPIs) |
+| `payment_mode`, `payment_reference` | PaymentMethod? / VarChar(150)? | Settlement mode (`CASH` auto-syncs Cash Ledger) & global UTR ref |
 | `remarks` | Text? | |
 | `recorded_by_id` | UUID? FK → `users` | `SET NULL` |
 | `created_at` | Timestamptz | |
@@ -748,6 +782,7 @@
 | `room_id` | UUID FK → `rooms`? | Optional impacted facility room (`SET NULL`) |
 | `title` | VarChar | |
 | `category` | ExpenseCategory | 18 expense & facility categories |
+| `custom_category`, `custom_label` | VarChar? | Custom label when `OTHER` is chosen |
 | `priority` | MaintenancePriority | Default `MEDIUM` |
 | `work_status` | MaintenanceWorkStatus | Default `COMPLETED` |
 | `payment_status` | ExpensePaymentStatus | `UNPAID` / `PARTIAL` / `PAID` |
@@ -870,6 +905,7 @@ Each view has a **UNIQUE index** required for `REFRESH MATERIALIZED VIEW CONCURR
 | `prisma/migrations/20261210170000_sprint_c_inventory_purchases_admission_kits_overrides/` | Added `AdmissionKitCategory` & `InventorySettlementStatus` enums, `students.admitted_by_id`, `inventory_items` supplier/invoice/cost fields, `inventory_purchases` & hierarchical `admission_kit_items` tables (with FORCE RLS, `tenant_isolation` policies, and `nkc_app` grants), and extended `inventory_issuances` for kit linking, size/color variants, repeat tracking, issuer/admitted-by provenance, and `SUPER_ADMIN` price overrides |
 | `prisma/migrations/20261210190000_sprint_d_exam_done_status/` | Added `ExamStatus.DONE` for past-date scheduled exam auto-transition and `AuditAction.EXAM_MARKS_CSV_UPLOADED` for bulk CSV exam marks commit audit entries |
 | `prisma/migrations/20261213201500_add_whatsapp_templates_and_logs/` | Added `WhatsappCategory`, `WhatsappTemplateStatus`, `WhatsappDeliveryStatus`, `WhatsappProviderMode`, `AuditAction.WHATSAPP_DISPATCH`, `whatsapp_templates` & `whatsapp_logs` tables (FORCE RLS + `tenant_isolation` + `nkc_app` grants), `SECURITY DEFINER` function `update_whatsapp_log_status_by_meta_id(...)`, and seeded `'whatsapp'` role permissions |
+| `prisma/migrations/20261215120000_sprint_d1_cash_ledger_utr_hostel_identifiers_rbac/` | Added `BranchAcademicLevel` (`JUNIOR`/`SENIOR`), `HostelRoomType` (`AC`/`NON_AC`), `Student.roll_number` / `has_laundry` / `hostel_room_type` / `academic_level`, `FeeStructure` `hostel_ac_fee` / `hostel_non_ac_fee` / `laundry_fee`, `Receipt` till-present-month dues columns, `Lead.{father_name,address,comments}`, `InventoryCategory.CLEANING_ITEMS` + `custom_category`/`custom_label`, `cash_transactions` (FORCE RLS + `nkc_app` grants), remapped reference bank accounts (`00025` Hostel & Mess, `00023` Tuition, `00017` Amenities), and granted `ACCOUNTANT` RBAC permissions for `/admission`, `/hr`, `/staff`, `/cash-ledger` |
 | `prisma/migrations/materialized_views.sql` | **Manual SQL** — not a Prisma migration; must be run separately |
 
 ---

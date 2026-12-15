@@ -28,6 +28,7 @@ export const FEE_SPLIT_HEAD_LABELS: Record<FeeSplitHead, string> = {
 export const BANK_ACCOUNT_CATEGORIES = [
   'TUITION',
   'HOSTEL_MESS',
+  'AMENITIES',
   'OTHER',
   'GENERAL',
 ] as const;
@@ -36,8 +37,9 @@ export type BankAccountCategory = (typeof BANK_ACCOUNT_CATEGORIES)[number];
 
 export const BANK_ACCOUNT_CATEGORY_LABELS: Record<BankAccountCategory, string> = {
   TUITION: 'Tuition Fee',
-  HOSTEL_MESS: 'Hostel & Mess Fee',
-  OTHER: 'Other / Fine / Inventory',
+  HOSTEL_MESS: 'Hostel & Mess',
+  AMENITIES: 'Amenities & Other Fees',
+  OTHER: 'Amenities / Other Fees',
   GENERAL: 'General / Multi-Purpose',
 };
 
@@ -60,8 +62,9 @@ export const BANK_TX_SOURCE_TYPES = [
 export type BankTransactionSourceType = (typeof BANK_TX_SOURCE_TYPES)[number];
 
 export const DEFAULT_REFERENCE_BANK_ACCOUNTS = {
-  TUITION: '327102000000025',
-  HOSTEL_MESS: '327102000000023',
+  HOSTEL_MESS: '327102000000025',
+  TUITION: '327102000000023',
+  AMENITIES: '327102000000017',
   OTHER: '327102000000017',
 } as const;
 
@@ -135,6 +138,8 @@ export interface UnifiedCollectFeeResponse {
     remainingHostelFee: number;
     remainingMessFee: number;
     remainingOtherFee: number;
+    remainingHostelMessTillPresentMonth?: number;
+    remainingOtherFeeTillPresentMonth?: number;
     collectedByName: string | null;
     documentUrl: string | null;
     splits: FeePaymentSplitItem[];
@@ -144,5 +149,16 @@ export interface UnifiedCollectFeeResponse {
     hostelPending: number;
     messPending: number;
     otherPending: number;
+    remainingHostelMessTillPresentMonth?: number;
+    remainingOtherFeeTillPresentMonth?: number;
   };
+}
+
+export interface TillPresentMonthDuesSummary {
+  remainingTuitionTillPresentMonth: number;
+  remainingHostelTillPresentMonth: number;
+  remainingMessTillPresentMonth: number;
+  remainingHostelMessTillPresentMonth: number;
+  remainingOtherFeeTillPresentMonth: number;
+  monthEndCutoffDate: string;
 }

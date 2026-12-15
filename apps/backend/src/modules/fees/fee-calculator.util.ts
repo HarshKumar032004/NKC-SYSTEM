@@ -3,7 +3,12 @@ import { FeeChargeType, InstallmentStatus } from '@prisma/client';
 export interface FeePlanInput {
   tuitionAmount: number;
   hostelAmount?: number;
+  hostelAcFee?: number;
+  hostelNonAcFee?: number;
+  hostelRoomType?: 'AC' | 'NON_AC' | null;
   messAmount?: number;
+  laundryFee?: number;
+  hasLaundry?: boolean;
   otherAmount?: number;
   isHosteler: boolean;
   discountPercent?: number;
@@ -11,6 +16,49 @@ export interface FeePlanInput {
   firstDueDate?: Date;
   intervalDays?: number;
   structureName?: string;
+}
+
+export interface TillPresentMonthDuesResult {
+  remainingTuitionTillPresentMonth: number;
+  remainingHostelTillPresentMonth: number;
+  remainingMessTillPresentMonth: number;
+  remainingHostelMessTillPresentMonth: number;
+  remainingOtherFeeTillPresentMonth: number;
+  monthEndCutoffDate: string;
+}
+
+export function resolveEffectiveHostelAndLaundryFees(params: {
+  isHosteler: boolean;
+  hostelRoomType?: 'AC' | 'NON_AC' | null;
+  hasLaundry?: boolean;
+  hostelAmount?: number;
+  hostelAcFee?: number;
+  hostelNonAcFee?: number;
+  laundryFee?: number;
+}): { resolvedHostelAmount: number; resolvedLaundryAmount: number } {
+  if (!params.isHosteler) {
+    return { resolvedHostelAmount: 0, resolvedLaundryAmount: 0 };
+  }
+
+  const acFee = Math.max(0, Math.round(params.hostelAcFee || 0));
+  const nonAcFee = Math.max(0, Math.round(params.hostelNonAcFee || 0));
+  const fallbackHostel = Math.max(0, Math.round(params.hostelAmount || 0));
+
+  let resolvedHostelAmount = fallbackHostel;
+  if (params.hostelRoomType === 'AC' && acFee > 0) {
+    resolvedHostelAmount = acFee;
+  } else if (params.hostelRoomType === 'NON_AC' && nonAcFee > 0) {
+    resolvedHostelAmount = nonAcFee;
+  } else if (fallbackHostel === 0 && nonAcFee > 0 && params.hostelRoomType !== 'AC') {
+    resolvedHostelAmount = nonAcFee;
+  }
+
+  const resolvedLaundryAmount =
+    params.hasLaundry && (params.laundryFee ?? 0) > 0
+      ? Math.max(0, Math.round(params.laundryFee || 0))
+      : 0;
+
+  return { resolvedHostelAmount, resolvedLaundryAmount };
 }
 
 export interface CalculatedInstallmentItem {
@@ -115,9 +163,18 @@ function addUtcDays(date: Date, days: number): Date {
  */
 export function calculateFeePlan(input: FeePlanInput): CalculatedFeePlan {
   const tuitionTotal = Math.max(0, Math.round(input.tuitionAmount || 0));
-  const hostelTotal = input.isHosteler ? Math.max(0, Math.round(input.hostelAmount || 0)) : 0;
+  const { resolvedHostelAmount, resolvedLaundryAmount } = resolveEffectiveHostelAndLaundryFees({
+    isHosteler: Boolean(input.isHosteler),
+    hostelRoomType: input.hostelRoomType ?? null,
+    hasLaundry: Boolean(input.hasLaundry),
+    hostelAmount: input.hostelAmount,
+    hostelAcFee: input.hostelAcFee,
+    hostelNonAcFee: input.hostelNonAcFee,
+    laundryFee: input.laundryFee,
+  });
+  const hostelTotal = resolvedHostelAmount;
   const messTotal = input.isHosteler ? Math.max(0, Math.round(input.messAmount || 0)) : 0;
-  const otherTotal = Math.max(0, Math.round(input.otherAmount || 0));
+  const otherTotal = Math.max(0, Math.round(input.otherAmount || 0)) + resolvedLaundryAmount;
 
   const grossTotal = tuitionTotal + hostelTotal + messTotal + otherTotal;
   const rawDiscount = Number(input.discountPercent ?? 0);
@@ -498,4 +555,73 @@ export function resolveEffectiveInstallmentStatus(
     return InstallmentStatus.OVERDUE;
   }
   return amountPaid > 0 ? InstallmentStatus.PARTIALLY_PAID : InstallmentStatus.PENDING;
+}
+
+export function getCurrentMonthEndBoundary(now: Date = new Date()): {
+  nextMonthStartUtc: number;
+  monthEndCutoffDate: string;
+} {
+  const istNow = new Date(now.getTime() + 330 * 60 * 1000);
+  const year = istNow.getUTCFullYear();
+  const monthIdx = istNow.getUTCMonth();
+  const nextMonthStartUtc = Date.UTC(year, monthIdx + 1, 1);
+  const cutoff = new Date(nextMonthStartUtc - 86_400_000);
+  return {
+    nextMonthStartUtc,
+    monthEndCutoffDate: cutoff.toISOString().slice(0, 10),
+  };
+}
+
+/**
+ * Sums unpaid/partial remaining dues across installments whose dueDate falls
+ * on or before the end of the current calendar month (in IST).
+ */
+export function computeTillPresentMonthDues(
+  installments: Array<{
+    id: string;
+    dueDate: Date | string;
+    status: InstallmentStatus | string;
+    amountDue: number;
+    amountPaid: number;
+  }>,
+  headSummary: StudentHeadSummary,
+  now: Date = new Date(),
+): TillPresentMonthDuesResult {
+  const { nextMonthStartUtc, monthEndCutoffDate } = getCurrentMonthEndBoundary(now);
+
+  let remainingTuitionTillPresentMonth = 0;
+  let remainingHostelTillPresentMonth = 0;
+  let remainingMessTillPresentMonth = 0;
+  let remainingOtherFeeTillPresentMonth = 0;
+
+  for (const inst of installments) {
+    if (inst.status === 'WAIVED' || inst.status === InstallmentStatus.WAIVED) {
+      continue;
+    }
+    const due = typeof inst.dueDate === 'string' ? new Date(inst.dueDate) : inst.dueDate;
+    if (!due || Number.isNaN(due.getTime())) continue;
+
+    const dueUtcMidnight = Date.UTC(due.getUTCFullYear(), due.getUTCMonth(), due.getUTCDate());
+    if (dueUtcMidnight >= nextMonthStartUtc) {
+      continue;
+    }
+
+    const rem = headSummary.perInstallment[inst.id];
+    if (rem) {
+      remainingTuitionTillPresentMonth += rem.tuitionRemaining;
+      remainingHostelTillPresentMonth += rem.hostelRemaining;
+      remainingMessTillPresentMonth += rem.messRemaining;
+      remainingOtherFeeTillPresentMonth += rem.otherRemaining;
+    }
+  }
+
+  return {
+    remainingTuitionTillPresentMonth,
+    remainingHostelTillPresentMonth,
+    remainingMessTillPresentMonth,
+    remainingHostelMessTillPresentMonth:
+      remainingHostelTillPresentMonth + remainingMessTillPresentMonth,
+    remainingOtherFeeTillPresentMonth,
+    monthEndCutoffDate,
+  };
 }

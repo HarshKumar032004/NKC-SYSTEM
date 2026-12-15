@@ -15,6 +15,7 @@ import {
   AuditAction,
   BankTransactionSourceType,
   PayrollStatus,
+  PaymentMethod,
   DayOfWeek,
   Prisma,
   EmployeeCategory,
@@ -32,6 +33,8 @@ import { AuditService } from '../audit/audit.service';
 import { EmailService } from '../email/email.service';
 import { STORAGE_CLIENT } from '../storage/storage.module';
 import { BankAccountsService } from '../bank-accounts/bank-accounts.service';
+import { UtrValidationService } from '../../common/finance/utr-validation.service';
+import { CashLedgerService } from '../cash-ledger/cash-ledger.service';
 import {
   allocateEmployeeCode,
   signR2KeyUrl,
@@ -52,6 +55,8 @@ export class HrService {
     @Optional() private readonly bankAccountsService?: BankAccountsService,
     @Optional() private readonly emailService?: EmailService,
     @Optional() private readonly auditService?: AuditService,
+    @Optional() private readonly utrValidation?: UtrValidationService,
+    @Optional() private readonly cashLedgerService?: CashLedgerService,
   ) {
     this.bucketName = this.configService?.get<string>('R2_BUCKET_NAME') || 'nkc-ims-vault';
   }
@@ -845,13 +850,33 @@ export class HrService {
       Boolean(actorUserId) &&
       netPayable > 0;
 
+    const resolvedPayrollRef = (data.utrNumber || data.paymentReference)?.trim() || null;
+
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (
+        data.paymentMode !== PaymentMethod.CASH &&
+        resolvedPayrollRef &&
+        this.utrValidation
+      ) {
+        await this.utrValidation.assertNoDuplicateUtrs({
+          client: tx,
+          utrValues: [resolvedPayrollRef],
+          exclude: { payrollRecordId: id },
+        });
+      }
+
       const updateData: Prisma.PayrollRecordUpdateInput = {};
       if (data.bonus !== undefined) {
         updateData.bonus = data.bonus;
       }
       if (data.deductions !== undefined) {
         updateData.deductions = data.deductions;
+      }
+      if (data.paymentMode !== undefined) {
+        (updateData as any).paymentMode = data.paymentMode;
+      }
+      if (resolvedPayrollRef !== null) {
+        (updateData as any).paymentReference = resolvedPayrollRef;
       }
       if (data.status !== undefined) {
         updateData.status = data.status;
@@ -881,7 +906,29 @@ export class HrService {
           amount: netPayable,
           sourceType: BankTransactionSourceType.PAYROLL,
           sourceId: payroll.id,
+          referenceNo: resolvedPayrollRef,
           remarks: `Payroll payout (${String(payroll.month).padStart(2, '0')}/${payroll.year})`,
+          recordedById: actorUserId,
+        });
+      }
+
+      if (
+        data.status === PayrollStatus.PAID &&
+        data.paymentMode === PaymentMethod.CASH &&
+        actorUserId &&
+        netPayable > 0 &&
+        this.cashLedgerService
+      ) {
+        await this.cashLedgerService.recordAutoSyncInTx(tx, {
+          branchId,
+          direction: 'OUTFLOW',
+          entryType: 'PAID',
+          category: 'OTHER',
+          customCategory: 'Staff Payroll',
+          amount: netPayable,
+          description: `Payroll cash payout (${String(payroll.month).padStart(2, '0')}/${payroll.year})`,
+          referenceType: 'PAYROLL',
+          referenceId: payroll.id,
           recordedById: actorUserId,
         });
       }

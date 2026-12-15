@@ -42,6 +42,8 @@ const RESOURCES = [
   'grades',
   'fees',
   'payments',
+  'bank_accounts',
+  'cash_ledger',
   'rooms',
   'timetable',
   'notices',
@@ -127,6 +129,8 @@ const ROLE_PERMISSIONS: Record<string, PermissionKey[]> = {
     ...expandCrudManage('grades'),
     ...expandCrudManage('fees', true),
     ...expandCrudManage('payments'),
+    ...expandCrudManage('bank_accounts'),
+    ...expandCrudManage('cash_ledger'),
     ...expandCrudManage('rooms'),
     ...expandCrudManage('timetable'),
     ...expandCrudManage('notices'),
@@ -180,7 +184,25 @@ const ROLE_PERMISSIONS: Record<string, PermissionKey[]> = {
 
   ACCOUNTANT: [
     'branches:read',
+    'roles:read',
+    'users:create',
+    'users:read',
+    'users:update',
+    'leads:create',
+    'leads:read',
+    'leads:update',
+    'students:create',
     'students:read',
+    'students:update',
+    'guardians:create',
+    'guardians:read',
+    'guardians:update',
+    'documents:create',
+    'documents:read',
+    'documents:update',
+    'enrollments:create',
+    'enrollments:read',
+    'enrollments:update',
     'courses:read',
     'batches:read',
     'academic_sessions:read',
@@ -189,8 +211,14 @@ const ROLE_PERMISSIONS: Record<string, PermissionKey[]> = {
     'payments:create',
     'payments:read',
     'payments:update',
+    ...expandCrudManage('bank_accounts'),
+    ...expandCrudManage('cash_ledger'),
+    'teachers:create',
     'teachers:read',
+    'teachers:update',
+    'employees:create',
     'employees:read',
+    'employees:update',
     'payroll:create',
     'payroll:read',
     'payroll:update',
@@ -610,6 +638,51 @@ async function seedStudent(branchId: string, courseId: string, sessionId: string
   return student;
 }
 
+// ─── Seed Reference Bank Accounts ────────────────────────────────────────────
+async function seedBankAccounts() {
+  console.log('  → Seeding reference bank accounts...');
+  const referenceAccounts = [
+    {
+      accountNumber: '327102000000025',
+      accountLabel: 'Hostel & Mess Account (025)',
+      bankName: 'Navodaya Reference Bank',
+      defaultFeeCategory: 'HOSTEL_MESS' as const,
+    },
+    {
+      accountNumber: '327102000000023',
+      accountLabel: 'Tuition Fee Account (023)',
+      bankName: 'Navodaya Reference Bank',
+      defaultFeeCategory: 'TUITION' as const,
+    },
+    {
+      accountNumber: '327102000000017',
+      accountLabel: 'Amenities Account (017)',
+      bankName: 'Navodaya Reference Bank',
+      defaultFeeCategory: 'AMENITIES' as const,
+    },
+  ];
+
+  for (const acc of referenceAccounts) {
+    await (prisma as any).bankAccount.upsert({
+      where: { accountNumber: acc.accountNumber },
+      update: {
+        accountLabel: acc.accountLabel,
+        defaultFeeCategory: acc.defaultFeeCategory,
+      },
+      create: {
+        branchId: null,
+        accountNumber: acc.accountNumber,
+        accountLabel: acc.accountLabel,
+        bankName: acc.bankName,
+        defaultFeeCategory: acc.defaultFeeCategory,
+        currentBalance: BigInt(0),
+        isActive: true,
+      },
+    });
+    console.log(`     ✓ BankAccount: ${acc.accountLabel} (${acc.accountNumber} -> ${acc.defaultFeeCategory})`);
+  }
+}
+
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 async function main() {
@@ -621,6 +694,7 @@ async function main() {
   const branch = await seedBranch();
   const session = await seedAcademicSession(branch.id);
   await seedUsers(branch.id, roleIds);
+  await seedBankAccounts();
   const { courses } = await seedCourseAndBatch(branch.id, session.id);
   await seedRoom(branch.id);
   await seedStudent(branch.id, courses[0].id, session.id);

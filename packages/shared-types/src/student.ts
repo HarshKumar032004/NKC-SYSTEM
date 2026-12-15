@@ -12,6 +12,14 @@ export const STUDENT_CATEGORIES = [
 
 export type StudentCategory = (typeof STUDENT_CATEGORIES)[number];
 
+export const HOSTEL_ROOM_TYPES = ['AC', 'NON_AC'] as const;
+export type HostelRoomType = (typeof HOSTEL_ROOM_TYPES)[number];
+
+export const HOSTEL_ROOM_TYPE_LABELS: Record<HostelRoomType, string> = {
+  AC: 'AC Room',
+  NON_AC: 'Non-AC Room',
+};
+
 export const CreateStudentSchema = z.object({
   firstName: z.string().min(2, 'First name is too short').max(100),
   lastName: z.string().min(1, 'Last name is required').max(100),
@@ -34,7 +42,10 @@ export const CreateStudentSchema = z.object({
   aadharNumber: z.string().min(12).max(20).or(z.literal('')).optional(),
   admissionDate: z.coerce.date().optional(),
   previousSchool: z.string().max(255).or(z.literal('')).optional(),
+  academicLevel: z.enum(['JUNIOR', 'SENIOR']).optional().nullable(),
   isHosteler: z.boolean().default(false),
+  hostelRoomType: z.enum(HOSTEL_ROOM_TYPES).optional().nullable(),
+  hasLaundry: z.boolean().optional(),
   discountPercent: z.coerce.number().min(0).max(100).default(0),
   paymentType: z.enum(['LUMP_SUM', 'INSTALLMENT']).default('LUMP_SUM'),
   feeStructureIds: z.array(z.string().uuid()).optional(),
@@ -93,3 +104,17 @@ export const UpdateStudentStatusSchema = z.object({
   remarks: z.string().max(500).optional(),
 });
 export type UpdateStudentStatusDto = z.infer<typeof UpdateStudentStatusSchema>;
+
+export interface StudentIdentifiersPreview {
+  enrollmentNumber: string;
+  rollNumber: string;
+  breakdown: {
+    yy: string;
+    mm: string;
+    cc: string;
+    yyyy: string;
+    o: string;
+    registrationSerial: number;
+    rollSerial: number;
+  };
+}

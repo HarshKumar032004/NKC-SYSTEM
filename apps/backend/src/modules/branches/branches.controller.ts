@@ -41,6 +41,7 @@ const StrictCreateBranchSchema = CreateBranchSchema.extend({
   zipCode: trimmedNullableString(),
   managerName: trimmedNullableString(),
   receiptDisplayName: trimmedNullableString(),
+  academicLevel: z.enum(['JUNIOR', 'SENIOR']).optional().default('SENIOR'),
 });
 
 const StrictUpdateBranchSchema = StrictCreateBranchSchema.partial();

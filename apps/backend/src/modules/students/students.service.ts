@@ -32,6 +32,10 @@ import {
 import { buildAuditFieldChanges } from '../audit/audit.sanitizer';
 import * as crypto from 'crypto';
 import {
+  generateNextStudentIdentifiersInTx,
+  previewNextStudentIdentifiers,
+} from './student-identifiers.util';
+import {
   ALLOWED_UPLOAD_MIMES,
   BackendCreateStudentDto,
   BackendStudentFilterQueryDto,
@@ -157,7 +161,11 @@ export class StudentsService {
             { key: 'city', label: 'City' },
             { key: 'state', label: 'State' },
             { key: 'pincode', label: 'Pincode' },
+            { key: 'academicLevel', label: 'Academic Level' },
             { key: 'isHosteler', label: 'Hosteler' },
+            { key: 'hostelRoomType', label: 'Hostel Room Type' },
+            { key: 'hasLaundry', label: 'Laundry Service' },
+            { key: 'rollNumber', label: 'Roll Number' },
             { key: 'paymentType', label: 'Payment Type' },
             { key: 'discountPercent', label: 'Discount %' },
             { key: 'sessionId', label: 'Academic Session' },
@@ -207,24 +215,40 @@ export class StudentsService {
     });
   }
 
-  async createStudent(dto: BackendCreateStudentDto, activeBranchId: string, user: User, auditContext?: { ip?: string; userAgent?: string }) {
-    // 1. Resolve enrollment sequence, batch, course, session, and branch validity concurrently
-    const seqKey = `seq:student:${activeBranchId}`;
-    const resolveSequence = async () => {
-      let seq = await this.redis.incr(seqKey);
-      if (seq === 1) {
-        const dbCount = await this.prisma.student.count({ where: { branchId: activeBranchId } });
-        await this.redis.set(seqKey, dbCount + 1);
-        seq = dbCount + 1;
-      }
-      return seq;
-    };
+  async getNextIdentifiers(
+    branchId: string,
+    query: { batchId?: string; sessionId?: string; admissionDate?: string },
+  ) {
+    const [batch, session] = await Promise.all([
+      query.batchId
+        ? this.prisma.batch.findFirst({
+            where: { id: query.batchId, branchId },
+            select: { id: true, name: true, sessionId: true },
+          })
+        : Promise.resolve(null),
+      query.sessionId
+        ? this.prisma.academicSession.findFirst({
+            where: { id: query.sessionId, branchId },
+            select: { id: true, name: true, startDate: true, endDate: true },
+          })
+        : this.prisma.academicSession.findFirst({
+            where: { branchId, isCurrent: true },
+            select: { id: true, name: true, startDate: true, endDate: true },
+          }),
+    ]);
 
-    const [seqNumber, batch, course, academicSession, branch] = await Promise.all([
-      resolveSequence(),
+    return previewNextStudentIdentifiers(this.prisma, {
+      admissionDate: query.admissionDate ?? new Date(),
+      batchName: batch?.name ?? null,
+      session,
+    });
+  }
+
+  async createStudent(dto: BackendCreateStudentDto, activeBranchId: string, user: User, auditContext?: { ip?: string; userAgent?: string }) {
+    const [batch, course, academicSession, branch] = await Promise.all([
       this.prisma.batch.findFirst({
         where: { id: dto.batchId, branchId: activeBranchId },
-        select: { id: true, sessionId: true },
+        select: { id: true, name: true, sessionId: true },
       }),
       dto.courseId
         ? this.prisma.course.findFirst({
@@ -234,11 +258,11 @@ export class StudentsService {
         : Promise.resolve({ id: 'skip' }),
       this.prisma.academicSession.findFirst({
         where: { id: dto.sessionId, branchId: activeBranchId },
-        select: { id: true },
+        select: { id: true, name: true, startDate: true, endDate: true },
       }),
       this.prisma.branch.findUnique({
         where: { id: activeBranchId },
-        select: { id: true },
+        select: { id: true, academicLevel: true },
       }),
     ]);
 
@@ -247,14 +271,28 @@ export class StudentsService {
     if (!academicSession) throw new NotFoundException('Selected academic session does not exist in this branch');
     if (!branch) throw new BadRequestException('Branch not found');
 
-    const enrollmentNumber = `NKC-${activeBranchId.substring(0, 4)}-${new Date().getFullYear()}-${seqNumber.toString().padStart(4, '0')}`;
-
-
+    const resolvedIsHosteler = Boolean(dto.isHosteler);
+    const resolvedHostelRoomType = resolvedIsHosteler ? (dto.hostelRoomType ?? null) : null;
+    const resolvedHasLaundry = resolvedIsHosteler ? Boolean(dto.hasLaundry) : false;
+    const resolvedAcademicLevel =
+      dto.academicLevel ?? ((branch as any).academicLevel as any) ?? 'SENIOR';
 
     const createdStudent = await this.prisma.$transaction(async (tx) => {
+      const identifiers =
+        dto.enrollmentNumber && dto.rollNumber
+          ? null
+          : await generateNextStudentIdentifiersInTx(tx, {
+              admissionDate: dto.admissionDate ?? new Date(),
+              batchName: (batch as any).name ?? null,
+              session: academicSession as any,
+            });
+      const enrollmentNumber = dto.enrollmentNumber?.trim() || identifiers!.enrollmentNumber;
+      const rollNumber = dto.rollNumber?.trim() || identifiers!.rollNumber;
+
       const student = await tx.student.create({
         data: {
           enrollmentNumber,
+          rollNumber,
           firstName: dto.firstName,
           lastName: dto.lastName,
           dob: dto.dob,
@@ -265,6 +303,7 @@ export class StudentsService {
           branchId: activeBranchId, // Enforced tenant isolation
           courseId: dto.courseId ?? null,
           sessionId: dto.sessionId,
+          academicLevel: resolvedAcademicLevel,
           photoUrl: dto.photoUrl || null,
           address: dto.address || null,
           city: dto.city || null,
@@ -277,7 +316,9 @@ export class StudentsService {
           aadharNumber: dto.aadharNumber || null,
           admissionDate: dto.admissionDate,
           previousSchool: dto.previousSchool || null,
-          isHosteler: dto.isHosteler,
+          isHosteler: resolvedIsHosteler,
+          hostelRoomType: resolvedHostelRoomType,
+          hasLaundry: resolvedHasLaundry,
           discountPercent: dto.discountPercent,
           tuitionDiscountPercent: dto.discountPercent ?? 0,
           paymentType: dto.paymentType,
@@ -322,12 +363,22 @@ export class StudentsService {
         for (const struct of structures) {
           const tuitionAmt = (struct as any).tuitionAmount ?? 0;
           const hostelAmt = (struct as any).hostelAmount ?? 0;
+          const hostelAcFee = (struct as any).hostelAcFee ?? 0;
+          const hostelNonAcFee = (struct as any).hostelNonAcFee ?? 0;
           const messAmt = (struct as any).messAmount ?? 0;
+          const laundryFee = (struct as any).laundryFee ?? 0;
           const otherAmt = (struct as any).otherAmount ?? 0;
           const defaultInst = (struct as any).defaultInstallments ?? 1;
           const intervalDays = (struct as any).installmentIntervalDays ?? 30;
           const hasUnifiedPlan =
-            hostelAmt > 0 || messAmt > 0 || otherAmt > 0 || defaultInst > 1 || (dto.installmentsCount ?? 0) > 1;
+            hostelAmt > 0 ||
+            hostelAcFee > 0 ||
+            hostelNonAcFee > 0 ||
+            messAmt > 0 ||
+            laundryFee > 0 ||
+            otherAmt > 0 ||
+            defaultInst > 1 ||
+            (dto.installmentsCount ?? 0) > 1;
 
           const admissionItem = calculateAdmissionFeeItem({
             admissionTuitionAmount: (struct as any).admissionTuitionAmount ?? 0,
@@ -364,7 +415,7 @@ export class StudentsService {
             });
           }
 
-          if (hostelAmt > 0 || messAmt > 0) {
+          if (hostelAmt > 0 || hostelAcFee > 0 || hostelNonAcFee > 0 || messAmt > 0) {
             structureIncludesBoarding = true;
           }
 
@@ -378,9 +429,14 @@ export class StudentsService {
             const plan = calculateFeePlan({
               tuitionAmount: tuitionAmt > 0 ? tuitionAmt : struct.totalAmount,
               hostelAmount: hostelAmt,
+              hostelAcFee,
+              hostelNonAcFee,
+              hostelRoomType: resolvedHostelRoomType,
               messAmount: messAmt,
+              laundryFee,
+              hasLaundry: resolvedHasLaundry,
               otherAmount: otherAmt,
-              isHosteler: Boolean(dto.isHosteler),
+              isHosteler: resolvedIsHosteler,
               discountPercent: dto.discountPercent ?? 0,
               installmentsCount: resolvedCount,
               firstDueDate,
@@ -579,6 +635,7 @@ export class StudentsService {
         { firstName: { contains: query.search, mode: 'insensitive' } },
         { lastName: { contains: query.search, mode: 'insensitive' } },
         { enrollmentNumber: { contains: query.search, mode: 'insensitive' } },
+        { rollNumber: { contains: query.search, mode: 'insensitive' } },
         { phone: { contains: query.search, mode: 'insensitive' } },
         { city: { contains: query.search, mode: 'insensitive' } },
       ];
@@ -621,6 +678,8 @@ export class StudentsService {
           lastName: true,
           email: true,
           enrollmentNumber: true,
+          rollNumber: true,
+          academicLevel: true,
           phone: true,
           gender: true,
           bloodGroup: true,
@@ -632,9 +691,12 @@ export class StudentsService {
           pincode: true,
           status: true,
           isHosteler: true,
+          hostelRoomType: true,
+          hasLaundry: true,
           courseId: true,
           sessionId: true,
           createdAt: true,
+          branch: { select: { id: true, name: true, academicLevel: true } },
           course: { select: { id: true, name: true, code: true } },
           session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
           guardians: {
@@ -749,6 +811,7 @@ export class StudentsService {
       this.prisma.student.findFirst({
         where: { id, branchId: activeBranchId, deletedAt: null },
         include: {
+          branch: { select: { id: true, name: true, academicLevel: true } },
           course: { select: { id: true, name: true, code: true } },
           session: { select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true } },
           guardians: {
@@ -1360,6 +1423,11 @@ export class StudentsService {
             }),
           ),
         ]);
+      }
+
+      if (dataToUpdate.isHosteler === false) {
+        dataToUpdate.hostelRoomType = null;
+        dataToUpdate.hasLaundry = false;
       }
 
       if (dataToUpdate.isHosteler === true && student.isHosteler === false) {

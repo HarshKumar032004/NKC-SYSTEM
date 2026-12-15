@@ -32,6 +32,8 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { EmptyToUndefined, TrimString } from '../../common/dto/trim.decorator';
 import { BankAccountsService } from '../bank-accounts/bank-accounts.service';
+import { UtrValidationService } from '../../common/finance/utr-validation.service';
+import { CashLedgerService } from '../cash-ledger/cash-ledger.service';
 
 export class CreateExpenseDto {
   @TrimString()
@@ -42,6 +44,20 @@ export class CreateExpenseDto {
 
   @IsEnum(ExpenseCategory)
   category!: ExpenseCategory;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @TrimString()
+  @IsString()
+  @MaxLength(100)
+  customCategory?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @TrimString()
+  @IsString()
+  @MaxLength(150)
+  customLabel?: string;
 
   @IsOptional()
   @IsEnum(MaintenancePriority)
@@ -144,6 +160,20 @@ export class UpdateExpenseDto {
   @IsOptional()
   @IsEnum(ExpenseCategory)
   category?: ExpenseCategory;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @TrimString()
+  @IsString()
+  @MaxLength(100)
+  customCategory?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @TrimString()
+  @IsString()
+  @MaxLength(150)
+  customLabel?: string;
 
   @IsOptional()
   @IsEnum(MaintenancePriority)
@@ -292,6 +322,8 @@ export class MaintenanceService {
     private readonly prisma: PrismaService,
     @Optional() private readonly eventEmitter?: EventEmitter2,
     @Optional() private readonly bankAccountsService?: BankAccountsService,
+    @Optional() private readonly utrValidation?: UtrValidationService,
+    @Optional() private readonly cashLedgerService?: CashLedgerService,
   ) {}
 
   private async runInTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
@@ -507,10 +539,27 @@ export class MaintenanceService {
     });
 
     const created = await this.runInTx(async (tx) => {
+      if (
+        paymentState.paymentMode !== PaymentMethod.CASH &&
+        dto.paymentReference?.trim() &&
+        this.utrValidation
+      ) {
+        await this.utrValidation.assertNoDuplicateUtrs({
+          client: tx,
+          utrValues: [dto.paymentReference],
+        });
+      }
+
       const expense = await tx.maintenanceExpense.create({
         data: {
           title: dto.title,
           category: dto.category,
+          ...(dto.customCategory !== undefined
+            ? { customCategory: dto.customCategory?.trim() || null }
+            : {}),
+          ...(dto.customLabel !== undefined
+            ? { customLabel: dto.customLabel?.trim() || null }
+            : {}),
           priority: dto.priority ?? MaintenancePriority.MEDIUM,
           workStatus,
           paymentStatus,
@@ -552,6 +601,27 @@ export class MaintenanceService {
           referenceNo: dto.paymentReference || dto.invoiceNumber || null,
           remarks: `Expense: ${dto.title}${dto.vendorName ? ` (${dto.vendorName})` : ''}`,
           recordedById: user.id,
+        });
+      }
+
+      if (
+        paymentState.paymentMode === PaymentMethod.CASH &&
+        paymentState.paidAmount > 0 &&
+        this.cashLedgerService
+      ) {
+        await this.cashLedgerService.recordAutoSyncInTx(tx, {
+          branchId: activeBranchId,
+          direction: 'OUTFLOW',
+          entryType: 'PAID',
+          category: 'EXPENSE',
+          customCategory: dto.customCategory ?? null,
+          amount: paymentState.paidAmount,
+          description: `Expense: ${dto.title}${dto.vendorName ? ` (${dto.vendorName})` : ''}`,
+          partyName: dto.vendorName || null,
+          referenceType: 'MAINTENANCE_EXPENSE',
+          referenceId: expense.id,
+          recordedById: user.id,
+          transactionDate: paymentState.paidDate ?? new Date(),
         });
       }
 
@@ -606,11 +676,29 @@ export class MaintenanceService {
         : 0;
 
     const updated = await this.runInTx(async (tx) => {
+      if (
+        nextPaymentMode !== PaymentMethod.CASH &&
+        dto.paymentReference?.trim() &&
+        this.utrValidation
+      ) {
+        await this.utrValidation.assertNoDuplicateUtrs({
+          client: tx,
+          utrValues: [dto.paymentReference],
+          exclude: { maintenanceExpenseId: existing.id },
+        });
+      }
+
       const expense = await tx.maintenanceExpense.update({
         where: { id: existing.id },
         data: {
           ...(dto.title !== undefined ? { title: dto.title } : {}),
           ...(dto.category !== undefined ? { category: dto.category } : {}),
+          ...(dto.customCategory !== undefined
+            ? { customCategory: dto.customCategory?.trim() || null }
+            : {}),
+          ...(dto.customLabel !== undefined
+            ? { customLabel: dto.customLabel?.trim() || null }
+            : {}),
           ...(dto.priority !== undefined ? { priority: dto.priority } : {}),
           workStatus: nextWorkStatus,
           paymentStatus: nextPaymentStatus,
@@ -657,6 +745,28 @@ export class MaintenanceService {
         });
       }
 
+      const prevCashPaid = existing.paymentMode === PaymentMethod.CASH ? existing.paidAmount : 0;
+      const cashDelta =
+        paymentState.paymentMode === PaymentMethod.CASH
+          ? Math.max(0, paymentState.paidAmount - prevCashPaid)
+          : 0;
+      if (cashDelta > 0 && this.cashLedgerService) {
+        await this.cashLedgerService.recordAutoSyncInTx(tx, {
+          branchId,
+          direction: 'OUTFLOW',
+          entryType: 'PAID',
+          category: 'EXPENSE',
+          customCategory: dto.customCategory ?? (existing as any).customCategory ?? null,
+          amount: cashDelta,
+          description: `Expense update: ${expense.title}`,
+          partyName: expense.vendorName || null,
+          referenceType: 'MAINTENANCE_EXPENSE',
+          referenceId: `${expense.id}:u:${paymentState.paidAmount}`,
+          recordedById: user.id,
+          transactionDate: paymentState.paidDate ?? new Date(),
+        });
+      }
+
       return expense;
     });
 
@@ -698,6 +808,19 @@ export class MaintenanceService {
         : 0;
 
     const updated = await this.runInTx(async (tx) => {
+      const effectiveMode = dto.paymentMode ?? existing.paymentMode;
+      if (
+        effectiveMode !== PaymentMethod.CASH &&
+        dto.paymentReference?.trim() &&
+        this.utrValidation
+      ) {
+        await this.utrValidation.assertNoDuplicateUtrs({
+          client: tx,
+          utrValues: [dto.paymentReference],
+          exclude: { maintenanceExpenseId: existing.id },
+        });
+      }
+
       const expense = await tx.maintenanceExpense.update({
         where: { id: existing.id },
         data: {
@@ -733,6 +856,28 @@ export class MaintenanceService {
           referenceNo: dto.paymentReference || existing.paymentReference || existing.invoiceNumber || null,
           remarks: `Expense settlement: ${existing.title}${existing.vendorName ? ` (${existing.vendorName})` : ''}`,
           recordedById: user.id,
+        });
+      }
+
+      const prevCashPaid = existing.paymentMode === PaymentMethod.CASH ? existing.paidAmount : 0;
+      const cashDelta =
+        paymentState.paymentMode === PaymentMethod.CASH
+          ? Math.max(0, paymentState.paidAmount - prevCashPaid)
+          : 0;
+      if (cashDelta > 0 && this.cashLedgerService) {
+        await this.cashLedgerService.recordAutoSyncInTx(tx, {
+          branchId,
+          direction: 'OUTFLOW',
+          entryType: 'PAID',
+          category: 'EXPENSE',
+          customCategory: (existing as any).customCategory ?? null,
+          amount: cashDelta,
+          description: `Expense settlement: ${existing.title}${existing.vendorName ? ` (${existing.vendorName})` : ''}`,
+          partyName: existing.vendorName || null,
+          referenceType: 'MAINTENANCE_EXPENSE',
+          referenceId: `${expense.id}:p:${paymentState.paidAmount}`,
+          recordedById: user.id,
+          transactionDate: paymentState.paidDate ?? new Date(),
         });
       }
 
@@ -790,6 +935,25 @@ export class MaintenanceService {
           referenceNo: expense.paymentReference || expense.invoiceNumber || null,
           remarks: `Resolved expense: ${expense.title}`,
           recordedById: user.id,
+        });
+      }
+
+      const resolvedMode = expense.paymentMode ?? PaymentMethod.CASH;
+      const remainingToPay = Math.max(0, expense.amount - expense.paidAmount);
+      if (resolvedMode === PaymentMethod.CASH && remainingToPay > 0 && this.cashLedgerService) {
+        await this.cashLedgerService.recordAutoSyncInTx(tx, {
+          branchId,
+          direction: 'OUTFLOW',
+          entryType: 'PAID',
+          category: 'EXPENSE',
+          customCategory: (expense as any).customCategory ?? null,
+          amount: remainingToPay,
+          description: `Resolved expense: ${expense.title}`,
+          partyName: expense.vendorName || null,
+          referenceType: 'MAINTENANCE_EXPENSE',
+          referenceId: `${expense.id}:resolve:${expense.amount}`,
+          recordedById: user.id,
+          transactionDate: new Date(),
         });
       }
 

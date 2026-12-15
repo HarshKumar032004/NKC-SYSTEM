@@ -60,6 +60,21 @@ export class StudentsController {
     return this.studentsService.findAll(query, branchId);
   }
 
+  @Get('next-identifiers')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'Student') || ability.can(Action.Create, 'Student'))
+  getNextIdentifiers(
+    @ActiveBranch() branchId: string,
+    @Query('batchId') batchId?: string,
+    @Query('sessionId') sessionId?: string,
+    @Query('admissionDate') admissionDate?: string,
+  ) {
+    return this.studentsService.getNextIdentifiers(branchId, {
+      batchId: batchId?.trim() || undefined,
+      sessionId: sessionId?.trim() || undefined,
+      admissionDate: admissionDate?.trim() || undefined,
+    });
+  }
+
   @Get(':id')
   @CheckPolicies((ability) => ability.can(Action.Read, 'Student'))
   findOne(@Param('id', new ParseUUIDPipe()) id: string, @ActiveBranch() branchId: string) {

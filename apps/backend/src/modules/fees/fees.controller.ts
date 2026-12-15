@@ -122,6 +122,19 @@ export class FeesController {
     return this.feesService.getFeeLedger(branchId, trimmedSessionId || undefined);
   }
 
+  @Get('summary')
+  @CheckPolicies((ability) => ability.can(Action.Read, 'FeeInstallment'))
+  getFeesSummary(
+    @ActiveBranch() branchId: string,
+    @Query('sessionId') sessionId?: string,
+  ) {
+    const trimmedSessionId = sessionId?.trim();
+    if (trimmedSessionId && !UUID_REGEX.test(trimmedSessionId)) {
+      throw new BadRequestException('Invalid sessionId filter format; expected UUID');
+    }
+    return this.feesService.getFeesSummary(branchId, trimmedSessionId || undefined);
+  }
+
   @Get('defaulters')
   @CheckPolicies((ability) => ability.can(Action.Read, 'FeeInstallment'))
   getDefaulters(

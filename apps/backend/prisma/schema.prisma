@@ -170,6 +170,7 @@ enum InventoryCategory {
   EQUIPMENT
   CONSUMABLE
   FURNITURE
+  CLEANING_ITEMS
   OTHER
 }
 
@@ -321,9 +322,35 @@ enum StudentFineComplaintStatus {
 }
 
 // ─── Branch ───────────────────────────────────────────────────────────────────
+enum BranchAcademicLevel {
+  JUNIOR
+  SENIOR
+}
+
+enum HostelRoomType {
+  AC
+  NON_AC
+}
+
+enum CashTransactionDirection {
+  INFLOW
+  OUTFLOW
+}
+
+enum CashTransactionCategory {
+  FEE_COLLECTION
+  HOSTEL_MESS
+  FINE
+  INVENTORY_PURCHASE
+  EXPENSE
+  CASH_DEPOSIT
+  OTHER
+}
+
 enum BankAccountCategory {
   TUITION
   HOSTEL_MESS
+  AMENITIES
   OTHER
   GENERAL
 }
@@ -396,9 +423,10 @@ enum WhatsappProviderMode {
 // Top-level multi-tenant isolation unit. Every domain entity links back here.
 
 model Branch {
-  id                 String   @id @default(uuid()) @db.Uuid
-  name               String   @db.VarChar(150)
-  receiptDisplayName String?  @map("receipt_display_name") @db.VarChar(150)
+  id                 String              @id @default(uuid()) @db.Uuid
+  name               String              @db.VarChar(150)
+  receiptDisplayName String?             @map("receipt_display_name") @db.VarChar(150)
+  academicLevel      BranchAcademicLevel @default(SENIOR) @map("academic_level")
   code         String   @unique @db.VarChar(20)
   address      String   @db.Text
   contactPhone String   @map("contact_phone") @db.VarChar(20)
@@ -446,6 +474,7 @@ model Branch {
   receiptSequences        ReceiptSequence[]
   bankAccounts            BankAccount[]
   bankAccountTransactions BankAccountTransaction[]
+  cashTransactions        CashTransaction[]
   feePaymentSplits        FeePaymentSplit[]
   branchReceipts          Receipt[]                @relation("ReceiptBranch")
   inventoryPurchases      InventoryPurchase[]
@@ -572,6 +601,8 @@ model User {
   admissionTakenIssuances     InventoryIssuance[]      @relation("InventoryAdmissionTakenBy")
   updatedWhatsappTemplates   WhatsappTemplate[]       @relation("WhatsappTemplateUpdatedBy")
   sentWhatsappLogs           WhatsappLog[]            @relation("WhatsappLogSentBy")
+  createdCashTransactions    CashTransaction[]        @relation("CashTxCreatedBy")
+  updatedCashTransactions    CashTransaction[]        @relation("CashTxUpdatedBy")
 
   @@index([branchId, createdAt])
   @@index([branchId, isActive])
@@ -583,6 +614,7 @@ model User {
 model Student {
   id               String        @id @default(uuid()) @db.Uuid
   enrollmentNumber String        @unique @map("enrollment_number") @db.VarChar(30)
+  rollNumber       String?       @unique @map("roll_number") @db.VarChar(30)
   firstName        String        @map("first_name") @db.VarChar(100)
   lastName         String        @map("last_name") @db.VarChar(100)
   dob              DateTime      @db.Date
@@ -605,9 +637,12 @@ model Student {
   phone            String?       @db.VarChar(20)
   aadharNumber     String?       @unique @map("aadhar_number") @db.VarChar(20)
   admissionDate    DateTime      @default(now()) @map("admission_date") @db.Date
-  previousSchool   String?       @map("previous_school") @db.VarChar(255)
-  isHosteler             Boolean       @default(false) @map("is_hosteler")
-  discountPercent        Decimal       @default(0) @map("discount_percent") @db.Decimal(5, 2)
+  previousSchool         String?              @map("previous_school") @db.VarChar(255)
+  academicLevel          BranchAcademicLevel? @map("academic_level")
+  isHosteler             Boolean              @default(false) @map("is_hosteler")
+  hostelRoomType         HostelRoomType?      @map("hostel_room_type")
+  hasLaundry             Boolean              @default(false) @map("has_laundry")
+  discountPercent        Decimal              @default(0) @map("discount_percent") @db.Decimal(5, 2)
   tuitionDiscountPercent Decimal       @default(0) @map("tuition_discount_percent") @db.Decimal(5, 2)
   tuitionDiscountAmount  Int           @default(0) @map("tuition_discount_amount") // paise
   paymentType            PaymentType   @default(LUMP_SUM) @map("payment_type")
@@ -642,6 +677,7 @@ model Student {
   @@index([branchId, sessionId])
   @@index([branchId, courseId])
   @@index([branchId, admittedById])
+  @@index([branchId, rollNumber])
   @@map("students")
 }
 
@@ -961,8 +997,11 @@ model Lead {
   sessionId           String?    @map("session_id") @db.Uuid
   batchId             String?    @map("batch_id") @db.Uuid
   name                String     @db.VarChar(150)
+  fatherName          String?    @map("father_name") @db.VarChar(150)
   phone               String     @db.VarChar(20)
   email               String?    @db.VarChar(255)
+  address             String?    @db.Text
+  comments            String?    @db.Text
   source              String?    @db.VarChar(50)
   status              LeadStatus @default(NEW)
   assignedCounselorId String?    @map("assigned_counselor_id") @db.Uuid
@@ -1015,7 +1054,10 @@ model FeeStructure {
   totalAmount             Int      @map("total_amount") // stored in cents/paise
   tuitionAmount           Int      @default(0) @map("tuition_amount") // paise
   hostelAmount            Int      @default(0) @map("hostel_amount") // paise
+  hostelAcFee             Int      @default(0) @map("hostel_ac_fee") // paise
+  hostelNonAcFee          Int      @default(0) @map("hostel_non_ac_fee") // paise
   messAmount              Int      @default(0) @map("mess_amount") // paise
+  laundryFee              Int      @default(0) @map("laundry_fee") // paise
   otherAmount             Int      @default(0) @map("other_amount") // paise
   admissionTuitionAmount  Int      @default(0) @map("admission_tuition_amount") // paise
   admissionHostelAmount   Int      @default(0) @map("admission_hostel_amount") // paise
@@ -1127,6 +1169,8 @@ model Receipt {
   remainingHostelFee     Int       @default(0) @map("remaining_hostel_fee") // paise
   remainingMessFee       Int       @default(0) @map("remaining_mess_fee") // paise
   remainingOtherFee      Int       @default(0) @map("remaining_other_fee") // paise
+  remainingHostelMessTillPresentMonth Int @default(0) @map("remaining_hostel_mess_till_present_month") // paise
+  remainingOtherFeeTillPresentMonth   Int @default(0) @map("remaining_other_fee_till_present_month") // paise
   collectedById          String?   @map("collected_by_id") @db.Uuid
   collectedByName        String?   @map("collected_by_name") @db.VarChar(150)
   remarks                String?   @db.Text
@@ -1380,9 +1424,11 @@ model PayrollRecord {
   amountPaid  Int           @map("amount_paid") // stored in paise/cents
   bonus       Int           @default(0) // stored in paise/cents
   deductions         Int           @default(0) // stored in paise/cents
-  status             PayrollStatus @default(PENDING)
-  paymentDate        DateTime?     @map("payment_date") @db.Timestamptz
-  bankAccountId      String?       @map("bank_account_id") @db.Uuid
+  status             PayrollStatus  @default(PENDING)
+  paymentDate        DateTime?      @map("payment_date") @db.Timestamptz
+  paymentMode        PaymentMethod? @map("payment_mode")
+  paymentReference   String?        @map("payment_reference") @db.VarChar(150)
+  bankAccountId      String?        @map("bank_account_id") @db.Uuid
   bankDeductedAmount Int           @default(0) @map("bank_deducted_amount") // paise
   createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz
   updatedAt          DateTime      @updatedAt @map("updated_at") @db.Timestamptz
@@ -1406,6 +1452,8 @@ model InventoryItem {
   id                  String            @id @default(uuid()) @db.Uuid
   name                String            @db.VarChar(255)
   category            InventoryCategory
+  customCategory      String?           @map("custom_category") @db.VarChar(100)
+  customLabel         String?           @map("custom_label") @db.VarChar(150)
   sku                 String            @db.VarChar(50)
   stockQuantity       Int               @default(0) @map("stock_quantity")
   minStockThreshold   Int               @default(10) @map("min_stock_threshold")
@@ -1448,6 +1496,8 @@ model InventoryPurchase {
   quantity        Int
   unitCost        Int      @default(0) @map("unit_cost") // paise
   totalAmount     Int      @default(0) @map("total_amount") // paise
+  paymentMode     PaymentMethod? @map("payment_mode")
+  paymentReference String? @map("payment_reference") @db.VarChar(150)
   remarks         String?  @db.Text
   recordedById    String?  @map("recorded_by_id") @db.Uuid
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
@@ -1590,6 +1640,8 @@ model MaintenanceExpense {
   roomId           String?               @map("room_id") @db.Uuid
   title            String                @db.VarChar(200)
   category         ExpenseCategory
+  customCategory   String?               @map("custom_category") @db.VarChar(100)
+  customLabel      String?               @map("custom_label") @db.VarChar(150)
   priority         MaintenancePriority   @default(MEDIUM)
   workStatus       MaintenanceWorkStatus @default(COMPLETED) @map("work_status")
   paymentStatus    ExpensePaymentStatus  @default(PAID) @map("payment_status")
@@ -1804,6 +1856,37 @@ model FeePaymentSplit {
   @@index([transactionId])
   @@index([bankAccountId])
   @@map("fee_payment_splits")
+}
+
+// ─── Upgrade Sprint D-1: Centralized Editable Cash Ledger ─────────────────────
+
+model CashTransaction {
+  id              String                   @id @default(uuid()) @db.Uuid
+  branchId        String                   @map("branch_id") @db.Uuid
+  transactionDate DateTime                 @default(now()) @map("transaction_date") @db.Timestamptz
+  direction       CashTransactionDirection
+  entryType       String                   @default("RECEIVED") @map("entry_type") @db.VarChar(20)
+  category        CashTransactionCategory
+  customCategory  String?                  @map("custom_category") @db.VarChar(100)
+  amount          Int                      // integer paise
+  description     String                   @db.Text
+  partyName       String?                  @map("party_name") @db.VarChar(180)
+  referenceType   String?                  @map("reference_type") @db.VarChar(60)
+  referenceId     String?                  @map("reference_id") @db.VarChar(80)
+  createdById     String                   @map("created_by_id") @db.Uuid
+  updatedById     String?                  @map("updated_by_id") @db.Uuid
+  lastEditReason  String?                  @map("last_edit_reason") @db.Text
+  createdAt       DateTime                 @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt       DateTime                 @updatedAt @map("updated_at") @db.Timestamptz
+
+  branch    Branch @relation(fields: [branchId], references: [id])
+  createdBy User   @relation("CashTxCreatedBy", fields: [createdById], references: [id])
+  updatedBy User?  @relation("CashTxUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@index([branchId, transactionDate(sort: Desc)])
+  @@index([branchId, direction, category])
+  @@index([branchId, referenceType, referenceId])
+  @@map("cash_transactions")
 }
 
 // ─── WhatsApp Alerts & Cloud API Messaging ────────────────────────────────────

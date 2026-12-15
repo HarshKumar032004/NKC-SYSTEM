@@ -209,6 +209,7 @@ export const AUDIT_MODULES = [
   'ACADEMICS',
   'FEES',
   'BANK_ACCOUNTS',
+  'CASH_LEDGER',
   'EXAMS',
   'INVENTORY',
   'EMPLOYEES',

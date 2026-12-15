@@ -46,6 +46,7 @@ export const INVENTORY_CATEGORIES = [
   'EQUIPMENT',
   'CONSUMABLE',
   'FURNITURE',
+  'CLEANING_ITEMS',
   'OTHER',
 ] as const;
 
@@ -62,6 +63,7 @@ export const INVENTORY_CATEGORY_LABELS: Record<InventoryCategory, string> = {
   EQUIPMENT: 'Equipment',
   CONSUMABLE: 'Consumable',
   FURNITURE: 'Furniture',
+  CLEANING_ITEMS: 'Cleaning Items',
   OTHER: 'Other',
 };
 

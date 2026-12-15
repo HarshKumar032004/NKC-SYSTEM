@@ -149,6 +149,17 @@ export const BackendCreateStudentSchema = CreateStudentSchema.extend({
   aadharNumber: optionalAadharSchema,
   admissionDate: optionalDateSchema,
   previousSchool: z.preprocess(blankOrNullToUndefined, z.string().trim().max(255).optional()),
+  enrollmentNumber: z.preprocess(blankOrNullToUndefined, z.string().trim().max(30).optional()),
+  rollNumber: z.preprocess(blankOrNullToUndefined, z.string().trim().max(30).optional()),
+  academicLevel: z.preprocess(
+    blankOrNullToUndefined,
+    z.enum(['JUNIOR', 'SENIOR']).optional(),
+  ),
+  hostelRoomType: z.preprocess(
+    blankOrNullToUndefined,
+    z.enum(['AC', 'NON_AC']).optional(),
+  ),
+  hasLaundry: z.preprocess(nullToUndefined, z.boolean().optional()),
   skills: z.preprocess(nullToUndefined, z.array(z.string()).optional()),
   leadId: z.preprocess(blankOrNullToUndefined, z.string().uuid().optional()),
   installmentsCount: z.preprocess(
@@ -183,7 +194,16 @@ export const BackendUpdateStudentSchema = BackendCreateStudentSchema.partial().e
   batchId: z.preprocess(blankOrNullToUndefined, z.string().uuid().optional()),
   feeStructureIds: z.preprocess(nullToUndefined, z.array(z.string().uuid()).optional()),
   // Omit create-time defaults on PATCH so partial updates (e.g. { photoUrl }) do not overwrite DB fields.
+  academicLevel: z.preprocess(
+    nullToUndefined,
+    z.enum(['JUNIOR', 'SENIOR']).nullable().optional(),
+  ),
   isHosteler: z.preprocess(nullToUndefined, z.boolean().optional()),
+  hostelRoomType: z.preprocess(
+    nullToUndefined,
+    z.enum(['AC', 'NON_AC']).nullable().optional(),
+  ),
+  hasLaundry: z.preprocess(nullToUndefined, z.boolean().optional()),
   discountPercent: z.preprocess(
     blankOrNullToUndefined,
     z.coerce.number().min(0).max(100).optional(),

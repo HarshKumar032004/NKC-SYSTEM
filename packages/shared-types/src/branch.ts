@@ -1,8 +1,18 @@
 import { z } from 'zod';
 
+export const BRANCH_ACADEMIC_LEVELS = ['JUNIOR', 'SENIOR'] as const;
+
+export type BranchAcademicLevel = (typeof BRANCH_ACADEMIC_LEVELS)[number];
+
+export const BRANCH_ACADEMIC_LEVEL_LABELS: Record<BranchAcademicLevel, string> = {
+  JUNIOR: 'Junior Branch',
+  SENIOR: 'Senior Branch',
+};
+
 export const CreateBranchSchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters').max(150),
   receiptDisplayName: z.string().max(150).optional().nullable(),
+  academicLevel: z.enum(BRANCH_ACADEMIC_LEVELS).optional(),
   code: z.string().min(2, 'Code must be at least 2 characters').max(20),
   address: z.string().min(5, 'Address must be at least 5 characters'),
   contactPhone: z.string().min(10, 'Contact phone is required').max(20),
@@ -25,6 +35,7 @@ export interface BranchResponse {
   id: string;
   name: string;
   receiptDisplayName: string | null;
+  academicLevel: BranchAcademicLevel;
   code: string;
   address: string;
   contactPhone: string;

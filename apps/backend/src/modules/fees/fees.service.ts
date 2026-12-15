@@ -40,11 +40,15 @@ import {
   calculateAdmissionFeeItem,
   calculateFeePlan,
   computeInstallmentHeadBalances,
+  computeTillPresentMonthDues,
   resolveEffectiveInstallmentStatus,
+  type StudentHeadSummary,
 } from './fee-calculator.util';
 import { computeStudentCarryoverSummary } from './carryover-dues.util';
 import { buildNkcMoneyReceiptPdf } from './nkc-receipt-pdf.util';
 import { BankAccountsService } from '../bank-accounts/bank-accounts.service';
+import { UtrValidationService } from '../../common/finance/utr-validation.service';
+import { CashLedgerService } from '../cash-ledger/cash-ledger.service';
 
 @Injectable()
 export class FeesService {
@@ -59,6 +63,8 @@ export class FeesService {
     private readonly alertsService: AlertsService,
     private readonly eventEmitter: EventEmitter2,
     @Optional() private readonly bankAccountsService?: BankAccountsService,
+    @Optional() private readonly utrValidation?: UtrValidationService,
+    @Optional() private readonly cashLedgerService?: CashLedgerService,
   ) {
     this.bucketName = this.configService.get('R2_BUCKET_NAME') || 'nkc-ims-vault';
   }
@@ -115,16 +121,24 @@ export class FeesService {
     const hasComponentBreakdown =
       data.tuitionAmount !== undefined ||
       data.hostelAmount !== undefined ||
+      data.hostelAcFee !== undefined ||
+      data.hostelNonAcFee !== undefined ||
       data.messAmount !== undefined ||
+      data.laundryFee !== undefined ||
       data.otherAmount !== undefined;
 
     const tuitionAmount = hasComponentBreakdown
       ? (data.tuitionAmount ?? 0)
       : (data.totalAmount ?? 0);
+    const hostelAcFee = data.hostelAcFee ?? 0;
+    const hostelNonAcFee = data.hostelNonAcFee ?? 0;
     const hostelAmount = data.hostelAmount ?? 0;
     const messAmount = data.messAmount ?? 0;
+    const laundryFee = data.laundryFee ?? 0;
     const otherAmount = data.otherAmount ?? 0;
-    const totalAmount = tuitionAmount + hostelAmount + messAmount + otherAmount;
+    const effectiveCatalogHostel =
+      hostelAmount > 0 ? hostelAmount : Math.max(hostelAcFee, hostelNonAcFee);
+    const totalAmount = tuitionAmount + effectiveCatalogHostel + messAmount + laundryFee + otherAmount;
 
     const admissionTuitionAmount = data.admissionTuitionAmount ?? 0;
     const admissionHostelAmount = data.admissionHostelAmount ?? 0;
@@ -148,7 +162,10 @@ export class FeesService {
         totalAmount,
         tuitionAmount,
         hostelAmount,
+        hostelAcFee,
+        hostelNonAcFee,
         messAmount,
+        laundryFee,
         otherAmount,
         admissionTuitionAmount,
         admissionHostelAmount,
@@ -212,7 +229,10 @@ export class FeesService {
     const hasComponentBreakdown =
       data.tuitionAmount !== undefined ||
       data.hostelAmount !== undefined ||
+      data.hostelAcFee !== undefined ||
+      data.hostelNonAcFee !== undefined ||
       data.messAmount !== undefined ||
+      data.laundryFee !== undefined ||
       data.otherAmount !== undefined;
 
     const tuitionAmount = hasComponentBreakdown
@@ -221,9 +241,14 @@ export class FeesService {
         ? Math.max(0, data.totalAmount - existing.hostelAmount - existing.messAmount - existing.otherAmount)
         : existing.tuitionAmount;
     const hostelAmount = data.hostelAmount ?? existing.hostelAmount;
+    const hostelAcFee = data.hostelAcFee ?? (existing as any).hostelAcFee ?? 0;
+    const hostelNonAcFee = data.hostelNonAcFee ?? (existing as any).hostelNonAcFee ?? 0;
     const messAmount = data.messAmount ?? existing.messAmount;
+    const laundryFee = data.laundryFee ?? (existing as any).laundryFee ?? 0;
     const otherAmount = data.otherAmount ?? existing.otherAmount;
-    const totalAmount = tuitionAmount + hostelAmount + messAmount + otherAmount;
+    const effectiveCatalogHostel =
+      hostelAmount > 0 ? hostelAmount : Math.max(hostelAcFee, hostelNonAcFee);
+    const totalAmount = tuitionAmount + effectiveCatalogHostel + messAmount + laundryFee + otherAmount;
 
     const admissionTuitionAmount =
       data.admissionTuitionAmount ?? existing.admissionTuitionAmount ?? 0;
@@ -259,7 +284,10 @@ export class FeesService {
         ...(data.isArchived !== undefined ? { isArchived: data.isArchived } : {}),
         tuitionAmount,
         hostelAmount,
+        hostelAcFee,
+        hostelNonAcFee,
         messAmount,
+        laundryFee,
         otherAmount,
         admissionTuitionAmount,
         admissionHostelAmount,
@@ -289,6 +317,8 @@ export class FeesService {
           lastName: true,
           sessionId: true,
           isHosteler: true,
+          hostelRoomType: true,
+          hasLaundry: true,
           discountPercent: true,
         },
       }),
@@ -305,6 +335,10 @@ export class FeesService {
     }
 
     const effectiveIsHosteler = dto.isHosteler ?? student.isHosteler;
+    const effectiveHostelRoomType =
+      dto.hostelRoomType ?? (student as any).hostelRoomType ?? null;
+    const effectiveHasLaundry =
+      dto.hasLaundry ?? Boolean((student as any).hasLaundry);
     const effectiveDiscount =
       dto.discountPercent !== undefined
         ? dto.discountPercent
@@ -318,7 +352,10 @@ export class FeesService {
     const tuitionBase =
       feeStructure.tuitionAmount > 0 ||
       feeStructure.hostelAmount > 0 ||
+      ((feeStructure as any).hostelAcFee ?? 0) > 0 ||
+      ((feeStructure as any).hostelNonAcFee ?? 0) > 0 ||
       feeStructure.messAmount > 0 ||
+      ((feeStructure as any).laundryFee ?? 0) > 0 ||
       feeStructure.otherAmount > 0
         ? feeStructure.tuitionAmount
         : feeStructure.totalAmount;
@@ -326,7 +363,12 @@ export class FeesService {
     const plan = calculateFeePlan({
       tuitionAmount: tuitionBase,
       hostelAmount: feeStructure.hostelAmount,
+      hostelAcFee: (feeStructure as any).hostelAcFee ?? 0,
+      hostelNonAcFee: (feeStructure as any).hostelNonAcFee ?? 0,
+      hostelRoomType: effectiveHostelRoomType,
       messAmount: feeStructure.messAmount,
+      laundryFee: (feeStructure as any).laundryFee ?? 0,
+      hasLaundry: effectiveHasLaundry,
       otherAmount: feeStructure.otherAmount,
       isHosteler: effectiveIsHosteler,
       discountPercent: effectiveDiscount,
@@ -387,11 +429,18 @@ export class FeesService {
       const totalTuitionRebate =
         plan.discountAmount + (admissionFeeItem?.discountAmount ?? 0);
 
-      if (dto.isHosteler !== undefined || dto.discountPercent !== undefined) {
+      if (
+        dto.isHosteler !== undefined ||
+        dto.hostelRoomType !== undefined ||
+        dto.hasLaundry !== undefined ||
+        dto.discountPercent !== undefined
+      ) {
         await tx.student.update({
           where: { id: student.id },
           data: {
             ...(dto.isHosteler !== undefined ? { isHosteler: dto.isHosteler } : {}),
+            ...(dto.hostelRoomType !== undefined ? { hostelRoomType: dto.hostelRoomType } : {}),
+            ...(dto.hasLaundry !== undefined ? { hasLaundry: dto.hasLaundry } : {}),
             ...(dto.discountPercent !== undefined
               ? {
                   discountPercent: dto.discountPercent,
@@ -623,6 +672,11 @@ export class FeesService {
         now,
       );
       const headSummary = computeInstallmentHeadBalances(shapedInstallments);
+      const tillPresentMonth = computeTillPresentMonthDues(
+        shapedInstallments,
+        headSummary,
+        now,
+      );
       const tuitionDiscountPct = Number(
         (student as any).tuitionDiscountPercent ?? student.discountPercent ?? 0,
       );
@@ -641,7 +695,16 @@ export class FeesService {
           hostelPending: headSummary.hostelPending,
           messPending: headSummary.messPending,
           otherPending: headSummary.otherPending,
+          remainingHostelMessTillPresentMonth:
+            tillPresentMonth.remainingHostelMessTillPresentMonth,
+          remainingOtherFeeTillPresentMonth:
+            tillPresentMonth.remainingOtherFeeTillPresentMonth,
         },
+        remainingHostelMessTillPresentMonth:
+          tillPresentMonth.remainingHostelMessTillPresentMonth,
+        remainingOtherFeeTillPresentMonth:
+          tillPresentMonth.remainingOtherFeeTillPresentMonth,
+        tillPresentMonth,
         hasPreviousSessionDues: carryover.hasPreviousSessionDues,
         previousSessionDueAmount: carryover.previousSessionDueAmount,
         previousSessionDueBreakdown: carryover.previousSessionDueBreakdown,
@@ -649,6 +712,47 @@ export class FeesService {
         totalCombinedDueAmount: carryover.totalCombinedDueAmount,
       };
     });
+  }
+
+  async getFeesSummary(branchId: string, sessionId?: string) {
+    const ledgerRows = await this.getFeeLedger(branchId, sessionId);
+    let totalNetFees = 0;
+    let totalCollected = 0;
+    let totalPending = 0;
+    let remainingHostelMessTillPresentMonth = 0;
+    let remainingOtherFeeTillPresentMonth = 0;
+    let defaulterCount = 0;
+
+    for (const student of ledgerRows) {
+      let studentHasDue = false;
+      for (const inst of student.feeInstallments ?? []) {
+        if (inst.status === ('WAIVED' as InstallmentStatus)) continue;
+        totalNetFees += Number(inst.amountDue || 0);
+        totalCollected += Number(inst.amountPaid || 0);
+        const rem = Math.max(0, Number(inst.amountDue || 0) - Number(inst.amountPaid || 0));
+        totalPending += rem;
+        if (inst.status === InstallmentStatus.OVERDUE) {
+          studentHasDue = true;
+        }
+      }
+      if (studentHasDue || student.hasPreviousSessionDues) {
+        defaulterCount += 1;
+      }
+      remainingHostelMessTillPresentMonth +=
+        student.remainingHostelMessTillPresentMonth ?? 0;
+      remainingOtherFeeTillPresentMonth +=
+        student.remainingOtherFeeTillPresentMonth ?? 0;
+    }
+
+    return {
+      studentCount: ledgerRows.length,
+      defaulterCount,
+      totalNetFees,
+      totalCollected,
+      totalPending,
+      remainingHostelMessTillPresentMonth,
+      remainingOtherFeeTillPresentMonth,
+    };
   }
 
   async getDefaulters(branchId: string, sessionId?: string) {
@@ -709,6 +813,15 @@ export class FeesService {
               status: true,
               chargeType: true,
               label: true,
+              baseAmount: true,
+              tuitionComponent: true,
+              hostelComponent: true,
+              messComponent: true,
+              otherComponent: true,
+              discountAmount: true,
+              paymentSplits: {
+                select: { feeHead: true, amount: true },
+              },
               session: { select: { id: true, name: true, startDate: true, isCurrent: true } },
               feeStructure: {
                 select: {
@@ -746,11 +859,22 @@ export class FeesService {
           student.session ?? null,
           now,
         );
+        const headSummary = computeInstallmentHeadBalances(shapedInstallments);
+        const tillPresentMonth = computeTillPresentMonthDues(
+          shapedInstallments,
+          headSummary,
+          now,
+        );
         return {
           ...student,
           feeInstallments: shapedInstallments,
           ...carryover,
           isCarryoverDefaulter: carryover.hasPreviousSessionDues,
+          remainingHostelMessTillPresentMonth:
+            tillPresentMonth.remainingHostelMessTillPresentMonth,
+          remainingOtherFeeTillPresentMonth:
+            tillPresentMonth.remainingOtherFeeTillPresentMonth,
+          tillPresentMonth,
         };
       })
       .filter((entry) => entry.hasOverdue || entry.hasPreviousSessionDues)
@@ -904,6 +1028,8 @@ export class FeesService {
               remainingHostelFee: true,
               remainingMessFee: true,
               remainingOtherFee: true,
+              remainingHostelMessTillPresentMonth: true,
+              remainingOtherFeeTillPresentMonth: true,
               collectedByName: true,
               remarks: true,
               createdAt: true,
@@ -954,6 +1080,11 @@ export class FeesService {
     );
 
     const headSummary = computeInstallmentHeadBalances(feeInstallments);
+    const tillPresentMonth = computeTillPresentMonthDues(
+      feeInstallments,
+      headSummary,
+      now,
+    );
     const summary = feeInstallments.reduce(
       (acc, inst) => {
         if (inst.status === ('WAIVED' as InstallmentStatus)) {
@@ -1005,6 +1136,10 @@ export class FeesService {
         previousSessionDueBreakdown: carryover.previousSessionDueBreakdown,
         currentSessionDueAmount: carryover.currentSessionDueAmount,
         totalCombinedDueAmount: carryover.totalCombinedDueAmount,
+        remainingHostelMessTillPresentMonth:
+          tillPresentMonth.remainingHostelMessTillPresentMonth,
+        remainingOtherFeeTillPresentMonth:
+          tillPresentMonth.remainingOtherFeeTillPresentMonth,
       },
     );
     summary.balanceDue = Math.max(0, summary.netTotal - summary.totalPaid);
@@ -1020,9 +1155,18 @@ export class FeesService {
         hostelPending: headSummary.hostelPending,
         messPending: headSummary.messPending,
         otherPending: headSummary.otherPending,
+        remainingHostelMessTillPresentMonth:
+          tillPresentMonth.remainingHostelMessTillPresentMonth,
+        remainingOtherFeeTillPresentMonth:
+          tillPresentMonth.remainingOtherFeeTillPresentMonth,
         perInstallment: headSummary.perInstallment,
       },
       summary,
+      remainingHostelMessTillPresentMonth:
+        tillPresentMonth.remainingHostelMessTillPresentMonth,
+      remainingOtherFeeTillPresentMonth:
+        tillPresentMonth.remainingOtherFeeTillPresentMonth,
+      tillPresentMonth,
       hasPreviousSessionDues: carryover.hasPreviousSessionDues,
       previousSessionDueAmount: carryover.previousSessionDueAmount,
       previousSessionDueBreakdown: carryover.previousSessionDueBreakdown,
@@ -1061,9 +1205,21 @@ export class FeesService {
               studentId,
               student: { branchId: effectiveBranchId, deletedAt: null },
             },
+            include: {
+              student: {
+                select: { firstName: true, lastName: true, enrollmentNumber: true },
+              },
+            },
           });
 
           if (!installment) throw new NotFoundException('Fee Installment not found');
+
+          if (method !== PaymentMethod.CASH && referenceNumber?.trim() && this.utrValidation) {
+            await this.utrValidation.assertNoDuplicateUtrs({
+              client: tx,
+              utrValues: [referenceNumber],
+            });
+          }
 
           if (installment.status === ('WAIVED' as InstallmentStatus)) {
             throw new BadRequestException('This installment has been waived and cannot be collected.');
@@ -1163,6 +1319,27 @@ export class FeesService {
               },
             }),
             syncFinePromise,
+            method === PaymentMethod.CASH && this.cashLedgerService
+              ? this.cashLedgerService.recordAutoSyncInTx(tx, {
+                  branchId: effectiveBranchId,
+                  direction: 'INFLOW',
+                  entryType: 'RECEIVED',
+                  category:
+                    installment.chargeType === FeeChargeType.HOSTEL_MESS
+                      ? 'HOSTEL_MESS'
+                      : installment.chargeType === ('FINE' as FeeChargeType)
+                        ? 'FINE'
+                        : 'FEE_COLLECTION',
+                  amount,
+                  description: `Fee Receipt ${receiptNumber} — ${installment.label || 'Fee Installment'}`,
+                  partyName: (installment as any).student
+                    ? `${(installment as any).student.firstName} ${(installment as any).student.lastName}`.trim()
+                    : null,
+                  referenceType: 'FEE_PAYMENT',
+                  referenceId: transaction.id,
+                  recordedById: user.id,
+                })
+              : Promise.resolve(null),
             tx.auditLog.create({
               data: {
                 userId: user.id,
@@ -1510,7 +1687,7 @@ export class FeesService {
               dto.receiptNumber,
             );
 
-            // Build combined UTR/Cheque summary
+            // Build combined UTR/Cheque summary and validate global UTR uniqueness
             const utrParts = new Set<string>();
             if (dto.utrChequeNumbers?.trim()) {
               utrParts.add(dto.utrChequeNumbers.trim());
@@ -1519,6 +1696,13 @@ export class FeesService {
               if (split.utrNumber) utrParts.add(split.utrNumber);
             }
             const combinedReferenceNo = Array.from(utrParts).join(', ') || null;
+
+            if (dto.paymentMode !== PaymentMethod.CASH && this.utrValidation && utrParts.size > 0) {
+              await this.utrValidation.assertNoDuplicateUtrs({
+                client: tx,
+                utrValues: Array.from(utrParts),
+              });
+            }
 
             const transaction = await tx.paymentTransaction.create({
               data: {
@@ -1591,6 +1775,34 @@ export class FeesService {
               headSummaryBefore.otherPending - requestedByHead.OTHER,
             );
 
+            // Compute Till-Present-Month remaining dues dynamically from post-split installment balances
+            const postPaymentHeadSummary: StudentHeadSummary = {
+              ...headSummaryBefore,
+              tuitionPending: remainingTuitionFee,
+              hostelPending: remainingHostelFee,
+              messPending: remainingMessFee,
+              otherPending: remainingOtherFee,
+              totalPending:
+                remainingTuitionFee + remainingHostelFee + remainingMessFee + remainingOtherFee,
+              perInstallment: {},
+            };
+            for (const [instId, tracker] of mutablePerInst.entries()) {
+              postPaymentHeadSummary.perInstallment[instId] = {
+                installmentId: instId,
+                tuitionRemaining: tracker.TUITION,
+                hostelRemaining: tracker.HOSTEL,
+                messRemaining: tracker.MESS,
+                otherRemaining: tracker.OTHER,
+                totalRemaining:
+                  tracker.TUITION + tracker.HOSTEL + tracker.MESS + tracker.OTHER,
+              };
+            }
+            const tillPresentMonthAfter = computeTillPresentMonthDues(
+              unpaidInstallments,
+              postPaymentHeadSummary,
+              new Date(),
+            );
+
             const activeEnrollment = student.enrollments?.[0];
             const batchNameSnapshot = activeEnrollment?.batch?.name || null;
             const sessionNameSnapshot =
@@ -1627,6 +1839,10 @@ export class FeesService {
                 remainingHostelFee,
                 remainingMessFee,
                 remainingOtherFee,
+                remainingHostelMessTillPresentMonth:
+                  tillPresentMonthAfter.remainingHostelMessTillPresentMonth,
+                remainingOtherFeeTillPresentMonth:
+                  tillPresentMonthAfter.remainingOtherFeeTillPresentMonth,
                 collectedById: user.id,
                 collectedByName: collectorName,
                 remarks: dto.remarks?.trim() || null,
@@ -1673,6 +1889,27 @@ export class FeesService {
               }
             }
 
+            // Auto-sync Cash collection to Cash Ledger inside same DB transaction
+            if (dto.paymentMode === PaymentMethod.CASH && this.cashLedgerService) {
+              const pureHostelMess =
+                requestedByHead.HOSTEL + requestedByHead.MESS > 0 &&
+                requestedByHead.TUITION === 0 &&
+                requestedByHead.OTHER === 0;
+              await this.cashLedgerService.recordAutoSyncInTx(tx, {
+                branchId,
+                direction: 'INFLOW',
+                entryType: 'RECEIVED',
+                category: pureHostelMess ? 'HOSTEL_MESS' : 'FEE_COLLECTION',
+                amount: totalCollected,
+                description: `Fee Receipt #${receiptNumber} — ${student.firstName} ${student.lastName} (${student.enrollmentNumber})`,
+                partyName: `${student.firstName} ${student.lastName}`.trim(),
+                referenceType: 'FEE_PAYMENT',
+                referenceId: transaction.id,
+                recordedById: user.id,
+                transactionDate: receiptDate,
+              });
+            }
+
             const totalRemainingAfter =
               remainingTuitionFee +
               remainingHostelFee +
@@ -1709,6 +1946,10 @@ export class FeesService {
                   remainingHostelFee,
                   remainingMessFee,
                   remainingOtherFee,
+                  remainingHostelMessTillPresentMonth:
+                    tillPresentMonthAfter.remainingHostelMessTillPresentMonth,
+                  remainingOtherFeeTillPresentMonth:
+                    tillPresentMonthAfter.remainingOtherFeeTillPresentMonth,
                   paymentMethod: dto.paymentMode,
                   referenceNumber: combinedReferenceNo,
                   splits: requestedByHead,
@@ -1754,6 +1995,10 @@ export class FeesService {
                 hostelPending: remainingHostelFee,
                 messPending: remainingMessFee,
                 otherPending: remainingOtherFee,
+                remainingHostelMessTillPresentMonth:
+                  tillPresentMonthAfter.remainingHostelMessTillPresentMonth,
+                remainingOtherFeeTillPresentMonth:
+                  tillPresentMonthAfter.remainingOtherFeeTillPresentMonth,
               },
             };
           },
@@ -2079,6 +2324,11 @@ export class FeesService {
       remainingHostelFee: receipt.remainingHostelFee ?? 0,
       remainingMessFee: receipt.remainingMessFee ?? 0,
       remainingOtherFee: receipt.remainingOtherFee ?? 0,
+      remainingHostelMessTillPresentMonth:
+        (receipt as any).remainingHostelMessTillPresentMonth ??
+        (receipt.remainingHostelFee ?? 0) + (receipt.remainingMessFee ?? 0),
+      remainingOtherFeeTillPresentMonth:
+        (receipt as any).remainingOtherFeeTillPresentMonth ?? (receipt.remainingOtherFee ?? 0),
       collectedByName: receipt.collectedByName || null,
       remarks: receipt.remarks || null,
       instituteSettings,

@@ -22,6 +22,13 @@ export class CreateLeadDto {
   @MaxLength(100)
   name!: string;
 
+  @IsOptional()
+  @EmptyToUndefined()
+  @TrimString()
+  @IsString()
+  @MaxLength(150)
+  fatherName?: string;
+
   @TrimString()
   @IsString()
   @IsNotEmpty({ message: 'Phone number is required' })
@@ -51,6 +58,20 @@ export class CreateLeadDto {
   @IsUUID('4', { message: 'Invalid Batch (batchId) format' })
   batchId?: string;
 
+  @IsOptional()
+  @EmptyToUndefined()
+  @TrimString()
+  @IsString()
+  @MaxLength(1000)
+  address?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @TrimString()
+  @IsString()
+  @MaxLength(2000)
+  comments?: string;
+
   @IsUUID('4', { message: 'Valid Academic Session (sessionId) is required' })
   sessionId!: string;
 }
@@ -62,6 +83,27 @@ export class UpdateLeadDto {
   @IsNotEmpty({ message: 'Lead name cannot be empty or whitespace' })
   @MaxLength(100)
   name?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @TrimString()
+  @IsString()
+  @MaxLength(150)
+  fatherName?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @TrimString()
+  @IsString()
+  @MaxLength(1000)
+  address?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @TrimString()
+  @IsString()
+  @MaxLength(2000)
+  comments?: string;
 
   @IsOptional()
   @TrimString()
@@ -136,17 +178,26 @@ export class ConvertLeadDto {
   @IsEnum(Gender)
   gender!: Gender;
 
+  @IsOptional()
+  @EmptyToUndefined()
   @TrimString()
   @IsString()
-  @IsNotEmpty({ message: 'Parent name cannot be empty or whitespace' })
   @MaxLength(100)
-  parentName!: string;
+  parentName?: string;
 
+  @IsOptional()
+  @EmptyToUndefined()
   @TrimString()
   @IsString()
-  @IsNotEmpty({ message: 'Parent relationship cannot be empty or whitespace' })
   @MaxLength(50)
-  parentRelationship!: string;
+  parentRelationship?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @TrimString()
+  @IsString()
+  @MaxLength(1000)
+  address?: string;
 
   @IsOptional()
   @EmptyToUndefined()

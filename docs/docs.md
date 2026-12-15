@@ -1,4 +1,4 @@
-> Last verified against codebase: 2026-12-14
+> Last verified against codebase: 2026-12-15
 > Update this file when: a new page is added, an endpoint is added/changed, or a business rule changes.
 
 # NKC IMS — Frontend & Backend Reference
@@ -235,25 +235,21 @@ Verify current password. HIBP check. Update hash and revoke all user sessions (`
 
 ---
 
-### Students — `POST /students`
+### Students — `POST /students` & `GET /students/next-identifiers`
 
-**Permission:** `Create` on `Student`  
-**Request:** `BackendCreateStudentDto` — trimmed `firstName`, `lastName`, `dob`, `gender`, `bloodGroup?`, `category?`, `nationality?`, `branchId?` (SUPER_ADMIN only), `courseId?` (optional legacy/deprecated UUID), `sessionId` (required UUID), `photoUrl?`, `address?`, `city?`, `state?`, `pincode?`, `emergencyContactName?`, `emergencyContactPhone?`, `email?`, `phone?`, `aadharNumber?`, `admissionDate?`, `previousSchool?`, `isHosteler`, `discountPercent`, `paymentType (LUMP_SUM|INSTALLMENT)`, `batchId`, `feeStructureIds[]`, `leadId?`, `guardians[]`  
+**Permission:** `Create` / `Read` on `Student`  
+**Request:** `BackendCreateStudentDto` — trimmed `firstName`, `lastName`, `dob`, `gender`, `bloodGroup?`, `category?`, `nationality?`, `academicLevel? (JUNIOR|SENIOR)`, `branchId?` (SUPER_ADMIN only), `courseId?` (optional legacy/deprecated UUID), `sessionId` (required UUID), `enrollmentNumber?`, `rollNumber?`, `photoUrl?`, `address?`, `city?`, `state?`, `pincode?`, `emergencyContactName?`, `emergencyContactPhone?`, `email?`, `phone?`, `aadharNumber?`, `admissionDate?`, `previousSchool?`, `isHosteler`, `hostelRoomType? (AC|NON_AC)`, `hasLaundry?`, `discountPercent`, `paymentType (LUMP_SUM|INSTALLMENT)`, `batchId`, `feeStructureIds[]`, `leadId?`, `guardians[]`  
 **Logic:**
 
 1. Branch isolation: non-SUPER_ADMIN forces `branchId = user.branchId`
-2. Redis atomic incr `seq:student:<branchId>` → enrollment number `NKC-<branchPrefix4>-<year>-<seq4>`
+2. Atomic transaction-scoped advisory locks (`generateNextStudentIdentifiersInTx`) generate 10-digit `enrollmentNumber` (`YYMMCC0001`) and 10-digit `rollNumber` (`YYYYCCOS001`) unless explicitly provided; `GET /students/next-identifiers?batchId=&sessionId=&admissionDate=` previews next available identifiers
 3. Validate `batch`, `academicSession`, `branch`, and optional `course` (when provided) exist within `activeBranchId` concurrently (`404 NotFoundException` if session/optional course belong to another branch)
 4. DB transaction (15s timeout):
-   - Create Student (`sessionId`, optional `courseId`) + nested Guardian.createMany + Enrollment (`batchId`, `sessionId`, status: ACTIVE)
-   - For each feeStructureId: `discountedAmount = max(0, totalAmount - floor(totalAmount × discountPercent / 100))`
+   - Create Student (`sessionId`, optional `courseId`, `academicLevel` defaulting from `Branch.academicLevel`, `hostelRoomType`, `hasLaundry`) + nested Guardian.createMany + Enrollment (`batchId`, `sessionId`, status: ACTIVE)
+   - For each feeStructureId: `calculateFeePlan` resolves `hostelAcFee`/`hostelNonAcFee` + `laundryFee` (Amenities `OTHER` head) when `isHosteler: true`, with **Tuition-Only discount** (`discountPercent` never discounts Hostel, Mess, Laundry, or Other)
      - LUMP_SUM → 1 installment, due +15 days
-     - INSTALLMENT → 2 installments: `floor(discounted/2)` due +1 month; `discounted - floor(discounted/2)` due +4 months
-   - **Boarding fee auto-generation (FEE-01, GAP-003):** If `isHosteler: true`, automatically calculates and generates `FeeInstallment` records for Branch `hostelFee` and `messFee`:
-     - Money unit conversion: `Branch.hostelFee` and `Branch.messFee` (stored in rupees) are converted to integer paise (`Math.round(val * 100)`).
-     - Tuition discount exclusion: `discountPercent` applies exclusively to tuition fees; boarding fees are not discounted.
-     - Installment cadence: For `LUMP_SUM`, 1 installment per fee component due in 15 days; for `INSTALLMENT`, 2 installments per component (`floor(total / 2)` due in 1 month, remainder due in 4 months).
-     - Idempotency & concurrency: Uses branch-scoped system `FeeStructure` records ('Hostel Fee', 'Mess Fee') and acquires PostgreSQL advisory lock `pg_advisory_xact_lock(hashtext(branchId), hashtext('boarding_fees:' + studentId))` to prevent duplicate generation.
+     - INSTALLMENT → equal installments with final-tranche remainder absorption
+   - **Boarding fee auto-generation fallback (FEE-01, GAP-003):** If `isHosteler: true` and no selected structure includes boarding, generates `FeeInstallment` records for legacy Branch `hostelFee` and `messFee` (in integer paise) with advisory lock
    - If leadId → update lead status to `CONVERTED`
    - Create audit log  
      **Response:** Student with guardians + enrollments
@@ -261,8 +257,8 @@ Verify current password. HIBP check. Update hash and revoke all user sessions (`
 ### Students — `GET /students`
 
 **Permission:** `Read` on `Student`  
-**Query params:** `search` (firstName/lastName/enrollmentNumber), `status`, `batchId`, `courseId`, `sessionId`, `isHosteler`, `feeStatus` (OVERDUE|PENDING|PAID), `cursor`, `take` (default 100)  
-Always scoped to `branchId`; always `deletedAt: null`. Includes `course` and `session` summaries.
+**Query params:** `search` (firstName/lastName/enrollmentNumber/rollNumber/phone/city), `status`, `batchId`, `courseId`, `sessionId`, `isHosteler`, `feeStatus` (OVERDUE|PENDING|PAID), `cursor`, `take` (default 100)  
+Always scoped to `branchId`; always `deletedAt: null`. Includes `branch` (`academicLevel`), `course`, and `session` summaries.
 **Response:** `{ data: Student[], meta: { hasMore: boolean, nextCursor: string | null } }`
 
 ### Students — `GET /students/:id`, `GET /students/:id/performance`, `GET /students/:id/exam-performance`
@@ -331,17 +327,17 @@ Query: `?status`. Returns enrollment list with student name/photo — used by th
 
 ### Admissions — `POST /admissions/leads`
 
-**Permission:** `Create` on `Lead`  
-**Request:** `{ name, phone, email?, source?, sessionId, batchId?, courseId? }` (`sessionId` required; optional `batchId` and optional legacy `courseId` verified against active branch; trimmed strings & phone format enforced).
+**Permission:** `Create` on `Lead` (`SUPER_ADMIN`, `BRANCH_ADMIN`, `COUNSELOR`, `RECEPTIONIST`, `STAFF`, `ACCOUNTANT`)  
+**Request:** `{ name, fatherName?, phone, email?, address?, comments?, source?, sessionId, batchId?, courseId? }` (`sessionId` required; optional `batchId` and optional legacy `courseId` verified against active branch; trimmed strings & phone format enforced).
 
 ### Admissions — `GET /admissions/leads`
 
-**Query:** `?search`, `?status`, `?sessionId`, `?batchId`, `?courseId`. Branch-scoped. Includes `batch`, `session`, `assignedCounselor`, and `followUps`.
+**Query:** `?search`, `?status`, `?sessionId`, `?batchId`, `?courseId`. Branch-scoped; `search` matches `name`, `fatherName`, `phone`, `email`, `address`, and `comments`. Includes `batch`, `session`, `assignedCounselor`, and `followUps`.
 
 ### Admissions — `PATCH /admissions/leads/:id`
 
 **Permission:** `Update` on `Lead`  
-**Request:** Partial update `{ name?, phone?, email?, source?, batchId?, sessionId?, courseId? }`, verifying cross-branch ownership of `batchId`/`sessionId`/`courseId`.
+**Request:** Partial update `{ name?, fatherName?, phone?, email?, address?, comments?, source?, batchId?, sessionId?, courseId? }`, verifying cross-branch ownership of `batchId`/`sessionId`/`courseId`.
 
 ### Admissions — `PATCH /admissions/leads/:id/status`
 
@@ -366,35 +362,36 @@ Invalid transition → `BadRequestException 400`.
 
 ### Admissions — `POST /admissions/leads/:id/convert`
 
-Reads lead data → creates Student (forwarding/validating `sessionId` and creating `ACTIVE` `Enrollment` for `batchId` when set) → sets lead status `CONVERTED` → audit log.
+Reads lead data → creates Student (forwarding/validating `sessionId`, creating `ACTIVE` `Enrollment` for `batchId`, auto-populating `fatherName` into primary guardian & `address` into student profile, and atomically generating 10-digit `enrollmentNumber` + `rollNumber`) → sets lead status `CONVERTED` → audit log.
 
 ---
 
 ### Fees — `GET /fees/structures`, `POST /fees/structures`, `PATCH /fees/structures/:id`, `POST /fees/assign-plan`
 
-Get/create/update non-archived fee structures (`?sessionId=&batchId=`) with Regular + Admission-Time breakdowns (`tuitionAmount`, `hostelAmount`, `messAmount`, `otherAmount`, `admissionTuitionAmount`, `admissionHostelAmount`, `admissionMessAmount`, `admissionOtherAmount`, `defaultInstallments`, `installmentIntervalDays`, optional `batchId`, required `sessionId`). `POST /fees/assign-plan` runs `calculateFeePlan` + `calculateAdmissionFeeItem` with **Tuition-Only discount** (`1..12` tranches, `includeAdmissionFee`, `replaceUnpaid`).
+Get/create/update non-archived fee structures (`?sessionId=&batchId=`) with Regular + Admission-Time breakdowns (`tuitionAmount`, `hostelAmount`, `hostelAcFee`, `hostelNonAcFee`, `messAmount`, `laundryFee`, `otherAmount`, `admissionTuitionAmount`, `admissionHostelAmount`, `admissionMessAmount`, `admissionOtherAmount`, `defaultInstallments`, `installmentIntervalDays`, optional `batchId`, required `sessionId`). `POST /fees/assign-plan` runs `calculateFeePlan` (resolving AC/Non-AC hostel fee + Amenities laundry fee when `isHosteler`) + `calculateAdmissionFeeItem` with **Tuition-Only discount** (`1..12` tranches, `includeAdmissionFee`, `replaceUnpaid`).
 
-### Fees — `GET /fees`, `GET /fees/ledger`, & `GET /fees/defaulters`
+### Fees — `GET /fees`, `GET /fees/ledger`, `GET /fees/summary`, & `GET /fees/defaulters`
 
-Branch fee ledger (`GET /fees`, `GET /fees/ledger`) and cross-session Defaulters queue (`GET /fees/defaulters`) computing dynamic `OVERDUE` status (`WAIVED` excluded), `tuitionDiscountPercent`, `tuitionDiscountAmount`, `grossTuitionFee`, `netTuitionFee`, `headBreakdown` (`tuitionPending`, `hostelPending`, `messPending`, `otherPending`), and cross-session carryover dues across prior sessions. Supports `?sessionId=`.
+Branch fee ledger (`GET /fees`, `GET /fees/ledger`), aggregate summary (`GET /fees/summary`), and cross-session Defaulters queue (`GET /fees/defaulters`) computing dynamic `OVERDUE` status (`WAIVED` excluded), `tuitionDiscountPercent`, `tuitionDiscountAmount`, `grossTuitionFee`, `netTuitionFee`, `headBreakdown` (`tuitionPending`, `hostelPending`, `messPending`, `otherPending`), **till-present-month dues** (`remainingHostelMessTillPresentMonth`, `remainingOtherFeeTillPresentMonth`), and cross-session carryover dues across prior sessions. Supports `?sessionId=`.
 
 ### Fees — `GET /fees/student/:studentId`
 
-Student ledger with `summary` totals, `headBreakdown`, `tuitionDiscountPercent`/`tuitionDiscountAmount`, active batch `enrollments`, `session`, `branch`, `guardians`, itemized `feeInstallments` (including `otherComponent`, `isAdmissionFee`, `paymentSplits`, `inventoryIssuance`), and `paymentTransactions` (+ rich receipt & split details).
+Student ledger with `summary` totals, `headBreakdown`, `remainingHostelMessTillPresentMonth`, `remainingOtherFeeTillPresentMonth`, `tuitionDiscountPercent`/`tuitionDiscountAmount`, active batch `enrollments`, `session`, `branch`, `guardians`, itemized `feeInstallments` (including `otherComponent`, `isAdmissionFee`, `paymentSplits`, `inventoryIssuance`), and `paymentTransactions` (+ rich receipt & split details).
 
 ### Fees — `POST /fees/collect-unified`, `GET /fees/receipts/next-number`, `PATCH /fees/receipts/:receiptId/number`, `GET /fees/receipts/:receiptId/pdf`
 
 - `GET /fees/receipts/next-number` — returns next continuous global receipt number (`receipt_sequences`).
-- `POST /fees/collect-unified` — Serializable FIFO split collection across `TUITION`, `HOSTEL`, `MESS`, `OTHER`, syncing linked `StudentFineComplaint` (`PAID`), crediting selected `bank_accounts` + recording `CREDIT` ledger transactions, advancing continuous `receipt_sequences`, persisting consolidated `Receipt` + `FeePaymentSplit` snapshots, generating NKC Money Receipt PDF, and logging student-linked `AuditLog` + dashboard KPI invalidation.
+- `POST /fees/collect-unified` — Global UTR uniqueness validated via `UtrValidationService` (`409` on duplicate), serializable FIFO split collection across `TUITION`, `HOSTEL`, `MESS`, `OTHER`, syncing linked `StudentFineComplaint` (`PAID`), crediting selected `bank_accounts` + recording `CREDIT` ledger transactions, auto-syncing `CASH` mode payments into `cash_transactions`, advancing continuous `receipt_sequences`, persisting consolidated `Receipt` (including till-present-month balances) + `FeePaymentSplit` snapshots, generating NKC Money Receipt PDF, and logging student-linked `AuditLog` + dashboard KPI invalidation.
 - `PATCH /fees/receipts/:receiptId/number` — authorized edit of receipt serial number with uniqueness check, sequence auto-advance, stale PDF key clear, and audit entry.
-- `GET /fees/receipts/:receiptId/pdf` — streams crisp A4 NKC **MONEY RECEIPT** PDF (`buildNkcMoneyReceiptPdf`) with Indian Rupees in words, selected branch name, dates (`Date` & optional `TX-Date`), mode checkboxes, 4-head checkboxes, UTRs, and post-receipt remaining balances.
+- `GET /fees/receipts/:receiptId/pdf` — streams crisp A4 NKC **MONEY RECEIPT** PDF (`buildNkcMoneyReceiptPdf`) with Indian Rupees in words, selected branch name, dates (`Date` & optional `TX-Date`), mode checkboxes, 4-head checkboxes, UTRs, and post-receipt + till-present-month remaining balances.
 
-### Bank Accounts — `/bank-accounts`
+### Bank Accounts — `/bank-accounts` & Cash Ledger — `/cash-ledger`
 
-- `GET /bank-accounts` — lists shared institute reference accounts (`...025` Tuition, `...023` Hostel & Mess, `...017` Other/Fine/Inventory) + branch accounts with live integer-paise `currentBalance`.
+- `GET /bank-accounts` — lists shared institute reference accounts (`...025` Hostel & Mess, `...023` Tuition, `...017` Amenities) + branch accounts with live integer-paise `currentBalance`.
 - `POST /bank-accounts` & `PATCH /bank-accounts/:id` — create/edit account metadata.
-- `PATCH /bank-accounts/:id/balance` — manual passbook reconciliation updating `currentBalance`, inserting `MANUAL_ADJUSTMENT` transaction row, and logging `AuditLog`.
+- `PATCH /bank-accounts/:id/balance` — manual passbook reconciliation updating `currentBalance`, validating global UTR uniqueness, inserting `MANUAL_ADJUSTMENT` transaction row, and logging `AuditLog`.
 - `GET /bank-accounts/:id/transactions` — paginated ledger (`CREDIT`, `DEBIT`, `MANUAL_ADJUSTMENT`).
+- `GET /cash-ledger`, `POST /cash-ledger`, `PATCH /cash-ledger/:id` — Centralized Editable Cash Ledger (`cash_transactions`) auto-synced inside transactions whenever `CASH` payments/expenses/purchases/payroll occur, filterable by date/direction/entryType/category/search with real-time KPIs (`totalCashReceived`, `totalCashDeposited`, `totalCashPaid`, `netCashInHand`) and audited edits (`lastEditReason` required + before/after diff in permanent `AuditLog`).
 
 ### Fees — `POST /fees/student/:studentId/installments/:installmentId/pay`
 
@@ -736,11 +733,11 @@ Queues a BullMQ `data-export` job. Requests are validated via `ZodValidationPipe
 - Overpayments trigger a security alert / 400 validation error.
 - Uses `Prisma.TransactionIsolationLevel.Serializable` with 3 retries on `P2034` (serialization failure) or `P2002` (unique violation).
 
-### Enrollment Number Generation
+### Enrollment & Roll Number Generation
 
-1. Redis `INCR seq:student:<branchId>` (atomic)
-2. If returns 1 (cold start): seed from `prisma.student.count({ where: { branchId } }) + 1`
-3. Format: `NKC-<first4charsOfBranchId>-<currentYear>-<seqPaddedTo4digits>`
+- `GET /students/next-identifiers?batchId=&sessionId=&admissionDate=` previews and `POST /students` / `POST /admissions/leads/:id/convert` atomically generate both using transaction-scoped PostgreSQL advisory locks (`pg_advisory_xact_lock`):
+  1. **Registration / Enrollment No (`YYMMCC0001` — 10 digits):** admission `YY` + `MM` + class/stream `CC` (`06`–`12`, `13` JEE/NEET) + 4-digit bucket serial.
+  2. **Roll No (`YYYYCCOS001` — 10 digits):** session `YYYY` (e.g. `2728`) + class `CC` + Olympiad/Target `O` (`0` for 6th–10th, `1` for 11th, `2` for 12th/JEE/NEET) + 3-digit bucket serial.
 
 ### Receipt Number Generation
 

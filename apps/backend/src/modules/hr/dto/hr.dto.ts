@@ -15,7 +15,7 @@ import {
   Min,
   ValidateIf,
 } from 'class-validator';
-import { PayrollStatus } from '@prisma/client';
+import { PaymentMethod, PayrollStatus } from '@prisma/client';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '@nkc/shared-types';
 import { EmptyToUndefined, TrimString } from '../../../common/dto/trim.decorator';
 
@@ -189,4 +189,22 @@ export class UpdatePayrollDto {
   @EmptyToUndefined()
   @IsUUID('4', { message: 'Invalid bankAccountId format' })
   bankAccountId?: string;
+
+  @IsOptional()
+  @IsEnum(PaymentMethod)
+  paymentMode?: PaymentMethod;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @TrimString()
+  @IsString()
+  @MaxLength(150)
+  paymentReference?: string;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @TrimString()
+  @IsString()
+  @MaxLength(150)
+  utrNumber?: string;
 }

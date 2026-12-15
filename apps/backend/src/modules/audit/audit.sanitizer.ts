@@ -114,6 +114,8 @@ const HANDLED_EXPLICITLY: Array<{ method: string; regex: RegExp }> = [
   { method: 'PATCH', regex: /^\/fees\/receipts\/[^/]+\/number\/?$/i },
   { method: 'POST', regex: /^\/fees\/assign-plan\/?$/i },
   { method: 'PATCH', regex: /^\/bank-accounts\/[^/]+\/balance\/?$/i },
+  { method: 'POST', regex: /^\/cash-ledger\/?$/i },
+  { method: 'PATCH', regex: /^\/cash-ledger\/[^/]+\/?$/i },
   { method: 'POST', regex: /^\/operations\/inventory\/[^/]+\/issue\/?$/i },
   { method: 'POST', regex: /^\/operations\/inventory\/issue-kit\/?$/i },
   { method: 'POST', regex: /^\/exams\/[^/]+\/marks\/upload-csv\/?$/i },

@@ -144,6 +144,8 @@ export interface NkcReceiptPdfInput {
   remainingHostelFee: number;
   remainingMessFee: number;
   remainingOtherFee: number;
+  remainingHostelMessTillPresentMonth?: number;
+  remainingOtherFeeTillPresentMonth?: number;
   collectedByName?: string | null;
   remarks?: string | null;
   instituteSettings?: {
@@ -544,7 +546,7 @@ export function buildNkcMoneyReceiptPdf(input: NkcReceiptPdfInput): Promise<Buff
 
       // Bottom Footer Grid: Note | Remaining Balances | Collector Signatory
       const footerY = gridY + gridHeight + 10;
-      const footerH = 74;
+      const footerH = 82;
       doc
         .lineWidth(0.8)
         .strokeColor('#CBD5E1')
@@ -580,33 +582,36 @@ export function buildNkcMoneyReceiptPdf(input: NkcReceiptPdfInput): Promise<Buff
         .fillColor('#334155')
         .font('Helvetica-Bold')
         .fontSize(8)
-        .text('REMAINING BALANCE AFTER THIS RECEIPT', remX, footerY + 9);
+        .text('REMAINING BALANCE AFTER THIS RECEIPT', remX, footerY + 8);
       doc
         .fillColor('#0F172A')
         .font('Helvetica')
-        .fontSize(8.5)
+        .fontSize(8)
         .text(
           `Remaining Hostel Fee: Rs. ${formatInr(input.remainingHostelFee)}/-`,
           remX,
-          footerY + 23,
+          footerY + 20,
         )
         .text(
           `Remaining Mess Fee:   Rs. ${formatInr(input.remainingMessFee)}/-`,
           remX,
-          footerY + 35,
+          footerY + 31,
         )
         .text(
           `Remaining Tuition Fee (if any): Rs. ${formatInr(input.remainingTuitionFee)}/-`,
           remX,
-          footerY + 47,
-        );
-      if (input.remainingOtherFee > 0) {
-        doc.text(
-          `Remaining Other / Fine Fee: Rs. ${formatInr(input.remainingOtherFee)}/-`,
+          footerY + 42,
+        )
+        .text(
+          `Till Present Month (Hostel+Mess): Rs. ${formatInr(input.remainingHostelMessTillPresentMonth ?? (input.remainingHostelFee + input.remainingMessFee))}/-`,
           remX,
-          footerY + 59,
+          footerY + 53,
+        )
+        .text(
+          `Till Present Month (Other/Amenities): Rs. ${formatInr(input.remainingOtherFeeTillPresentMonth ?? input.remainingOtherFee)}/-`,
+          remX,
+          footerY + 64,
         );
-      }
 
       // Right Authorised Signatory Box
       const sigX = pageLeft + pageWidth - 140;

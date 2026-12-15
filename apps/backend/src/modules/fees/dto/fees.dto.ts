@@ -48,7 +48,25 @@ export class CreateFeeStructureDto {
   @Type(() => Number)
   @IsInt()
   @Min(0)
+  hostelAcFee?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  hostelNonAcFee?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
   messAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  laundryFee?: number;
 
   @IsOptional()
   @Type(() => Number)
@@ -132,7 +150,25 @@ export class UpdateFeeStructureDto {
   @Type(() => Number)
   @IsInt()
   @Min(0)
+  hostelAcFee?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  hostelNonAcFee?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
   messAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  laundryFee?: number;
 
   @IsOptional()
   @Type(() => Number)
@@ -216,6 +252,16 @@ export class AssignFeePlanDto {
   @Transform(({ value }) => (value === undefined ? undefined : value === true || value === 'true'))
   @IsBoolean()
   isHosteler?: boolean;
+
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsEnum(['AC', 'NON_AC'])
+  hostelRoomType?: 'AC' | 'NON_AC';
+
+  @IsOptional()
+  @Transform(({ value }) => (value === undefined ? undefined : value === true || value === 'true'))
+  @IsBoolean()
+  hasLaundry?: boolean;
 
   @IsOptional()
   @Type(() => Number)

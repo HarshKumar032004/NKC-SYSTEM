@@ -114,6 +114,7 @@ export class BranchesService {
           data: {
             name: normalizedName,
             receiptDisplayName: createBranchDto.receiptDisplayName ?? null,
+            academicLevel: createBranchDto.academicLevel ?? 'SENIOR',
             code: normalizedCode,
             address: createBranchDto.address.trim(),
             contactPhone: createBranchDto.contactPhone.trim(),

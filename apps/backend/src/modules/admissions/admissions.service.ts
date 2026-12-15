@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { generateNextStudentIdentifiersInTx } from '../students/student-identifiers.util';
 
 @Injectable()
 export class AdmissionsService {
@@ -79,8 +80,11 @@ export class AdmissionsService {
     const createdLead = await this.prisma.lead.create({
       data: {
         name: data.name,
+        fatherName: data.fatherName ?? null,
         phone: data.phone,
         email: data.email ?? null,
+        address: data.address ?? null,
+        comments: data.comments ?? null,
         source: data.source ?? null,
         courseId: data.courseId ?? null,
         batchId: data.batchId ?? null,
@@ -135,8 +139,11 @@ export class AdmissionsService {
     if (filters?.search) {
       where.OR = [
         { name: { contains: filters.search, mode: 'insensitive' } },
+        { fatherName: { contains: filters.search, mode: 'insensitive' } },
         { phone: { contains: filters.search, mode: 'insensitive' } },
         { email: { contains: filters.search, mode: 'insensitive' } },
+        { address: { contains: filters.search, mode: 'insensitive' } },
+        { comments: { contains: filters.search, mode: 'insensitive' } },
       ];
     }
 
@@ -146,8 +153,11 @@ export class AdmissionsService {
         id: true,
         branchId: true,
         name: true,
+        fatherName: true,
         phone: true,
         email: true,
+        address: true,
+        comments: true,
         source: true,
         status: true,
         courseId: true,
@@ -197,8 +207,11 @@ export class AdmissionsService {
       where: { id },
       data: {
         ...(dto.name !== undefined ? { name: dto.name } : {}),
+        ...(dto.fatherName !== undefined ? { fatherName: dto.fatherName } : {}),
         ...(dto.phone !== undefined ? { phone: dto.phone } : {}),
         ...(dto.email !== undefined ? { email: dto.email } : {}),
+        ...(dto.address !== undefined ? { address: dto.address } : {}),
+        ...(dto.comments !== undefined ? { comments: dto.comments } : {}),
         ...(dto.source !== undefined ? { source: dto.source } : {}),
         ...(dto.courseId !== undefined ? { courseId: dto.courseId } : {}),
         ...(dto.batchId !== undefined ? { batchId: dto.batchId } : {}),
@@ -301,8 +314,28 @@ export class AdmissionsService {
       batchId: effectiveBatchId,
       courseId: effectiveCourseId,
     });
+    const effectiveBatch = effectiveBatchId
+      ? await this.prisma.batch.findFirst({
+          where: { id: effectiveBatchId, branchId: effectiveBranchId },
+          select: { id: true, name: true, sessionId: true },
+        })
+      : null;
     const effectiveSessionId =
-      dto.sessionId ?? lead.sessionId ?? resolvedBatch?.sessionId ?? undefined;
+      dto.sessionId ?? lead.sessionId ?? effectiveBatch?.sessionId ?? resolvedBatch?.sessionId ?? undefined;
+    const effectiveSession = effectiveSessionId
+      ? await this.prisma.academicSession.findFirst({
+          where: { id: effectiveSessionId, branchId: effectiveBranchId },
+          select: { id: true, name: true, startDate: true, endDate: true },
+        })
+      : null;
+
+    const resolvedParentName =
+      dto.parentName?.trim() || (lead as any).fatherName?.trim() || '';
+    if (!resolvedParentName) {
+      throw new BadRequestException('Parent/Guardian name is required (provide parentName or lead fatherName).');
+    }
+    const resolvedParentRelationship = dto.parentRelationship?.trim() || 'Father';
+    const resolvedAddress = dto.address?.trim() || (lead as any).address?.trim() || null;
 
     let retries = 3;
     while (retries > 0) {
@@ -314,36 +347,36 @@ export class AdmissionsService {
             data: { status: LeadStatus.CONVERTED }
           });
 
-          // 2. Generate Student
-          const nameParts = lead.name.split(' ');
+          // 2. Generate Student + atomic Registration / Roll identifiers
+          const nameParts = lead.name.trim().split(/\s+/);
           const firstName = nameParts[0];
           const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
-          
-          const seqKey = `seq:student:${effectiveBranchId}`;
-          let seqNumber = await this.redis.incr(seqKey);
-          
-          if (seqNumber === 1) {
-            const dbCount = await tx.student.count({ where: { branchId: effectiveBranchId } });
-            await this.redis.set(seqKey, dbCount + 1);
-            seqNumber = dbCount + 1;
-          }
-          
-          const enrollmentNumber = `NKC-${effectiveBranchId.substring(0, 4)}-${new Date().getFullYear()}-${seqNumber.toString().padStart(4, '0')}`;
+
+          const identifiers = await generateNextStudentIdentifiersInTx(tx, {
+            admissionDate: new Date(),
+            batchName: effectiveBatch?.name ?? null,
+            session: effectiveSession,
+          });
 
           const student = await tx.student.create({
             data: {
-              enrollmentNumber,
+              enrollmentNumber: identifiers.enrollmentNumber,
+              rollNumber: identifiers.rollNumber,
               firstName,
               lastName,
               dob: new Date(dto.dob),
               gender: dto.gender,
+              phone: lead.phone || null,
+              email: lead.email || null,
+              address: resolvedAddress,
               branchId: effectiveBranchId,
               courseId: effectiveCourseId ?? null,
               sessionId: effectiveSessionId ?? null,
+              admittedById: user.id,
               guardians: {
                 create: {
-                  name: dto.parentName,
-                  relationship: dto.parentRelationship,
+                  name: resolvedParentName,
+                  relationship: resolvedParentRelationship,
                   phone: dto.parentPhone,
                   email: dto.parentEmail || lead.email || undefined,
                   isPrimary: true
@@ -375,8 +408,12 @@ export class AdmissionsService {
               action: AuditAction.CREATE,
               entity: 'Student',
               entityId: student.id,
-              summary: `Converted lead "${lead.name}" to student (${student.enrollmentNumber})`,
-              newData: JSON.stringify({ id: student.id, enrollmentNumber: student.enrollmentNumber }),
+              summary: `Converted lead "${lead.name}" to student (${student.enrollmentNumber} / Roll ${student.rollNumber})`,
+              newData: JSON.stringify({
+                id: student.id,
+                enrollmentNumber: student.enrollmentNumber,
+                rollNumber: student.rollNumber,
+              }),
               ipAddress: auditContext?.ip || null,
               userAgent: auditContext?.userAgent || null,
             }

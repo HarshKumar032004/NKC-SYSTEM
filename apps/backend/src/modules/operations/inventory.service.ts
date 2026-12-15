@@ -4,6 +4,7 @@ import {
   ConflictException,
   ForbiddenException,
   NotFoundException,
+  Optional,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -14,8 +15,11 @@ import {
   InstallmentStatus,
   InventoryCategory,
   InventoryIssueType,
+  PaymentMethod,
   StockTransactionType,
 } from '@prisma/client';
+import { UtrValidationService } from '../../common/finance/utr-validation.service';
+import { CashLedgerService } from '../cash-ledger/cash-ledger.service';
 import { resolveEffectiveInstallmentStatus } from '../fees/fee-calculator.util';
 import {
   buildAdmissionKitTree,
@@ -42,7 +46,11 @@ import {
 export class InventoryService {
   private readonly logger = new Logger(InventoryService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly utrValidation?: UtrValidationService,
+    @Optional() private readonly cashLedgerService?: CashLedgerService,
+  ) {}
 
   private shapeIssuanceWithStatus<
     T extends {
@@ -130,12 +138,31 @@ export class InventoryService {
         : unitPurchaseCost * Math.max(0, data.initialStock);
 
     try {
+      const resolvedPaymentRef = (data.utrNumber || data.paymentReference)?.trim() || null;
+
       return await this.prisma.$transaction(async (tx) => {
+        if (
+          data.paymentMode !== PaymentMethod.CASH &&
+          resolvedPaymentRef &&
+          this.utrValidation
+        ) {
+          await this.utrValidation.assertNoDuplicateUtrs({
+            client: tx,
+            utrValues: [resolvedPaymentRef],
+          });
+        }
+
         const item = await tx.inventoryItem.create({
           data: {
             branchId,
             name: data.name,
             category: data.category,
+            ...(data.customCategory !== undefined
+              ? { customCategory: data.customCategory?.trim() || null }
+              : {}),
+            ...(data.customLabel !== undefined
+              ? { customLabel: data.customLabel?.trim() || null }
+              : {}),
             sku: data.sku,
             price: data.price,
             unitPurchaseCost,
@@ -173,7 +200,9 @@ export class InventoryService {
             totalPurchaseAmount > 0 ||
             data.invoiceNumber ||
             data.supplierName ||
-            data.buyerName,
+            data.buyerName ||
+            resolvedPaymentRef ||
+            data.paymentMode,
         );
         if (hasPurchaseMetadata && typeof (tx as any).inventoryPurchase?.create === 'function') {
           const derivedUnitCost =
@@ -182,7 +211,7 @@ export class InventoryService {
               : data.initialStock > 0 && totalPurchaseAmount > 0
                 ? Math.round(totalPurchaseAmount / data.initialStock)
                 : 0;
-          await (tx as any).inventoryPurchase.create({
+          const purchase = await (tx as any).inventoryPurchase.create({
             data: {
               branchId,
               itemId: item.id,
@@ -194,10 +223,34 @@ export class InventoryService {
               quantity: Math.max(0, data.initialStock),
               unitCost: derivedUnitCost,
               totalAmount: totalPurchaseAmount,
+              paymentMode: data.paymentMode ?? null,
+              paymentReference: resolvedPaymentRef,
               remarks: data.purchaseRemarks ?? 'Initial catalog purchase',
               recordedById: recorderId ?? null,
             },
           });
+
+          if (
+            data.paymentMode === PaymentMethod.CASH &&
+            totalPurchaseAmount > 0 &&
+            recorderId &&
+            this.cashLedgerService
+          ) {
+            await this.cashLedgerService.recordAutoSyncInTx(tx, {
+              branchId,
+              direction: 'OUTFLOW',
+              entryType: 'PAID',
+              category: 'INVENTORY_PURCHASE',
+              customCategory: data.customCategory ?? null,
+              amount: totalPurchaseAmount,
+              description: `Inventory purchase: ${item.name} (Qty: ${data.initialStock}${data.invoiceNumber ? `, Inv: ${data.invoiceNumber}` : ''})`,
+              partyName: data.supplierName || data.buyerName || null,
+              referenceType: 'INVENTORY_PURCHASE',
+              referenceId: purchase.id,
+              recordedById: recorderId,
+              transactionDate: purchaseDate,
+            });
+          }
         }
 
         return item;
@@ -235,6 +288,12 @@ export class InventoryService {
         data: {
           ...(data.name !== undefined ? { name: data.name } : {}),
           ...(data.category !== undefined ? { category: data.category } : {}),
+          ...(data.customCategory !== undefined
+            ? { customCategory: data.customCategory?.trim() || null }
+            : {}),
+          ...(data.customLabel !== undefined
+            ? { customLabel: data.customLabel?.trim() || null }
+            : {}),
           ...(data.sku !== undefined ? { sku: data.sku } : {}),
           ...(data.price !== undefined ? { price: data.price } : {}),
           ...(data.unitPurchaseCost !== undefined ? { unitPurchaseCost: data.unitPurchaseCost } : {}),
@@ -422,8 +481,20 @@ export class InventoryService {
             ? Math.max(0, Math.trunc(meta.totalAmount))
             : unitCost * dto.quantity;
         const purchaseDate = meta.purchaseDate ? new Date(meta.purchaseDate) : new Date();
+        const resolvedRestockRef = (meta.utrNumber || meta.paymentReference)?.trim() || null;
 
-        await (tx as any).inventoryPurchase.create({
+        if (
+          meta.paymentMode !== PaymentMethod.CASH &&
+          resolvedRestockRef &&
+          this.utrValidation
+        ) {
+          await this.utrValidation.assertNoDuplicateUtrs({
+            client: tx,
+            utrValues: [resolvedRestockRef],
+          });
+        }
+
+        const purchase = await (tx as any).inventoryPurchase.create({
           data: {
             branchId,
             itemId: item.id,
@@ -435,10 +506,33 @@ export class InventoryService {
             quantity: dto.quantity,
             unitCost,
             totalAmount,
+            paymentMode: meta.paymentMode ?? null,
+            paymentReference: resolvedRestockRef,
             remarks: meta.remarks ?? 'Stock replenished',
             recordedById: issuerId,
           },
         });
+
+        if (
+          meta.paymentMode === PaymentMethod.CASH &&
+          totalAmount > 0 &&
+          this.cashLedgerService
+        ) {
+          await this.cashLedgerService.recordAutoSyncInTx(tx, {
+            branchId,
+            direction: 'OUTFLOW',
+            entryType: 'PAID',
+            category: 'INVENTORY_PURCHASE',
+            customCategory: (item as any).customCategory ?? null,
+            amount: totalAmount,
+            description: `Restock: ${item.name} (+${dto.quantity}${meta.invoiceNumber ? `, Inv: ${meta.invoiceNumber}` : ''})`,
+            partyName: meta.supplierName || meta.buyerName || null,
+            referenceType: 'INVENTORY_PURCHASE',
+            referenceId: purchase.id,
+            recordedById: issuerId,
+            transactionDate: purchaseDate,
+          });
+        }
 
         await tx.inventoryItem.update({
           where: { id: item.id },

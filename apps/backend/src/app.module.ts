@@ -33,6 +33,7 @@ import { AuditModule } from './modules/audit/audit.module';
 import { EmployeesModule } from './modules/employees/employees.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { BankAccountsModule } from './modules/bank-accounts/bank-accounts.module';
+import { CashLedgerModule } from './modules/cash-ledger/cash-ledger.module';
 import { WhatsappModule } from './modules/whatsapp/whatsapp.module';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 
@@ -131,6 +132,7 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
     EmployeesModule,
     SettingsModule,
     BankAccountsModule,
+    CashLedgerModule,
     WhatsappModule,
     EventEmitterModule.forRoot(),
   ],

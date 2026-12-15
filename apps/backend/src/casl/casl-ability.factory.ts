@@ -44,6 +44,7 @@ type AppSubjects =
   ReceiptSequence: Prisma.ReceiptSequenceDelegate;
   BankAccount: Prisma.BankAccountDelegate;
   BankAccountTransaction: Prisma.BankAccountTransactionDelegate;
+  CashTransaction: Prisma.CashTransactionDelegate;
   FeePaymentSplit: Prisma.FeePaymentSplitDelegate;
   Room: Prisma.RoomDelegate;
   TimetableSession: Prisma.TimetableSessionDelegate;
@@ -131,6 +132,7 @@ export class CaslAbilityFactory {
             'fees': ['FeeInvoice', 'FeeStructure', 'FeeInstallment', 'PaymentTransaction', 'Receipt', 'FeePaymentSplit', 'ReceiptSequence'],
             'payments': ['PaymentTransaction', 'Receipt', 'FeePaymentSplit'],
             'bank_accounts': ['BankAccount', 'BankAccountTransaction'],
+            'cash_ledger': 'CashTransaction',
             'rooms': 'Room',
             'timetable': 'TimetableSession',
             'notices': 'Notice',
